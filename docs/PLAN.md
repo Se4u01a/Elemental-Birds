@@ -104,3 +104,39 @@
 - **Статус:** `TODO`
 - **Зависимости:** `5.1`
 - **Цель:** добавить опциональный ручной режим полёта (`FreeCameraState` с креном по образцу `STB_ProjectileControl`) и горячую перезагрузку JSON в диагностической сборке.
+
+---
+
+## Этап 7 — Динамический полёт: взмахи крыльев и облёт препятствий
+
+### 7.1. Анимация взмахов крыльев (`FirebirdHawk.nif` + процедурный аниматор в C++)
+- **Статус:** `DONE`
+- **Зависимости:** `5.1`
+- **Цель:** обеспечить реалистичные динамические взмахи крыльев и крен корпуса в вираже на чистом SSE-меше ванильного ястреба (`meshes/Firebird/FirebirdHawk.nif`) с настраиваемыми в JSON узлами крыльев (`wingAnimation`) и автоматическим захватом фазы взмаха 3D-шлейфом силуэтов.
+- **Изменения:**
+  - `tools/BuildHawkNif.py`: детерминированный экстрактор/сборщик `content/meshes/Firebird/FirebirdHawk.nif` из ванильного `Skyrim - Meshes0.bsa` (`BirdOPreyBody01` + `bopWingR05`/`bopWingR06`/`bopWingL05`/`bopWingL06`, без кругового сплайна, `EditorMarker` и `NiTransformController`, масштаб `0.55`, SSE `user2=100`);
+  - `tools/BuildEsp.py`: перевести `FirebirdProj` на `Firebird\FirebirdHawk.nif` (попадает в `meshes\Firebird\FirebirdHawk.nif`);
+  - `src/domain/FlightMath.ixx`: чистая кинематика `WingFlapController` (фаза, динамическая частота на взлёте/наборе высоты/вираже, планирование при пикировании, углы плеча и кончика крыла с фазовым лагом, плавный крен корпуса `bodyBankRad`);
+  - `src/domain/Config.ixx` и `config/Firebird/FirebirdSpell.json`: секция `wingAnimation` (`enabled`, `axis`, `frequencyHz`, `climbFrequencyBoost`, `innerAmplitudeDeg`, `outerAmplitudeDeg`, `outerBiasDeg`, `outerPhaseLagDeg`, `glideDivePitchDeg`, `bankMaxDeg`, `leftInnerNode`, `leftOuterNode`, `rightInnerNode`, `rightOuterNode`, `bodyNode`);
+  - `src/BirdRuntime.ixx` и `src/Plugin.cpp`: применение процедурных углов крыльев и крена к 3D-графу снаряда (`Update`) в `FrameUpdate` строго до `EmitGhostTrails`;
+  - `tools/Dev.ps1` и `tools/CheckInvariants.py`: копирование `content/meshes/` при `deploy`/`package` и инвариант целостности `FirebirdHawk.nif` (заголовок SSE `user2=100`, наличие всех 5 узлов);
+  - `tests/FlightMathTests.cpp`, `tests/ConfigTests.cpp`: unit-тесты кинематики взмаха, планирования, крена и парсинга `wingAnimation`.
+- **Критерии приёмки:**
+  - `.\tools\Dev.ps1 check` зелёный, все unit-тесты и авто-инварианты проходят;
+  - `content/meshes/Firebird/FirebirdHawk.nif` валидный SSE NIF (`user2=100`, `BSTriShape`, без `NiPathInterpolator`/`EditorMarker`), развёрнут в MO2 вместе с обновлённым `FirebirdSpell.esp` и `Firebird.dll`;
+  - крылья машут на каждом кадре, а 3D-силуэты за птицей фиксируют последовательные фазы взмаха.
+
+### 7.2. Двухслойный облёт препятствий (3D Havok Context Steering + A* по `BSNavmesh`)
+- **Статус:** `IN_PROGRESS`
+- **Зависимости:** `7.1`
+- **Цель:** научить птицу облетать стены, колонны, деревья и потолок, пролетать через дверные проёмы и находить маршрут в соседние комнаты по `BSNavmesh`, когда цель скрыта за глухой стеной.
+- **Изменения:**
+  - `src/domain/Navigation.ixx`: чистый доменный слой навигации без зависимостей от движка — 3D Context Steering (веер лучей + оценка проёмов + отталкивание от нормали + гистерезис стороны облёта) и компактный A* по графу треугольников/порталов NavMesh с упрощением пути (`string-pulling` / прореживание точек) и подъёмом на высоту полёта;
+  - `src/domain/Config.ixx` и `config/Firebird/FirebirdSpell.json`: секция `avoidance` (`enabled`, `probeDistance`, `clearanceRadius`, `probeInterval`, `navmeshEnabled`, `navmeshFlightHeight`, `navmeshRepathInterval`, `navmeshMaxNodes`);
+  - `src/ObstacleAvoidance.ixx`: тонкая прослойка движка — безопасные raycast-запросы через `RE::bhkWorld::PickObject` (под `BSReadLockGuard`, с фильтрацией статики/террейна и игнорированием кастера/цели/самой птицы) и чтение графа `RE::BSNavmesh` текущей ячейки + связанных порталов;
+  - `src/BirdRuntime.ixx`: интеграция навигации в `OnProjectileUpdate` (вычисление эффективной точки/направления наведения без блокировки прямого финального пикирования при наличии LOS);
+  - `tests/NavigationTests.cpp` и `xmake.lua`: unit-тесты облёта стены, пролёта в проём, анти-осцилляции и A* через L-образный/U-образный коридор.
+- **Критерии приёмки:**
+  - `.\tools\Dev.ps1 check` зелёный, включая новый `NavigationTests` и проверку чистоты `src/domain/`;
+  - при прямой видимости цели поведение идентично прямому наведению (без лишних виляний);
+  - при стене/колонне птица уходит в свободный проём или облетает препятствие, а при цели за глухой стеной в помещении с NavMesh — строит маршрут через проход/дверь.

@@ -3,7 +3,7 @@
 
 Master #0: Skyrim.esm (0x00xxxxxx).
 All new records defined by FirebirdSpell.esp use master index 0x01 in the ESL local range 0x01000800..0x01000814:
-  0x01000800 PROJ FirebirdProj         - Homing hawk missile (Critters\\fcHawk\\fcHawkGO.nif, contact explosion)
+  0x01000800 PROJ FirebirdProj         - Homing hawk missile (Firebird\\FirebirdHawk.nif, contact explosion)
   0x01000801 EXPL FirebirdExplosion    - Fireball impact explosion (Magic\\FireBallExp01.nif)
   0x01000802 MGEF FirebirdEffect       - Destruction Fire & Forget Aimed AoE fire damage linked to FirebirdProj
   0x01000803 SPEL FirebirdSpell        - Playable Firebird spell (EitherHand, 25 magicka, 60 fire damage, 15ft AoE)
@@ -326,9 +326,9 @@ def build_firebird_esp() -> bytes:
         "PROJ",
         FID_PROJ_FIREBIRD,
         sub("EDID", zstr("FirebirdProj"))
-        + obnd(-80, -47, -10, 79, 21, 1)
+        + obnd(-66, -51, -10, 66, 27, 8)
         + sub("FULL", zstr("Firebird"))
-        + sub("MODL", zstr("Critters\\fcHawk\\fcHawkGO.nif"))
+        + sub("MODL", zstr("Firebird\\FirebirdHawk.nif"))
         + sub(
             "DATA",
             build_proj_data(

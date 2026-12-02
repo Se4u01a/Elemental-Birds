@@ -79,6 +79,21 @@ function Get-BinaryDir {
     return Join-Path $ProjectRoot ("build\windows\x64\" + $Mode)
 }
 
+function Copy-ContentMeshes {
+    param([string]$TargetRoot)
+    $srcMeshes = Join-Path $ProjectRoot "content\meshes"
+    if (!(Test-Path -LiteralPath $srcMeshes)) {
+        return
+    }
+    Get-ChildItem -LiteralPath $srcMeshes -Recurse -File | ForEach-Object {
+        $rel = $_.FullName.Substring($srcMeshes.Length).TrimStart('\', '/')
+        $destFile = Join-Path (Join-Path $TargetRoot "meshes") $rel
+        $destDir = Split-Path -Parent $destFile
+        $null = New-Item -ItemType Directory -Force -Path $destDir
+        Copy-Item -LiteralPath $_.FullName -Destination $destFile -Force
+    }
+}
+
 function Run-Deploy {
     $binDir = Get-BinaryDir
     $dll = Join-Path $binDir "Firebird.dll"
@@ -104,6 +119,7 @@ function Run-Deploy {
     if (Test-Path -LiteralPath $esp) {
         Copy-Item -LiteralPath $esp -Destination $DeployDir -Force
     }
+    Copy-ContentMeshes -TargetRoot $DeployDir
 
     Write-Host "Deployed Firebird to: $DeployDir"
 }
@@ -136,6 +152,7 @@ function Run-Package {
     if (Test-Path -LiteralPath $esp) {
         Copy-Item -LiteralPath $esp -Destination $stage -Force
     }
+    Copy-ContentMeshes -TargetRoot $stage
 
     $xmakeText = Get-Content -LiteralPath (Join-Path $ProjectRoot "xmake.lua") -Raw
     $match = [regex]::Match($xmakeText, 'set_version\("([0-9]+\.[0-9]+\.[0-9]+)"\)')

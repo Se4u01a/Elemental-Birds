@@ -194,6 +194,57 @@ namespace
     total += slowFast.Advance({ 0.0f, 700.0f, 0.0f }, 140.0f, 24).count;
     Check(total == 5 && slowFast.DropsEmitted() == 5, "variable speed over 700 units with step 140 emits exactly 5 drops");
   }
+
+  void TestWingFlapKinematics()
+  {
+    // Given WingFlapParams enabled at 2.0 Hz
+    // When stepped in level flight, climbing/launching, diving, and turning right
+    // Then left/right wings stay mirrored, climb boosts frequency, steep dive damps amplitude, and right turn banks right
+    F::WingFlapParams params{};
+    params.enabled = true;
+    params.frequencyHz = 2.0f;
+    params.climbFrequencyBoost = 1.5f;
+    params.innerAmplitudeDeg = 45.0f;
+    params.outerAmplitudeDeg = 30.0f;
+    params.outerBiasDeg = 10.0f;
+    params.outerPhaseLagDeg = 45.0f;
+    params.glideDivePitchDeg = 40.0f;
+    params.bankMaxDeg = 30.0f;
+
+    F::WingFlapController levelCtrl;
+    const auto pQuarter = levelCtrl.Step(0.125f, 0.0f, 0.0f, false, params);  // 1/4 cycle at 2 Hz -> phase = pi/2
+    Check(Near(levelCtrl.Phase(), F::kHalfPi, 1.0e-3f), "level flight advances phase at base frequencyHz");
+    Check(Near(pQuarter.rightInnerRad, 45.0f * F::kDegToRad, 1.0e-3f), "inner right wing hits peak amplitude at pi/2");
+    Check(Near(pQuarter.leftInnerRad, -pQuarter.rightInnerRad, 1.0e-4f), "left inner wing mirrors right inner wing");
+    Check(Near(pQuarter.leftOuterRad, -pQuarter.rightOuterRad, 1.0e-4f), "left outer wing mirrors right outer wing");
+
+    // Climb/launch boosts frequency by climbFrequencyBoost
+    F::WingFlapController climbCtrl;
+    climbCtrl.Step(0.10f, -30.0f * F::kDegToRad, 0.0f, true, params);
+    const float expectedClimbPhase = F::kTwoPi * (2.0f * 1.5f) * 0.10f;
+    Check(Near(climbCtrl.Phase(), expectedClimbPhase, 1.0e-3f), "launch/climb boosts wingbeat frequency");
+
+    // Steep dive (> glideDivePitchDeg) damps flap amplitude toward glide tuck
+    F::WingFlapController diveCtrl;
+    for (int i = 0; i < 30; ++i) {
+      diveCtrl.Step(0.05f, 55.0f * F::kDegToRad, 0.0f, false, params);
+    }
+    Check(diveCtrl.AmplitudeScale() < 0.25f, "steep dive damps wing amplitude into glide");
+
+    // Turning right (+yawRate) produces negative Y rotation bank (right wing dips)
+    F::WingFlapController bankCtrl;
+    F::WingFlapPose bankPose{};
+    for (int i = 0; i < 20; ++i) {
+      bankPose = bankCtrl.Step(0.05f, 0.0f, 180.0f * F::kDegToRad, false, params);
+    }
+    Check(bankPose.bodyBankRad < -25.0f * F::kDegToRad && bankPose.bodyBankRad >= -30.5f * F::kDegToRad,
+      "right turn banks body smoothly right within bankMaxDeg");
+
+    // Disabled config returns zero pose
+    params.enabled = false;
+    const auto offPose = levelCtrl.Step(0.05f, 0.0f, 1.0f, false, params);
+    Check(Near(offPose.rightInnerRad, 0.0f) && Near(offPose.bodyBankRad, 0.0f), "disabled wing animation outputs neutral pose");
+  }
 }
 
 int main()
@@ -204,6 +255,7 @@ int main()
   TestAccelerationAndTermination();
   TestFireTrailDistanceCadence();
   TestFireTrailOriginAndVariableSpeed();
+  TestWingFlapKinematics();
 
   if (failures != 0) {
     std::fprintf(stderr, "FlightMathTests: %d failure(s)\n", failures);

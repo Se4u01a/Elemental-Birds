@@ -21,7 +21,7 @@
       },
       "ghostTrail": {
         "enabled": true,
-        "interval": 0.07,
+        "interval": 0.055,
         "lifetime": 0.45,
         "poolSlots": 16,
         "startColor": [1.0, 0.85, 0.25, 0.65],
@@ -29,6 +29,23 @@
         "startIntensity": 3.5,
         "endIntensity": 0.8,
         "rimPower": 2.0
+      },
+      "wingAnimation": {
+        "enabled": true,
+        "axis": "Y",
+        "frequencyHz": 2.8,
+        "climbFrequencyBoost": 1.35,
+        "innerAmplitudeDeg": 50.0,
+        "outerAmplitudeDeg": 32.0,
+        "outerBiasDeg": 10.0,
+        "outerPhaseLagDeg": 42.0,
+        "glideDivePitchDeg": 38.0,
+        "bankMaxDeg": 35.0,
+        "bodyNode": "BirdOPreyBody01",
+        "leftInnerNode": "bopWingL05",
+        "leftOuterNode": "bopWingL06",
+        "rightInnerNode": "bopWingR05",
+        "rightOuterNode": "bopWingR06"
       }
     }
   ]

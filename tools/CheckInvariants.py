@@ -190,9 +190,9 @@ def check_configs(errors: list[str]) -> None:
                     errors.append(f"{rel}: projectiles[{idx}].fireTrail.spell invalid FormSpec '{spell}'")
 
 
-def load_build_esp_module():
-    script = ROOT / "tools" / "BuildEsp.py"
-    spec = importlib.util.spec_from_file_location("firebird_build_esp", script)
+def load_module(script_name: str, module_name: str):
+    script = ROOT / "tools" / script_name
+    spec = importlib.util.spec_from_file_location(module_name, script)
     if spec is None or spec.loader is None:
         return None
     mod = importlib.util.module_from_spec(spec)
@@ -202,7 +202,7 @@ def load_build_esp_module():
 
 def check_esp_and_formid_sync(errors: list[str]) -> None:
     esp_path = ROOT / "content" / "FirebirdSpell.esp"
-    build_esp = load_build_esp_module()
+    build_esp = load_module("BuildEsp.py", "firebird_build_esp")
     if build_esp is None:
         errors.append("Cannot import tools/BuildEsp.py")
         return
@@ -283,6 +283,27 @@ def check_esp_and_formid_sync(errors: list[str]) -> None:
                     errors.append(f"espscan.py did not find expected record '{edid}' in FirebirdSpell.esp")
 
 
+def check_hawk_nif(errors: list[str]) -> None:
+    nif_path = ROOT / "content" / "meshes" / "Firebird" / "FirebirdHawk.nif"
+    build_nif = load_module("BuildHawkNif.py", "firebird_build_hawk_nif")
+    if build_nif is None:
+        errors.append("Cannot import tools/BuildHawkNif.py")
+        return
+    if not nif_path.is_file():
+        errors.append("Missing content/meshes/Firebird/FirebirdHawk.nif (run 'python tools/BuildHawkNif.py')")
+        return
+    actual = nif_path.read_bytes()
+    for err in build_nif.verify_nif_blob(actual):
+        errors.append(err)
+    if build_nif.DEFAULT_BSA.is_file():
+        expected = build_nif.build_hawk_nif(build_nif.DEFAULT_BSA)
+        if actual != expected:
+            errors.append(
+                f"content/meshes/Firebird/FirebirdHawk.nif is out of sync with tools/BuildHawkNif.py "
+                f"({len(actual)} vs {len(expected)} bytes)"
+            )
+
+
 def check_xmake_version(errors: list[str]) -> None:
     xmake_path = ROOT / "xmake.lua"
     if not xmake_path.is_file():
@@ -301,6 +322,7 @@ def main() -> int:
     check_encoding_and_eol(files, errors)
     check_configs(errors)
     check_esp_and_formid_sync(errors)
+    check_hawk_nif(errors)
     check_xmake_version(errors)
 
     if errors:
@@ -310,7 +332,7 @@ def main() -> int:
 
     print(
         f"[INVARIANT OK] Checked {len(files)} files: domain isolation, UTF-8/EOL, PS5.1 ASCII, "
-        f"configs, ESP/FormID sync, xmake version"
+        f"configs, ESP/FormID sync, FirebirdHawk.nif, xmake version"
     )
     return 0
 

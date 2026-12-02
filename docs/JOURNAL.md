@@ -122,3 +122,24 @@
 - `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check` — `EXIT 0` (`[INVARIANT OK]` 45 файлов, 3 набора unit-тестов, `Firebird.dll`, `compile_commands.json`).
 - `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 deploy -DeployDir 'D:\Games\stb\[F9] Mod Organizer\mods\Firebird'` — `EXIT 0`.
 - `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 package` — `EXIT 0` (`dist\Firebird-0.1.0-Release.zip`).
+
+## 2026-12-02 — Этап 7.1: динамические взмахи крыльев (`FirebirdHawk.nif` + процедурный аниматор в C++)
+
+### Контекст и факты
+- Базовый прогон MVP в Skyrim SE 1.5.97 подтверждён пользователем: `Firebird.log` чист (все хуки на месте, 0 предупреждений), заклинание работает.
+- При разборе `meshes\critters\fchawk\fchawknonest.nif` из `Skyrim - Meshes0.bsa` подтверждено:
+  - поддерево `BirdOPreyBody01` (5 жёстких `BSTriShape`, ванильные текстуры `FXbird01.dds`) уже ориентировано клювом по `+Y` (`Y = [-91.8, +48.2]`) и имеет 4 разделённых узла крыльев (`bopWingR05`/`bopWingR06`, `bopWingL05`/`bopWingL06`);
+  - оригинальные ключевые кадры Bethesda вращают крылья строго по оси `Y` на частоте ~2.5 Гц;
+  - по `CommonLibSSE-NG/src/RE/N/NiMatrix3.cpp` подтверждён знак `MakeYRotation(a_angle)`: положительный угол поднимает правое крыло (`+X`), отрицательный — опускает (крен вправо при `yawRate > 0` имеет отрицательный угол).
+
+### Что сделано и принятые решения
+- Создан детерминированный экстрактор `tools/BuildHawkNif.py` (`--check`), генерирующий чистый SSE NIF `content/meshes/Firebird/FirebirdHawk.nif` (9298 байт, `user=12/user2=100`, 5 `BSTriShape`, масштаб `0.55`, без `NiPathInterpolator`, `NiTransformController`, `EditorMarker` и Havok).
+- В `src/domain/FlightMath.ixx` добавлен `WingFlapController` (ускорение взмахов на взлёте/наборе высоты/вираже, фазовое запаздывание кончиков крыльев, затухание в планирование при крутом пикировании, плавный крен корпуса в вираже).
+- В `src/domain/Config.ixx` и `config/Firebird/FirebirdSpell.json` добавлена секция `wingAnimation` с настраиваемыми именами узлов крыльев/корпуса.
+- В `src/BirdRuntime.ixx` и `src/Plugin.cpp` добавлен `AnimateWings(delta)` с вызовом `rootNode->Update(updateData)` строго до `EmitGhostTrails`, благодаря чему 3D-шлейф фиксирует последовательные фазы взмаха.
+- `tools/BuildEsp.py` переключён на `Firebird\FirebirdHawk.nif`, `tools/Dev.ps1` копирует `content/meshes/`, `tools/CheckInvariants.py` проверяет целостность `FirebirdHawk.nif`.
+
+### Фактически запущенные проверки
+- `python .\tools\BuildHawkNif.py` / `--check` — `EXIT 0` (`9298 bytes, SSE user2=100, 5 BSTriShape, 4 wing joints`).
+- `python .\tools\BuildEsp.py` — `EXIT 0` (`2263 bytes, ESL flag=0x200`).
+- `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check` — `EXIT 0` (`[INVARIANT OK]` 36 файлов включая `FirebirdHawk.nif`, `FlightMathTests`/`CoverageTests`/`ConfigTests` пройдены, `Firebird.dll` собрана под `/W4 /WX`, `compile_commands.json` обновлён).

@@ -121,6 +121,14 @@ export namespace Firebird
         return;
       }
 
+      if (delta > 1.0e-4f && std::isfinite(delta)) {
+        bird.lastYawRate = Flight::WrapAngle(step.angles.yaw - bird.lastYaw) / delta;
+      } else {
+        bird.lastYawRate = 0.0f;
+      }
+      bird.lastYaw = step.angles.yaw;
+      bird.lastPitch = step.angles.pitch;
+
       ApplyMotion(projectile, step.velocity, step.direction, step.angles);
       QueueFireTrailDrops(bird, currentPos, step.direction, step.angles.yaw);
     }
@@ -171,6 +179,65 @@ export namespace Firebird
           origin.y,
           origin.z);
 #endif
+      }
+    }
+
+    // Must run on the main thread in FrameUpdate BEFORE EmitGhostTrails so silhouettes
+    // capture the freshly updated wing-flap and banking pose.
+    void AnimateWings(float delta)
+    {
+      if (!operational_ || birds_.empty() || !std::isfinite(delta) || delta < 0.0f) {
+        return;
+      }
+
+      for (auto& [_, bird] : birds_) {
+        if (!bird.profile) {
+          continue;
+        }
+        const auto& wingCfg = bird.profile->config.wingAnimation;
+        if (!wingCfg.params.enabled) {
+          continue;
+        }
+
+        const auto ref = bird.projectileHandle.get();
+        auto* proj = ref ? ref->AsProjectile() : nullptr;
+        if (!proj || IsProjectileFinished(proj->GetProjectileRuntimeData())) {
+          continue;
+        }
+
+        auto* root3d = proj->Get3D(false);
+        auto* rootNode = root3d ? root3d->AsNode() : nullptr;
+        if (!rootNode) {
+          continue;
+        }
+
+        const bool isLaunch = bird.controller.Phase() == Flight::FlightPhase::Launch;
+        const auto pose = bird.wingFlap.Step(delta, bird.lastPitch, bird.lastYawRate, isLaunch, wingCfg.params);
+
+        bool touched = false;
+        const auto applyNodeAngle = [&](const std::string& nodeName, float angleRad) {
+          if (nodeName.empty()) {
+            return;
+          }
+          const RE::BSFixedString name(nodeName);
+          if (auto* obj = rootNode->GetObjectByName(name)) {
+            obj->local.rotate = MakeAxisRotation(wingCfg.params.axis, angleRad);
+            touched = true;
+          }
+        };
+
+        if (wingCfg.params.bankMaxDeg > 0.0f) {
+          applyNodeAngle(wingCfg.bodyNode, pose.bodyBankRad);
+        }
+        applyNodeAngle(wingCfg.rightInnerNode, pose.rightInnerRad);
+        applyNodeAngle(wingCfg.rightOuterNode, pose.rightOuterRad);
+        applyNodeAngle(wingCfg.leftInnerNode, pose.leftInnerRad);
+        applyNodeAngle(wingCfg.leftOuterNode, pose.leftOuterRad);
+
+        if (touched) {
+          RE::NiUpdateData updateData{ 0.0f, RE::NiUpdateData::Flag::kNone };
+          rootNode->Update(updateData);
+        }
       }
     }
 
@@ -259,16 +326,37 @@ export namespace Firebird
 
     struct ActiveBird
     {
-      RE::ObjectRefHandle      projectileHandle{};
-      RE::ObjectRefHandle      shooterHandle{};
-      RE::ActorHandle          targetHandle{};
-      RE::FormID               projectileBaseId{};
-      const ResolvedProfile*   profile{ nullptr };
-      Flight::FlightController controller{};
-      Flight::FireTrailTracker fireTrail{};
-      Coverage::GhostCadence   ghostCadence{};
-      float                    targetRescanCooldown{};
+      RE::ObjectRefHandle        projectileHandle{};
+      RE::ObjectRefHandle        shooterHandle{};
+      RE::ActorHandle            targetHandle{};
+      RE::FormID                 projectileBaseId{};
+      const ResolvedProfile*     profile{ nullptr };
+      Flight::FlightController   controller{};
+      Flight::WingFlapController wingFlap{};
+      Flight::FireTrailTracker   fireTrail{};
+      Coverage::GhostCadence     ghostCadence{};
+      float                      targetRescanCooldown{};
+      float                      lastPitch{};
+      float                      lastYaw{};
+      float                      lastYawRate{};
     };
+
+    static RE::NiMatrix3 MakeAxisRotation(Flight::RotationAxis axis, float angleRad) noexcept
+    {
+      RE::NiMatrix3 mat{};
+      switch (axis) {
+        case Flight::RotationAxis::X:
+          mat.MakeXRotation(angleRad);
+          break;
+        case Flight::RotationAxis::Y:
+          mat.MakeYRotation(angleRad);
+          break;
+        case Flight::RotationAxis::Z:
+          mat.MakeZRotation(angleRad);
+          break;
+      }
+      return mat;
+    }
 
     static bool IsProjectileFinished(const RE::Projectile::PROJECTILE_RUNTIME_DATA& runtime) noexcept
     {
@@ -370,6 +458,11 @@ export namespace Firebird
         return;
       }
 
+      bird.lastPitch = init.angles.pitch;
+      bird.lastYaw = init.angles.yaw;
+      bird.lastYawRate = 0.0f;
+      bird.wingFlap.Reset();
+
       const auto pos = projectile->GetPosition();
       bird.fireTrail.Reset({ pos.x, pos.y, pos.z });
       bird.ghostCadence.Reset();
@@ -424,10 +517,10 @@ export namespace Firebird
       return std::nullopt;
     }
 
-    const SettingsStore&                        settings_;
+    const SettingsStore&                          settings_;
     std::unordered_map<std::uint32_t, ActiveBird> birds_;
-    std::vector<PendingFireDrop>                pendingDrops_;
-    bool                                        operational_{ false };
-    bool                                        spawningFireTrail_{ false };
+    std::vector<PendingFireDrop>                  pendingDrops_;
+    bool                                          operational_{ false };
+    bool                                          spawningFireTrail_{ false };
   };
 }

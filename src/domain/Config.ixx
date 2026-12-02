@@ -67,6 +67,16 @@ export namespace Firebird::Config
     Coverage::CoolingGradient gradient{};
   };
 
+  struct WingAnimationConfig
+  {
+    Flight::WingFlapParams params{};
+    std::string            bodyNode{ "BirdOPreyBody01" };
+    std::string            leftInnerNode{ "bopWingL05" };
+    std::string            leftOuterNode{ "bopWingL06" };
+    std::string            rightInnerNode{ "bopWingR05" };
+    std::string            rightOuterNode{ "bopWingR06" };
+  };
+
   struct ProjectileProfile
   {
     FormSpec             projectile;
@@ -75,6 +85,7 @@ export namespace Firebird::Config
     Flight::FlightParams flight{};
     FireTrailConfig      fireTrail{};
     GhostTrailConfig     ghostTrail{};
+    WingAnimationConfig  wingAnimation{};
   };
 
   struct GlobalLimits
@@ -504,9 +515,25 @@ export namespace Firebird::Config
       return *b;
     }
 
+    inline std::expected<std::string, ConfigError> ReadString(
+      const JsonObject& obj,
+      std::string_view  key,
+      std::string_view  defaultValue)
+    {
+      const auto it = obj.find(key);
+      if (it == obj.end()) {
+        return std::string(defaultValue);
+      }
+      const auto* s = it->second.AsString();
+      if (!s) {
+        return std::unexpected(ConfigError{ "field '" + std::string(key) + "' must be a string" });
+      }
+      return *s;
+    }
+
     inline std::expected<Coverage::ColorRGBA, ConfigError> ReadColor(
-      const JsonObject&        obj,
-      std::string_view         key,
+      const JsonObject&          obj,
+      std::string_view           key,
       const Coverage::ColorRGBA& defaultValue)
     {
       const auto it = obj.find(key);
@@ -726,6 +753,74 @@ export namespace Firebird::Config
         profile.ghostTrail.gradient.startIntensity = *startIntensity;
         profile.ghostTrail.gradient.endIntensity = *endIntensity;
         profile.ghostTrail.gradient.rimPower = *rimPower;
+      }
+
+      if (const auto wingIt = entry->find("wingAnimation"); wingIt != entry->end()) {
+        const auto* wingObj = wingIt->second.AsObject();
+        if (!wingObj) {
+          return std::unexpected(ConfigError{ "'wingAnimation' must be an object" });
+        }
+        auto& w = profile.wingAnimation;
+        auto enabled = detail::ReadBool(*wingObj, "enabled", false);
+        if (!enabled) return std::unexpected(enabled.error());
+        auto freq = detail::ReadFloat(*wingObj, "frequencyHz", w.params.frequencyHz, 0.1f, 20.0f);
+        if (!freq) return std::unexpected(freq.error());
+        auto boost = detail::ReadFloat(*wingObj, "climbFrequencyBoost", w.params.climbFrequencyBoost, 1.0f, 4.0f);
+        if (!boost) return std::unexpected(boost.error());
+        auto innerAmp = detail::ReadFloat(*wingObj, "innerAmplitudeDeg", w.params.innerAmplitudeDeg, 0.0f, 85.0f);
+        if (!innerAmp) return std::unexpected(innerAmp.error());
+        auto outerAmp = detail::ReadFloat(*wingObj, "outerAmplitudeDeg", w.params.outerAmplitudeDeg, 0.0f, 85.0f);
+        if (!outerAmp) return std::unexpected(outerAmp.error());
+        auto outerBias = detail::ReadFloat(*wingObj, "outerBiasDeg", w.params.outerBiasDeg, -45.0f, 45.0f);
+        if (!outerBias) return std::unexpected(outerBias.error());
+        auto phaseLag = detail::ReadFloat(*wingObj, "outerPhaseLagDeg", w.params.outerPhaseLagDeg, -180.0f, 180.0f);
+        if (!phaseLag) return std::unexpected(phaseLag.error());
+        auto glidePitch = detail::ReadFloat(*wingObj, "glideDivePitchDeg", w.params.glideDivePitchDeg, 0.0f, 85.0f);
+        if (!glidePitch) return std::unexpected(glidePitch.error());
+        auto bankMax = detail::ReadFloat(*wingObj, "bankMaxDeg", w.params.bankMaxDeg, 0.0f, 75.0f);
+        if (!bankMax) return std::unexpected(bankMax.error());
+
+        if (const auto axisIt = wingObj->find("axis"); axisIt != wingObj->end()) {
+          const auto* axisStr = axisIt->second.AsString();
+          if (!axisStr) {
+            return std::unexpected(ConfigError{ "'wingAnimation.axis' must be a string" });
+          }
+          if (*axisStr == "X" || *axisStr == "x") {
+            w.params.axis = Flight::RotationAxis::X;
+          } else if (*axisStr == "Y" || *axisStr == "y") {
+            w.params.axis = Flight::RotationAxis::Y;
+          } else if (*axisStr == "Z" || *axisStr == "z") {
+            w.params.axis = Flight::RotationAxis::Z;
+          } else {
+            return std::unexpected(ConfigError{ "unknown 'wingAnimation.axis' value: " + *axisStr });
+          }
+        }
+
+        auto bodyNode = detail::ReadString(*wingObj, "bodyNode", w.bodyNode);
+        if (!bodyNode) return std::unexpected(bodyNode.error());
+        auto leftInner = detail::ReadString(*wingObj, "leftInnerNode", w.leftInnerNode);
+        if (!leftInner) return std::unexpected(leftInner.error());
+        auto leftOuter = detail::ReadString(*wingObj, "leftOuterNode", w.leftOuterNode);
+        if (!leftOuter) return std::unexpected(leftOuter.error());
+        auto rightInner = detail::ReadString(*wingObj, "rightInnerNode", w.rightInnerNode);
+        if (!rightInner) return std::unexpected(rightInner.error());
+        auto rightOuter = detail::ReadString(*wingObj, "rightOuterNode", w.rightOuterNode);
+        if (!rightOuter) return std::unexpected(rightOuter.error());
+
+        w.params.enabled = *enabled;
+        w.params.frequencyHz = *freq;
+        w.params.climbFrequencyBoost = *boost;
+        w.params.innerAmplitudeDeg = *innerAmp;
+        w.params.outerAmplitudeDeg = *outerAmp;
+        w.params.outerBiasDeg = *outerBias;
+        w.params.outerPhaseLagDeg = *phaseLag;
+        w.params.glideDivePitchDeg = *glidePitch;
+        w.params.bankMaxDeg = *bankMax;
+        w.bodyNode = std::move(*bodyNode);
+        w.leftInnerNode = std::move(*leftInner);
+        w.leftOuterNode = std::move(*leftOuter);
+        w.rightInnerNode = std::move(*rightInner);
+        w.rightOuterNode = std::move(*rightOuter);
       }
 
       profiles.push_back(std::move(profile));

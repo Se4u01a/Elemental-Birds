@@ -389,6 +389,128 @@ export namespace Firebird::Flight
     float       lastYaw_{};
   };
 
+  enum class RotationAxis : std::uint8_t
+  {
+    X = 0,
+    Y = 1,
+    Z = 2
+  };
+
+  struct WingFlapParams
+  {
+    bool         enabled{ false };
+    RotationAxis axis{ RotationAxis::Y };
+    float        frequencyHz{ 2.7f };
+    float        climbFrequencyBoost{ 1.35f };
+    float        innerAmplitudeDeg{ 48.0f };
+    float        outerAmplitudeDeg{ 30.0f };
+    float        outerBiasDeg{ 10.0f };
+    float        outerPhaseLagDeg{ 42.0f };
+    float        glideDivePitchDeg{ 38.0f };
+    float        bankMaxDeg{ 35.0f };
+  };
+
+  // Angles match Skyrim's NiMatrix3 MakeYRotation convention:
+  // positive Y rotation raises +X (right wing) and lowers -X (left wing).
+  struct WingFlapPose
+  {
+    float rightInnerRad{};
+    float rightOuterRad{};
+    float leftInnerRad{};
+    float leftOuterRad{};
+    float bodyBankRad{};
+  };
+
+  class WingFlapController
+  {
+  public:
+    void Reset() noexcept
+    {
+      phase_ = 0.0f;
+      amplitudeScale_ = 1.0f;
+      bodyBankRad_ = 0.0f;
+    }
+
+    WingFlapPose Step(
+      float                 deltaSeconds,
+      float                 pitchRad,
+      float                 yawRateRadPerSec,
+      bool                  isLaunchPhase,
+      const WingFlapParams& params) noexcept
+    {
+      if (!params.enabled) {
+        return {};
+      }
+
+      const float dt = (std::isfinite(deltaSeconds) && deltaSeconds > 0.0f) ? std::min(deltaSeconds, 0.25f) : 0.0f;
+      const float safePitch = std::isfinite(pitchRad) ? pitchRad : 0.0f;
+      const float safeYawRate = std::isfinite(yawRateRadPerSec) ? yawRateRadPerSec : 0.0f;
+
+      // In Skyrim pitch < 0 is nose-up (climb), pitch > 0 is nose-down (dive).
+      const float climbEffort = std::clamp(-safePitch / (30.0f * kDegToRad), 0.0f, 1.0f);
+      const float turnEffort = std::clamp(std::abs(safeYawRate) / (180.0f * kDegToRad), 0.0f, 1.0f);
+      const float launchEffort = isLaunchPhase ? 1.0f : 0.0f;
+      const float effort = std::max(launchEffort, std::max(climbEffort, turnEffort * 0.7f));
+
+      const float boost = std::max(1.0f, params.climbFrequencyBoost);
+      const float effectiveHz = std::max(0.0f, params.frequencyHz) * (1.0f + (boost - 1.0f) * effort);
+      phase_ = std::fmod(phase_ + kTwoPi * effectiveHz * dt, kTwoPi);
+      if (phase_ < 0.0f) {
+        phase_ += kTwoPi;
+      }
+
+      float targetAmpScale = 1.0f;
+      if (params.glideDivePitchDeg > 1.0f) {
+        const float pitchDeg = safePitch * kRadToDeg;
+        const float diveStart = params.glideDivePitchDeg * 0.65f;
+        const float diveSpan = std::max(1.0f, params.glideDivePitchDeg - diveStart);
+        const float t = std::clamp((pitchDeg - diveStart) / diveSpan, 0.0f, 1.0f);
+        const float smooth = t * t * (3.0f - 2.0f * t);
+        targetAmpScale = 1.0f - (1.0f - 0.18f) * smooth;
+      }
+
+      const float ampBlend = dt > 0.0f ? (1.0f - std::exp(-dt / 0.18f)) : 1.0f;
+      amplitudeScale_ += (targetAmpScale - amplitudeScale_) * ampBlend;
+
+      // Positive yawRate turns clockwise (right): bank right by lowering +X (negative Y rotation).
+      const float bankMaxRad = std::max(0.0f, params.bankMaxDeg) * kDegToRad;
+      const float targetBank = -std::clamp(safeYawRate / (180.0f * kDegToRad), -1.0f, 1.0f) * bankMaxRad;
+      const float bankBlend = dt > 0.0f ? (1.0f - std::exp(-dt / 0.14f)) : 1.0f;
+      bodyBankRad_ += (targetBank - bodyBankRad_) * bankBlend;
+
+      const float innerAmpRad = std::max(0.0f, params.innerAmplitudeDeg) * kDegToRad * amplitudeScale_;
+      const float outerAmpRad = std::max(0.0f, params.outerAmplitudeDeg) * kDegToRad * amplitudeScale_;
+      const float outerBiasRad = params.outerBiasDeg * kDegToRad * amplitudeScale_;
+      const float phaseLagRad = params.outerPhaseLagDeg * kDegToRad;
+
+      const float rightInner = std::sin(phase_) * innerAmpRad;
+      const float rightOuter = std::sin(phase_ - phaseLagRad) * outerAmpRad - outerBiasRad;
+
+      return WingFlapPose{
+        .rightInnerRad = rightInner,
+        .rightOuterRad = rightOuter,
+        .leftInnerRad = -rightInner,
+        .leftOuterRad = -rightOuter,
+        .bodyBankRad = bodyBankRad_
+      };
+    }
+
+    [[nodiscard]] float Phase() const noexcept
+    {
+      return phase_;
+    }
+
+    [[nodiscard]] float AmplitudeScale() const noexcept
+    {
+      return amplitudeScale_;
+    }
+
+  private:
+    float phase_{ 0.0f };
+    float amplitudeScale_{ 1.0f };
+    float bodyBankRad_{ 0.0f };
+  };
+
   // Fixed-capacity sample batch so hot-path step tracking allocates zero heap memory.
   inline constexpr std::size_t kMaxDropsPerStep = 4;
 

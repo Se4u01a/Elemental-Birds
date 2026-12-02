@@ -5,6 +5,7 @@
 #include <string_view>
 
 import Firebird.Config;
+import Firebird.FlightMath;
 
 namespace
 {
@@ -74,6 +75,23 @@ namespace
         "startIntensity": 3.5,
         "endIntensity": 0.8,
         "rimPower": 2.0
+      },
+      "wingAnimation": {
+        "enabled": true,
+        "axis": "Y",
+        "frequencyHz": 2.8,
+        "climbFrequencyBoost": 1.35,
+        "innerAmplitudeDeg": 50.0,
+        "outerAmplitudeDeg": 32.0,
+        "outerBiasDeg": 10.0,
+        "outerPhaseLagDeg": 42.0,
+        "glideDivePitchDeg": 38.0,
+        "bankMaxDeg": 35.0,
+        "bodyNode": "BirdOPreyBody01",
+        "leftInnerNode": "bopWingL05",
+        "leftOuterNode": "bopWingL06",
+        "rightInnerNode": "bopWingR05",
+        "rightOuterNode": "bopWingR06"
       }
     }
   ]
@@ -106,6 +124,11 @@ namespace
     Check(Near(p.ghostTrail.gradient.startIntensity, 3.5f) && Near(p.ghostTrail.gradient.endIntensity, 0.8f) &&
             Near(p.ghostTrail.gradient.rimPower, 2.0f),
       "ghostTrail intensities match");
+    Check(p.wingAnimation.params.enabled && p.wingAnimation.params.axis == Firebird::Flight::RotationAxis::Y &&
+            Near(p.wingAnimation.params.frequencyHz, 2.8f) && Near(p.wingAnimation.params.bankMaxDeg, 35.0f),
+      "wingAnimation params match");
+    Check(p.wingAnimation.leftInnerNode == "bopWingL05" && p.wingAnimation.rightOuterNode == "bopWingR06",
+      "wingAnimation node names match");
   }
 
   void TestInvalidJsonRejected()
@@ -130,6 +153,10 @@ namespace
     // Unknown casterFilter
     Check(!Cfg::ParseProfilesJson(R"({"projectiles":[{"projectile":"A.esp|0x800","casterFilter":"Dragon"}]})").has_value(),
       "rejects unknown casterFilter");
+
+    // Unknown wingAnimation axis
+    Check(!Cfg::ParseProfilesJson(R"({"projectiles":[{"projectile":"A.esp|0x800","wingAnimation":{"enabled":true,"axis":"W"}}]})").has_value(),
+      "rejects unknown wingAnimation axis");
   }
 
   void TestGlobalIniParsing()
