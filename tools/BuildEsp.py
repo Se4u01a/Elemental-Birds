@@ -5,8 +5,8 @@ Master #0: Skyrim.esm (0x00xxxxxx).
 All new records defined by FirebirdSpell.esp use master index 0x01 in the ESL local range 0x01000800..0x01000814:
   0x01000800 PROJ FirebirdProj         - Homing hawk missile (Critters\\fcHawk\\fcHawkGO.nif, contact explosion)
   0x01000801 EXPL FirebirdExplosion    - Fireball impact explosion (Magic\\FireBallExp01.nif)
-  0x01000802 MGEF FirebirdEffect       - Destruction Fire & Forget Aimed fire damage linked to FirebirdProj
-  0x01000803 SPEL FirebirdSpell        - Playable Firebird spell (EitherHand, 65 magicka, 60 fire damage)
+  0x01000802 MGEF FirebirdEffect       - Destruction Fire & Forget Aimed AoE fire damage linked to FirebirdProj
+  0x01000803 SPEL FirebirdSpell        - Playable Firebird spell (EitherHand, 25 magicka, 60 fire damage, 15ft AoE)
   0x01000810 SPEL FirebirdTrailSpell   - Hidden silent drop spell used by FireTrail (0 magicka)
   0x01000811 MGEF FirebirdTrailEffect  - Silent Aimed Script effect linked to FirebirdTrailProj
   0x01000812 PROJ FirebirdTrailProj    - Fast invisible downward missile (4000 u/s) triggering FirebirdTrailExpl
@@ -192,6 +192,7 @@ def build_mgef_data(
     taper_weight: float,
     hit_shader: int,
     min_skill: int,
+    spellmaking_area: int,
     cast_time: float,
     taper_curve: float,
     taper_duration: float,
@@ -205,12 +206,12 @@ def build_mgef_data(
     impact_set: int,
     sound_level: int,
 ) -> bytes:
-    # 152-byte MGEF DATA (verified offset-by-offset against Skyrim.esm 00012F03 FireDamageFFAimed)
+    # 152-byte MGEF DATA (verified offset-by-offset against Skyrim.esm 00012F03 & 0001CEA1)
     buf = bytearray(152)
     struct.pack_into("<If", buf, 0x00, flags, base_cost)
     struct.pack_into("<IiiI", buf, 0x08, 0, skill, resist, 0)
     struct.pack_into("<IfII", buf, 0x18, light, taper_weight, hit_shader, 0)
-    struct.pack_into("<IIfff", buf, 0x28, min_skill, 0, cast_time, taper_curve, taper_duration)
+    struct.pack_into("<IIfff", buf, 0x28, min_skill, spellmaking_area, cast_time, taper_curve, taper_duration)
     struct.pack_into("<f", buf, 0x3C, 0.0)
     struct.pack_into("<IiII", buf, 0x40, archetype, primary_av, projectile, explosion)
     struct.pack_into("<IIi", buf, 0x50, cast_type, delivery, -1)
@@ -396,15 +397,16 @@ def build_firebird_esp() -> bytes:
         + sub(
             "DATA",
             build_mgef_data(
-                flags=0x10221805,  # Hostile | Detrimental | NoDuration | FXPersist | PowerAffectsMagnitude
-                base_cost=2.5,
+                flags=0x10221005,  # Hostile | Detrimental | NoDuration | FXPersist | PowerAffectsMagnitude (AoE enabled)
+                base_cost=2.3,
                 skill=20,  # Destruction
                 resist=41,  # FireResist
                 light=VANILLA_LIGHT_HAND_FIRE,
                 taper_weight=0.3,
                 hit_shader=VANILLA_SHADER_FIRE_HIT,
-                min_skill=25,
-                cast_time=0.5,
+                min_skill=0,
+                spellmaking_area=15,
+                cast_time=0.35,
                 taper_curve=2.0,
                 taper_duration=1.0,
                 archetype=0,  # ValueModifier
@@ -444,6 +446,7 @@ def build_firebird_esp() -> bytes:
                 taper_weight=0.0,
                 hit_shader=0,
                 min_skill=0,
+                spellmaking_area=0,
                 cast_time=0.0,
                 taper_curve=0.0,
                 taper_duration=0.0,
@@ -473,9 +476,9 @@ def build_firebird_esp() -> bytes:
         + sub(
             "SPIT",
             build_spel_spit(
-                cost=65,
+                cost=25,
                 flags=0x00000001,  # CostOverride
-                charge_time=0.5,
+                charge_time=0.35,
                 cast_type=1,
                 delivery=2,
                 half_cost_perk=VANILLA_PERK_DESTR_APPR,

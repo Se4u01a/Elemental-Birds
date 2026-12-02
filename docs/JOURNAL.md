@@ -104,3 +104,21 @@
 - `python 'D:\Games\SkyrimTools\scripts\esp\espscan.py' .\content\FirebirdSpell.esp text 'Firebird'` и `dump` для `01000800`/`01000803`/`01000810`/`01000814` — `EXIT 0`, все 9 записей и подзаписи декодируются без ошибок.
 - `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check` — `EXIT 0` (`[INVARIANT OK]` с проверкой ESP/FormID/espscan, все 3 набора unit-тестов, `Firebird.dll`, `compile_commands.json`).
 - `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 package` — `EXIT 0` (`dist\Firebird-0.1.0-Release.zip`: `Firebird.dll`, `Firebird.ini`, `FirebirdSpell.json`, `FirebirdSpell.esp`, `README.md`).
+
+## 2026-12-02 — Исправление флага AoE в `FirebirdEffect`, настройка тестового спелла и деплой в MO2
+
+### Контекст и факты
+- При аудите `FirebirdSpell.esp` перед деплоем в MO2 обнаружено, что `FirebirdEffect` (`MGEF 0x01000802`) унаследовал битовую маску `0x10221805` от одиночного `Firebolt` (`00012F03`), включая бит `EffectSettingData::Flag::kNoArea = 1 << 11` (`0x00000800`), который блокирует площадной урон радиусом `15` футов.
+- По `Skyrim.esm` (`MGEF 0001CEA1 FireDamageFFAimedArea`) и `CommonLibSSE-NG/include/RE/E/EffectSetting.h` подтверждена корректная маска `0x10221005` (без `kNoArea`) и поле `spellmakingArea` по смещению `DATA+0x2C`.
+- Во время деплоя процесс `ModOrganizer` активен, поэтому `profiles\SBORKA\modlist.txt` и `plugins.txt` не редактировались снаружи (активация выполняется через `F5` в MO2).
+
+### Что сделано и принятые решения
+- В `tools/BuildEsp.py` снят флаг `kNoArea` у `FirebirdEffect` (`0x10221005`), добавлен параметр `spellmaking_area = 15`, а тестовое заклинание `FirebirdSpell` (`0x01000803`) настроено для удобного спам-тестирования: `cost = 25` маны, `charge_time = 0.35` с, `min_skill = 0`, `magnitude = 60`, `area = 15`.
+- Пересобран `content/FirebirdSpell.esp` (2266 байт, ESL `0x0200`) и пересобран пакет `dist/Firebird-0.1.0-Release.zip`.
+- Выполнен деплой в `D:\Games\stb\[F9] Mod Organizer\mods\Firebird` (`FirebirdSpell.esp`, `SKSE\Plugins\Firebird.dll`, `Firebird.pdb`, `Firebird.ini`, `Firebird\FirebirdSpell.json`).
+
+### Фактически запущенные проверки
+- `python .\tools\BuildEsp.py` — `EXIT 0` (`2266 bytes, ESL flag=0x200`).
+- `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check` — `EXIT 0` (`[INVARIANT OK]` 45 файлов, 3 набора unit-тестов, `Firebird.dll`, `compile_commands.json`).
+- `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 deploy -DeployDir 'D:\Games\stb\[F9] Mod Organizer\mods\Firebird'` — `EXIT 0`.
+- `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 package` — `EXIT 0` (`dist\Firebird-0.1.0-Release.zip`).
