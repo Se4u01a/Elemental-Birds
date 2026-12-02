@@ -67,17 +67,18 @@
 ## Этап 4 — 3D-шлейф силуэтов крыльев (MVP-3)
 
 ### 4.1. `Materials.ixx` и `SilhouettePool.ixx` с пулом по `BGSProjectile` и градиентом «остывания»
-- **Статус:** `TODO`
+- **Статус:** `DONE`
 - **Зависимости:** `3.1`
 - **Цель:** перенести и адаптировать технологию клонирования и материалов `GhostTrails` под снаряды (`TESObjectREFR` / `Projectile`), пулить клоны по `FormID` базового `BGSProjectile` без удержания ссылок на живые снаряды и интерполировать цвет/интенсивность «остывания».
 - **Изменения:**
+  - `src/domain/Coverage.ixx`: добавить чистые правила ритма спавна (`GhostCadence`), кадрового бюджета клонирования (`CloneBudget`) и вытеснения простаивающих пулов (`IsPoolIdleExpired`);
   - `src/Materials.ixx`: клонирование `BSFadeNode` и создание уникального `BSLightingShaderProperty` с поддержкой `BSLightingShaderProperty` и `BSEffectShaderProperty` по политике `SurfacePolicy::Projectile`;
   - `src/SilhouettePool.ixx`: хуки `NiObjectNET` под гейтом рантайма, нормализация `BSFlattenedBoneTree`, перепривязка `NiSkinInstance`, `ReconcileLocals`, пул клонов по `BGSProjectile::formID` с копированием поз по DFS-индексам (поддержка множества одновременно летящих птиц одного типа без выделений памяти), бюджетирование `ClonesPerFrame` / `CloneBudgetMs`, очистка простаивающих пулов `IdlePoolSeconds` и градиент `startColor -> endColor` / `startIntensity -> endIntensity`;
-  - интеграция в `FrameUpdate` и unit-тесты для политики `Projectile`, бюджетирования и градиента.
+  - интеграция в `BirdRuntime.ixx` / `Plugin.cpp` (`FrameUpdate` + `ResetSession`) и расширение `tests/CoverageTests.cpp`.
 - **Критерии приёмки:**
-  - `.\tools\Dev.ps1 check` зелёный;
+  - `.\tools\Dev.ps1 check` и `.\tools\Dev.ps1 build -Diagnostics` зелёные под `/W4 /WX`;
   - пул не удерживает указателей на `RE::Projectile` или живые `NiNode` после кадра спавна;
-  - все ресурсы освобождаются на `kPreLoadGame`, `kNewGame`, `Revert`, `MainMenu`, `Shutdown` и по `IdlePoolSeconds`.
+  - все ресурсы освобождаются на `kPreLoadGame`, `kNewGame`, `kPostLoadGame`, `Revert`, `MainMenu`, `Shutdown` и по `IdlePoolSeconds`.
 
 ---
 

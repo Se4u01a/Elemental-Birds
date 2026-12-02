@@ -70,3 +70,19 @@
 
 ### Фактически запущенные проверки
 - `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check` — `EXIT 0` (`[INVARIANT OK]`, все 3 набора unit-тестов, `Firebird.dll` без предупреждений, `compile_commands.json`).
+
+## 2026-12-02 — Этап 4.1: 3D-шлейф силуэтов крыльев (`Materials.ixx` + `SilhouettePool.ixx`)
+
+### Контекст и факты
+- Изучены реальные реализации `GhostTrails/src/Materials.ixx`, `GhostTrails/src/Geometry.ixx`, `GhostTrails/src/Plugin.cpp`, а также заголовки `CommonLibSSE-NG` (`RE::Main::QFrameAnimTime()`, `RE::TESObjectREFR::Get3D(bool)`, `RE::NiObject::AsParticlesGeom()`, `RE::NiParticles`, `RE::NiBillboardNode`).
+- Для исключения конфликта C++23-модулей MSVC 14.44 с `<expected>` модули `Materials.ixx` и `SilhouettePool.ixx` возвращают value-result структуры (`FadeControlResult`, `SurfaceResult`) без исключений.
+
+### Что сделано и принятые решения
+- Расширен чистый домен `src/domain/Coverage.ixx` (`GhostCadence`, `CloneBudget`, `IsPoolIdleExpired`) и добавлены unit-тесты в `tests/CoverageTests.cpp`.
+- Реализован `src/Materials.ixx`: клонирование `BSFadeNode` (`unk154 = 0`), создание уникального `BSLightingShaderProperty` + `NiAlphaProperty` для `BSLightingShaderProperty` и `BSEffectShaderProperty` (с безопасным fallback на `fxwhite.dds` при отсутствии `sourceTexture` у эффект-материала), сохранением alpha-выреза текстуры и преднастроенным `kRimLighting`.
+- Реализован `src/SilhouettePool.ixx`: хуки `ObjectNetCopy`/`ObjectNetProcess` под гейтом аудированных версий, `NormalizeBoneTree`, `BindSkin`, `ReconcileLocals()`, отсечение частиц/билбордов (`AsParticlesGeom` / предок `NiBillboardNode`), пул по `BGSProjectile::formID` с без-указательной сигнатурой `NodeSignature` и DFS-индексами `sourceIndex` (нуль удерживаемых живых `NiNode*`), `visibleStep = 1/255` дедупликацией, бюджетированием `ClonesPerFrame`/`CloneBudgetMs`, очисткой по `IdlePoolSeconds` и градиентом остывания `SampleCoolingGradient`.
+- Выполнена интеграция в `src/BirdRuntime.ixx` (`EmitGhostTrails`) и `src/Plugin.cpp` (`FrameUpdate` + `ResetSession`).
+
+### Фактически запущенные проверки
+- `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check` — `EXIT 0` (`[INVARIANT OK]` 32 файла, 3 набора unit-тестов включая новые тесты `CoverageTests`, `Firebird.dll` Release без предупреждений, `compile_commands.json`).
+- `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 build -Diagnostics` — `EXIT 0` (диагностическая сборка `FIREBIRD_DIAGNOSTICS` без предупреждений под `/W4 /WX`).

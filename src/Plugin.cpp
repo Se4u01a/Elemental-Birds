@@ -2,6 +2,7 @@
 
 import Firebird.Logger;
 import Firebird.Settings;
+import Firebird.SilhouettePool;
 import Firebird.BirdRuntime;
 import Firebird.ProjectileHooks;
 
@@ -9,11 +10,15 @@ namespace
 {
   struct PluginState
   {
-    Firebird::SettingsStore settings{};
-    Firebird::BirdRuntime   birds{ settings };
-    bool                    operational{ false };
-    bool                    enteredWorld{ false };
-    bool                    frameHooksInstalled{ false };
+    Firebird::SettingsStore                      settings{};
+    Firebird::Silhouettes::SilhouettePoolManager silhouettes{};
+    Firebird::BirdRuntime                        birds{ settings };
+    double                                       gameTime{ 0.0 };
+    bool                                         operational{ false };
+    bool                                         enteredWorld{ false };
+    bool                                         frameHooksInstalled{ false };
+    bool                                         silhouetteHooksInitialized{ false };
+    bool                                         silhouetteHooksReady{ false };
   };
 
   std::unique_ptr<PluginState> plugin;
@@ -31,7 +36,9 @@ namespace
     if (!plugin) {
       return;
     }
+    plugin->silhouettes.Reset();
     plugin->birds.Reset();
+    plugin->gameTime = 0.0;
     plugin->birds.SetOperational(playable && plugin->operational);
     if (!playable) {
       plugin->enteredWorld = false;
@@ -58,6 +65,11 @@ namespace
         return;
       }
 
+      if (!plugin->silhouetteHooksInitialized) {
+        plugin->silhouetteHooksReady = Firebird::Silhouettes::Install();
+        plugin->silhouetteHooksInitialized = true;
+      }
+
       const auto& mainState = main->GetRuntimeData();
       if (mainState.quitGame || mainState.resetGame) {
         ResetSession(false, "quit/reset");
@@ -80,8 +92,17 @@ namespace
       plugin->birds.SetOperational(true);
 
       if (!ui->GameIsPaused()) {
+        const float delta = RE::Main::QFrameAnimTime();
+        if (delta > 0.0f && std::isfinite(delta)) {
+          plugin->gameTime += static_cast<double>(delta);
+        }
+
         plugin->birds.FlushFireTrail();
         plugin->birds.PruneInvalid();
+        if (plugin->silhouetteHooksReady) {
+          plugin->silhouettes.Tick(plugin->gameTime, plugin->settings.Limits().idlePoolSeconds);
+          plugin->birds.EmitGhostTrails(plugin->silhouettes, plugin->gameTime);
+        }
       }
     }
 

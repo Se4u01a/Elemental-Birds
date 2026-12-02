@@ -4,8 +4,10 @@ module;
 
 export module Firebird.BirdRuntime;
 import Firebird.Config;
+import Firebird.Coverage;
 import Firebird.FlightMath;
 import Firebird.Settings;
+import Firebird.SilhouettePool;
 import Firebird.Targeting;
 
 export namespace Firebird
@@ -172,6 +174,51 @@ export namespace Firebird
       }
     }
 
+    // Must run strictly on the main thread from FrameUpdate after scene pose sync.
+    void EmitGhostTrails(Silhouettes::SilhouettePoolManager& silhouettes, double gameTime)
+    {
+      if (!operational_ || birds_.empty()) {
+        return;
+      }
+
+      const auto& limits = settings_.Limits();
+      Coverage::CloneBudget budget{ limits.clonesPerFrame, limits.cloneBudgetMs };
+
+      for (auto& [_, bird] : birds_) {
+        if (!bird.profile) {
+          continue;
+        }
+        const auto& ghostCfg = bird.profile->config.ghostTrail;
+        if (!ghostCfg.enabled) {
+          continue;
+        }
+        if (!bird.ghostCadence.ConsumeDue(gameTime, ghostCfg.interval)) {
+          continue;
+        }
+
+        const auto ref = bird.projectileHandle.get();
+        auto* proj = ref ? ref->AsProjectile() : nullptr;
+        if (!proj || IsProjectileFinished(proj->GetProjectileRuntimeData())) {
+          continue;
+        }
+        auto* root3d = proj->Get3D(false);
+        auto* rootNode = root3d ? root3d->AsNode() : nullptr;
+        if (!rootNode) {
+          continue;
+        }
+
+        silhouettes.TryEmit(
+          bird.projectileBaseId,
+          rootNode,
+          gameTime,
+          ghostCfg.lifetime,
+          ghostCfg.poolSlots,
+          ghostCfg.gradient,
+          limits.totalSlots,
+          budget);
+      }
+    }
+
     void PruneInvalid()
     {
       std::erase_if(birds_, [](const auto& item) {
@@ -219,6 +266,7 @@ export namespace Firebird
       const ResolvedProfile*   profile{ nullptr };
       Flight::FlightController controller{};
       Flight::FireTrailTracker fireTrail{};
+      Coverage::GhostCadence   ghostCadence{};
       float                    targetRescanCooldown{};
     };
 
@@ -324,6 +372,7 @@ export namespace Firebird
 
       const auto pos = projectile->GetPosition();
       bird.fireTrail.Reset({ pos.x, pos.y, pos.z });
+      bird.ghostCadence.Reset();
       ApplyMotion(projectile, init.velocity, init.direction, init.angles);
 
       birds_.emplace(handle.native_handle(), std::move(bird));

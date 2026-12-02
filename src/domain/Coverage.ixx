@@ -2,6 +2,7 @@ module;
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string_view>
@@ -170,5 +171,85 @@ export namespace Firebird::Coverage
       .intensity = std::max(0.0f, lerp(gradient.startIntensity, gradient.endIntensity)),
       .rimPower = std::max(0.0f, gradient.rimPower)
     };
+  }
+
+  // Per-bird silhouette emission cadence. Prevents burst flooding after a frame hitch
+  // by scheduling the next emission strictly relative to `now`.
+  struct GhostCadence
+  {
+    bool   armed{ false };
+    double nextSpawnTime{ 0.0 };
+
+    void Reset() noexcept
+    {
+      armed = false;
+      nextSpawnTime = 0.0;
+    }
+
+    bool ConsumeDue(double now, float spawnInterval) noexcept
+    {
+      if (!std::isfinite(now) || !std::isfinite(spawnInterval) || spawnInterval <= 0.0f) {
+        return false;
+      }
+      if (!armed) {
+        armed = true;
+        nextSpawnTime = now + static_cast<double>(spawnInterval);
+        return true;
+      }
+      if (now + 1.0e-6 < nextSpawnTime) {
+        return false;
+      }
+      nextSpawnTime = now + static_cast<double>(spawnInterval);
+      return true;
+    }
+  };
+
+  // Frame-local cold clone budget (limits both count and cumulative wall-clock ms).
+  class CloneBudget
+  {
+  public:
+    constexpr CloneBudget(std::size_t maxClones, double maxBudgetMs) noexcept
+      : maxClones_(maxClones), maxBudgetMs_(maxBudgetMs)
+    {}
+
+    [[nodiscard]] bool CanClone() const noexcept
+    {
+      if (maxClones_ == 0 || usedClones_ >= maxClones_) {
+        return false;
+      }
+      if (usedClones_ > 0 && maxBudgetMs_ > 0.0 && spentMs_ >= maxBudgetMs_) {
+        return false;
+      }
+      return true;
+    }
+
+    void RecordClone(double durationMs) noexcept
+    {
+      ++usedClones_;
+      if (std::isfinite(durationMs) && durationMs > 0.0) {
+        spentMs_ += durationMs;
+      }
+    }
+
+    [[nodiscard]] std::size_t UsedClones() const noexcept { return usedClones_; }
+    [[nodiscard]] double      SpentMs() const noexcept { return spentMs_; }
+
+  private:
+    std::size_t maxClones_{ 0 };
+    double      maxBudgetMs_{ 0.0 };
+    std::size_t usedClones_{ 0 };
+    double      spentMs_{ 0.0 };
+  };
+
+  constexpr bool IsPoolIdleExpired(
+    bool   hasActiveGhosts,
+    double lastActivityTime,
+    double now,
+    float  idlePoolSeconds) noexcept
+  {
+    if (hasActiveGhosts || idlePoolSeconds <= 0.0f) {
+      return false;
+    }
+    return (now - lastActivityTime) >= static_cast<double>(idlePoolSeconds);
   }
 }

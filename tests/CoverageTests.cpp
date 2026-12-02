@@ -128,6 +128,43 @@ namespace
     // Out-of-bounds progress clamps safely
     const auto clamped = C::SampleCoolingGradient(gradient, 2.5f);
     Check(Near(clamped.opacity, 0.0f) && Near(clamped.intensity, 0.8f), "progress > 1 clamps safely to end");
+
+    // Non-zero endColor.a still fades to zero at progress == 1.0
+    C::CoolingGradient nonZeroEndAlpha = gradient;
+    nonZeroEndAlpha.endColor.a = 0.4f;
+    const auto endNonZero = C::SampleCoolingGradient(nonZeroEndAlpha, 1.0f);
+    Check(Near(endNonZero.opacity, 0.0f), "non-zero endColor.a still fades to invisible at end of life");
+  }
+
+  void TestCadenceBudgetAndIdleEviction()
+  {
+    // Ghost cadence: emits immediately on first due frame, respects spawnInterval, avoids burst after hitch
+    C::GhostCadence cadence{};
+    Check(cadence.ConsumeDue(10.0, 0.04f), "first silhouette emits immediately");
+    Check(!cadence.ConsumeDue(10.02, 0.04f), "does not emit before interval elapses");
+    Check(cadence.ConsumeDue(10.04, 0.04f), "emits once interval elapses");
+    // Hitch of 0.5s should only trigger one emission and schedule next at now + interval
+    Check(cadence.ConsumeDue(10.54, 0.04f), "emits once after hitch");
+    Check(!cadence.ConsumeDue(10.55, 0.04f), "does not burst-flood after hitch");
+
+    // Clone budget: enforces both maxClones and maxBudgetMs (always allowing first clone if maxClones > 0)
+    C::CloneBudget budget{ 2, 4.0 };
+    Check(budget.CanClone(), "budget allows first clone");
+    budget.RecordClone(4.5);
+    Check(!budget.CanClone(), "budget stops once ms budget is exceeded after first clone");
+
+    C::CloneBudget countBudget{ 2, 10.0 };
+    Check(countBudget.CanClone(), "count budget allows clone 1");
+    countBudget.RecordClone(1.0);
+    Check(countBudget.CanClone(), "count budget allows clone 2 within ms");
+    countBudget.RecordClone(1.0);
+    Check(!countBudget.CanClone(), "count budget stops at maxClones");
+    Check(countBudget.UsedClones() == 2, "records exact clone count");
+
+    // Idle pool eviction
+    Check(!C::IsPoolIdleExpired(true, 10.0, 100.0, 30.0f), "pool with active ghosts never evicts");
+    Check(!C::IsPoolIdleExpired(false, 10.0, 39.9, 30.0f), "idle pool stays alive before timeout");
+    Check(C::IsPoolIdleExpired(false, 10.0, 40.0, 30.0f), "idle pool expires at timeout");
   }
 }
 
@@ -136,6 +173,7 @@ int main()
   TestSurfacePolicies();
   TestNativeFadeOpacityContract();
   TestCoolingGradient();
+  TestCadenceBudgetAndIdleEviction();
 
   if (failures != 0) {
     std::fprintf(stderr, "CoverageTests: %d failure(s)\n", failures);

@@ -35,7 +35,7 @@ powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 package
 ## Структура проекта
 
 - `src/domain/` — чистая доменная логика (C++23 модули `Firebird.FlightMath`, `Firebird.Coverage`, `Firebird.Config`) без зависимостей от `RE::*`, `SKSE::*`, `REL::*`, `PCH.h` и `Windows.h`.
-- `src/` — инфраструктурный слой SKSE (`PCH.h`, `Logger.ixx`, `Plugin.cpp`, и в следующих этапах — `Settings.ixx`, `ProjectileHooks.ixx`, `Targeting.ixx`, `BirdRuntime.ixx`, `Materials.ixx`, `SilhouettePool.ixx`).
+- `src/` — инфраструктурный слой SKSE (`PCH.h`, `Logger.ixx`, `Settings.ixx`, `Targeting.ixx`, `Materials.ixx`, `SilhouettePool.ixx`, `BirdRuntime.ixx`, `ProjectileHooks.ixx`, `Plugin.cpp`).
 - `tests/` — нативные C++23 unit-тесты (`FlightMathTests`, `CoverageTests`, `ConfigTests`).
 - `config/` — `Firebird.ini` (глобальные лимиты) и `Firebird/FirebirdSpell.json` (профили снарядов).
 - `tools/` — `Dev.ps1` (единый CLI) и `CheckInvariants.py` (авто-инварианты + `.githooks/pre-commit`).
