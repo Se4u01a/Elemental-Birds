@@ -183,3 +183,26 @@
 ### Фактически запущенные проверки
 - `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check` — `EXIT 0` (`[INVARIANT OK]` 51 файл, все 4 набора unit-тестов `FlightMathTests`/`CoverageTests`/`NavigationTests`/`ConfigTests`, `Firebird.dll` Release без предупреждений под `/W4 /WX`, `compile_commands.json` обновлён).
 - `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 build -Diagnostics` — `EXIT 0` (диагностическая сборка `FIREBIRD_DIAGNOSTICS` без предупреждений под `/W4 /WX`).
+## 2026-12-02 — Этап 7.4: ледяное заклинание «Frost Owl» (анимированная SSE-сова из Barn Owls)
+
+### Контекст и факты
+- Исследован локальный ассет `barn owls (se-ae)-161267-1-1760188473\Barn Owls (SE)\Data\` (`owl1go.nif`, `owl.dds` 4K DXT5 22 МБ, `owl_n.dds` 2K DXT5 5.5 МБ).
+- Бинарный разбор `owl1go.nif` выявил 3 критических факта:
+  1. Исходный файл сохранён в формате Skyrim LE (`user=12, user2=83`, `NiTriShape` + LE `NiSkinPartition`), что гарантированно вызывает CTD при загрузке в Skyrim SE/AE;
+  2. Кости крыльев в `owl1go.nif` расположены сиблингами (не иерархически), имена левого крыла перепутаны (`BoneLWing02` внутри, `BoneLWing01` снаружи), а веса правого крыла асимметричны (`BoneRWing02` охватывает всего 58 вершин против 466 у `BoneLWing01`);
+  3. Исходные текстуры ссылаются на внешний путь `mihail monsters and animals\chicken\owl\*` и имеют размер 28 МБ.
+- Проверен формат скинового SSE `BSTriShape` по ванильному `Skyrim - Meshes0.bsa` (`slaughterfish.nif`: `vdesc=0x0005B0007065040A`, 40 Б/верш., `NiSkinInstance` + `NiSkinData` + SSE `NiSkinPartition`) и все ванильные ледяные записи в `Skyrim.esm` (`FrostDamageFFAimedArea 0001CEA3`, `ExplosionRuneFrost01 00044089`, `FrostBarrierHazard01Drop 000590FC`, `HazardWallofFrostSpell 0008F3F5`, `Magic\ExplosionFrost01.nif` и `Magic\FrostBarrier01.nif` в `Skyrim - Meshes1.bsa`).
+
+### Что сделано и принятые решения
+- Создан детерминированный конвертер `tools/BuildOwlNif.py` (`--check`), генерирующий:
+  - `content/meshes/Firebird/FrostOwl.nif` (562,765 Б, нативный SSE `user=12/user2=100`, ноль LE `NiTriShape`/Havok/`EditorMarker`): скиновый `BSTriShape` `"FrostOwlBody"` (5826 вершин, 10662 треугольника, 5 иерархических костей `OwlBody -> OwlWingLInner -> OwlWingLOuter` / `OwlWingRInner -> OwlWingROuter` с перестроенными симметричными плавными весами и сохранением оригинальной маски тела/хвоста) + жёсткие светящиеся ледяные глаза `BSTriShape` `"FrostOwlEyes"` (662 вершины, 1290 треугольников);
+  - автономные текстуры `content/textures/Firebird/FrostOwl.dds` (1024×1024 DXT5 с ледяным перекрасом RGB565-палитры) и `content/textures/Firebird/FrostOwl_n.dds` (1024×1024 DXT5).
+- Расширен `tools/BuildEsp.py` и пересобран `content/FirebirdSpell.esp` (4,264 Б, ESL `0x0200`, 18 записей): сохранены без изменений все FormID `Firebird*` (`0x800..0x814`) и добавлен полный ледяной набор `0x820..0x834` (`FrostOwlProj`, `FrostOwlExplosion`, `FrostOwlEffect` с `DualValueModifier` Health+Stamina и `MagicDamageFrost`, `FrostOwlSpell`, `FrostOwlTrailSpell`..`FrostOwlTrailHazard` с `FrostBarrier01.nif` и `HazardWallofFrostSpell`).
+- В `config/Firebird/FirebirdSpell.json` добавлен второй профиль `FirebirdSpell.esp|0x000820` с ледяным градиентом 3D-шлейфа, узлами `OwlBody`/`OwlWing*`, `FrostOwlTrailSpell`, облётом препятствий, удержанием высоты `>= 1 м`, таймаутом 3 с и частотой крыльев `1.96` Гц (автоматически подхватывается SKSE Menu Framework).
+- Обновлены `tools/CheckInvariants.py` (проверка `FrostOwl.nif`/DDS и всех 18 записей через `espscan.py`), `tools/Dev.ps1` (деплой и упаковка `content/textures/`), `tests/ConfigTests.cpp` (мульти-профильный тест + round-trip) и вся документация.
+
+### Фактически запущенные проверки
+- `python tools/BuildOwlNif.py --check` — `EXIT 0` (`562765 bytes, SSE user2=100, skinned BSTriShape + glowing eyes + 1024 DXT5 textures`) + независимый побайтовый аудит блоков NIF и mipmap-цепочек DDS.
+- `python tools/BuildEsp.py` и `espscan.py` (`Firebird` + `FrostOwl`) — `EXIT 0` (`4264 bytes, ESL flag=0x200`, все 18 записей подтверждены).
+- `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check` — `EXIT 0` (`[INVARIANT OK]` 44 файла, все 4 набора unit-тестов, `Firebird.dll` Release без предупреждений, `compile_commands.json`).
+- `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 build -Diagnostics` — `EXIT 0` (диагностическая сборка `FIREBIRD_DIAGNOSTICS` без предупреждений под `/W4 /WX`).

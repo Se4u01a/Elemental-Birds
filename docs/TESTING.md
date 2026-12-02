@@ -7,20 +7,20 @@
   - изоляцию `src/domain/` от `RE::*`/`SKSE::*`/`REL::*`/`REX::*`/`PCH.h`/`Windows.h`;
   - UTF-8 без BOM, LF/CRLF, чистый ASCII в `.ps1`;
   - валидность `config/Firebird.ini` и `config/Firebird/*.json`;
-  - байтовую синхронность `content/FirebirdSpell.esp` с `tools/BuildEsp.py`, ESL-флаг `0x0200`, `FormVersion = 44`, диапазон ESL FormID `0x800..0xFFF`, синхронность FormID между `BuildEsp.py` и `config/Firebird/FirebirdSpell.json`, а также разбор всех записей через `D:\Games\SkyrimTools\scripts\esp\espscan.py`;
-  - целостность `content/meshes/Firebird/FirebirdHawk.nif` (SSE-заголовок `user=12/user2=100`, наличие всех 5 узлов крыльев и корпуса);
+  - байтовую синхронность `content/FirebirdSpell.esp` с `tools/BuildEsp.py`, ESL-флаг `0x0200`, `FormVersion = 44`, диапазон ESL FormID `0x800..0xFFF`, синхронность FormID между `BuildEsp.py` и `config/Firebird/FirebirdSpell.json`, а также разбор всех 18 записей (`Firebird*` + `FrostOwl*`) через `D:\Games\SkyrimTools\scripts\esp\espscan.py`;
+  - целостность `content/meshes/Firebird/FirebirdHawk.nif` и `content/meshes/Firebird/FrostOwl.nif` (SSE-заголовок `user=12/user2=100`, отсутствие LE `NiTriShape`/Havok/`EditorMarker`, наличие всех узлов крыльев и корпуса) + валидность автономных 1024×1024 DXT5-текстур `content/textures/Firebird/FrostOwl.dds` и `FrostOwl_n.dds`;
   - единый `set_version` в `xmake.lua`.
 - **Unit tests (нативные C++23 бинарники без Skyrim):**
   - `Firebird.FlightMathTests` — углы/направления Skyrim, фаза `Launch` с `launchPitchOffsetDeg`, переход `Launch -> Homing`, таймаут без цели `NoTargetTimeout` (3.0 с, сброс при захвате цели, учёт `hasLockedTargetOverride`), ранний мили-выход `EngageHomingEarly()`, адаптивное усиление разворота и сброс скорости в ближнем бою, разворот на 180°, разгон до `accelerateToSpeed`, завершение по `maxFlightTime`/`Stopped`, интерполяция шагов `FireTrailTracker`, лимит `maxDrops`, смещение `ComputeFireTrailOrigin` и процедурная кинематика крыльев `WingFlapController` (базовая частота `1.96` Гц, планирование, крен корпуса).
   - `Firebird.CoverageTests` — политики `SurfacePolicy::Actor` vs `SurfacePolicy::Projectile`, исключение невидимых/декалей/биллбордов/rigid-lit без нормалей, контракт `ObjectFadeOpacity`, цветовой градиент `SampleCoolingGradient`, ритм `GhostCadence`, кадровый бюджет `CloneBudget` и таймер вытеснения пулов `IsPoolIdleExpired`.
   - `Firebird.NavigationTests` — прямой полёт при чистом LOS, выбор открытого дверного проёма при стене впереди (15-лучевой веер), анти-осцилляция (гистерезис стороны) перед симметричной колонной, набор высоты над низкой стеной, приоритет высоты `>= 1 м` (`ApplyGroundClearance`) и разрешение пикирования в пределах `diveDistance` при чистом LOS, A* через L-образный коридор, меж-мешевые порталы NavMesh, частичный best-progress fallback при недостижимой цели, ограничение `maxExpandedNodes` и продвижение/пропуск точек `AdvanceWaypoint`.
-  - `Firebird.ConfigTests` — парсер и форматтер `FormSpec`, валидный JSON (включая `noTargetTimeout`, мили-поля, `minGroundClearance`, `diveDistance`, `wingAnimation`, `avoidance`), round-trip сериализация `SerializeProfilesJson` и `SerializeGlobalIni`, отклонение невалидных границ/полей/JSON, парсер `Firebird.ini`.
+  - `Firebird.ConfigTests` — парсер и форматтер `FormSpec`, валидный мульти-профильный JSON (`Firebird` + `Frost Owl`), round-trip сериализация `SerializeProfilesJson` и `SerializeGlobalIni`, отклонение невалидных границ/полей/JSON, парсер `Firebird.ini`.
 - **Сборка плагина (`Firebird.dll`):** компиляция SE/AE/VR единой DLL через `xmake` + `CommonLibSSE-NG` с `/W4 /WX` (Release и Diagnostics) и генерацией `compile_commands.json`.
 - **Ручные / полевые проверки:** выполняются в Skyrim SE 1.5.97 / AE 1.6.1170 через MO2 и отмечаются пройденными в `docs/STATUS.md` только после фактического прогона и проверки `Firebird.log`.
 
 ## 2. Команды сборки, проверок и диагностики
 ```powershell
-# Полный pre-commit gate (инварианты + ESP/NIF/FormID/espscan + 4 набора unit-тестов + Firebird.dll + compile_commands.json)
+# Полный pre-commit gate (инварианты + ESP/NIF/DDS/FormID/espscan + 4 набора unit-тестов + Firebird.dll + compile_commands.json)
 powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check
 
 # Быстрый цикл unit-тестов (~2 с)
@@ -29,16 +29,15 @@ powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 test
 # Только быстрые авто-инварианты (< 1 с)
 powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 invariants
 
-# Перегенерация / проверка детерминированных ассетов (ESP и NIF)
-python .\tools\BuildHawkNif.py
+# Перегенерация / проверка детерминированных ассетов (NIF, DDS и ESP)
 python .\tools\BuildHawkNif.py --check
-python .\tools\BuildEsp.py
+python .\tools\BuildOwlNif.py --check
 python .\tools\BuildEsp.py --check
 
 # Сборка диагностической DLL с подробными DEBUG-логами
 powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 build -Diagnostics
 
-# Деплой в MO2
+# Деплой в MO2 (включая meshes/ и textures/)
 powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 deploy
 
 # Сборка релизного архива (dist/Firebird-0.1.0-Release.zip)
@@ -56,11 +55,13 @@ powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 package
 Подготовка к прогону в Skyrim:
 1. Выполнить `.\tools\Dev.ps1 deploy` (или `.\tools\Dev.ps1 deploy -Diagnostics` для подробного лога).
 2. В MO2 нажать `F5` (обновить VFS), активировать мод `Firebird` и плагин `FirebirdSpell.esp` (ESL-слот `FE xxx`).
-3. В игре открыть консоль (`~`) и получить заклинание: `help Firebird 4` -> `player.addspell <ID_FirebirdSpell>`.
+3. В игре открыть консоль (`~`) и получить оба заклинания:
+   - `help Firebird 4` -> `player.addspell <ID_FirebirdSpell>` (`...803`)
+   - `help "Frost Owl" 4` -> `player.addspell <ID_FrostOwlSpell>` (`...823`)
 
 | ID | Сценарий | Ожидаемый результат | Связь с требованиями |
 |---|---|---|---|
-| `TEST-01` | Загрузка игры с `Firebird.dll` и `FirebirdSpell.esp` на SE 1.5.97 / AE 1.6.1170 | Плагин загружается без ошибок; в `Firebird.log` зафиксированы `ProjectileHooks`, `FrameUpdate`/`Shutdown`, `ghost controller hooks`, `registered 4 settings pages in SKSE Menu Framework` (при наличии SMF) и `activated 1 projectile profile(s)` | `MVP-1`, `Этап 7.3` |
+| `TEST-01` | Загрузка игры с `Firebird.dll` и `FirebirdSpell.esp` на SE 1.5.97 / AE 1.6.1170 | Плагин загружается без ошибок; в `Firebird.log` зафиксированы `ProjectileHooks`, `FrameUpdate`/`Shutdown`, `ghost controller hooks`, `registered 4 settings pages in SKSE Menu Framework` (при наличии SMF) и `activated 2 projectile profile(s)` | `MVP-1`, `Этапы 7.3, 7.4` |
 | `TEST-02` | Каст `FirebirdSpell` при наличии врага на средней/дальней дистанции (в радиусе 3000 ед.) | Ястреб взлетает вверх (`launchDelay = 0.25s`, `launchPitchOffsetDeg = -18°`), затем плавно разворачивается к ближайшему врагу носом вперёд и взрывается при контакте | `SPEC §4.1, §8.1` |
 | `TEST-03` | Полёт птицы над землёй (открытая местность и интерьер) | За птицей тянется ровная огненная полоса `FirebirdTrailHazard` (`Magic\FireWallFX01.nif`, 5 с) с шагом `140` ед., без рекурсии и без урона по самой птице | `SPEC §4.2, §8.2` |
 | `TEST-04` | Наблюдение 3D-шлейфа силуэтов крыльев | За летящей птицей остаются светящиеся силуэты (интервал `0.055s`, жизнь `0.45s`), остывающие от золотисто-жёлтого к красному и растворяющиеся без тёмных/выжженных артефактов | `SPEC §4.3, §8.3` |
@@ -70,4 +71,5 @@ powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 package
 | `TEST-08` | Каст по врагу за колонной/деревом и в соседней комнате за глухой стеной с дверным проёмом | Птица не врезается в стену/колонну даже за триггерами/NPC, плавно срезает углы вейпоинтов по LOS, пролетает через дверной проём по `BSNavmesh` и пикирует в цель | `Этапы 7.2, 7.3` |
 | `TEST-09` | Каст без врагов поблизости (в чистое поле / небо) | Если цель не захвачена в течение `3.0` с, снаряд чисто исчезает (`RE::Projectile::Kill()`) без ложного взрыва | `Этап 7.3` |
 | `TEST-10` | Каст в упор по врагу в ближнем бою (1–4 м) и полёт низко над землёй к дальней цели | В ближнем бою птица не перелетает над головой и не кружит вокруг врага, а сразу бьёт в цель; на дистанции `> 260` ед. удерживает высоту не ниже ~1 м (`70` ед.) над землёй и снижается только перед взрывом | `Этап 7.3` |
-| `TEST-11` | Открыть SKSE Menu Framework (`F1`) -> раздел `Firebird` | Отображаются 4 страницы на русском (при `EnableCyrillic = true`) или английском; изменение ползунков (например частоты крыльев или таймаута) сразу применяется в игре и сохраняется в `FirebirdSpell.json` / `Firebird.ini` после перезапуска | `Этап 7.3` |
+| `TEST-11` | Открыть SKSE Menu Framework (`F1`) -> раздел `Firebird` | Отображаются 4 страницы на русском (при `EnableCyrillic = true`) или английском; в выпадающем списке доступны оба профиля (`Firebird` и `Frost Owl`); изменение ползунков сразу применяется и сохраняется в `FirebirdSpell.json` / `Firebird.ini` | `Этапы 7.3, 7.4` |
+| `TEST-12` | Каст `FrostOwlSpell` (`Frost Owl`) по врагам на дальней, ближней дистанции и за стеной | Летит морозная сова (`FrostOwl.nif`) с голубовато-белым оперением и светящимися глазами, симметрично и плавно машет крыльями (`1.96` Гц), оставляет ледяной голубой 3D-шлейф и ледяную полосу `FrostBarrier01.nif` на земле, облетает препятствия, исчезает через 3 с без цели и взрывается ледяным AoE (`ExplosionFrost01.nif`, урон здоровью и выносливости) без CTD | `Этап 7.4` |

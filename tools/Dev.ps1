@@ -80,19 +80,28 @@ function Get-BinaryDir {
     return Join-Path $ProjectRoot ("build\windows\x64\" + $Mode)
 }
 
-function Copy-ContentMeshes {
-    param([string]$TargetRoot)
-    $srcMeshes = Join-Path $ProjectRoot "content\meshes"
-    if (!(Test-Path -LiteralPath $srcMeshes)) {
+function Copy-ContentTree {
+    param(
+        [string]$SubFolder,
+        [string]$TargetRoot
+    )
+    $srcDir = Join-Path (Join-Path $ProjectRoot "content") $SubFolder
+    if (!(Test-Path -LiteralPath $srcDir)) {
         return
     }
-    Get-ChildItem -LiteralPath $srcMeshes -Recurse -File | ForEach-Object {
-        $rel = $_.FullName.Substring($srcMeshes.Length).TrimStart('\', '/')
-        $destFile = Join-Path (Join-Path $TargetRoot "meshes") $rel
+    Get-ChildItem -LiteralPath $srcDir -Recurse -File | ForEach-Object {
+        $rel = $_.FullName.Substring($srcDir.Length).TrimStart('\', '/')
+        $destFile = Join-Path (Join-Path $TargetRoot $SubFolder) $rel
         $destDir = Split-Path -Parent $destFile
         $null = New-Item -ItemType Directory -Force -Path $destDir
         Copy-Item -LiteralPath $_.FullName -Destination $destFile -Force
     }
+}
+
+function Copy-ContentAssets {
+    param([string]$TargetRoot)
+    Copy-ContentTree -SubFolder "meshes" -TargetRoot $TargetRoot
+    Copy-ContentTree -SubFolder "textures" -TargetRoot $TargetRoot
 }
 
 function Run-Deploy {
@@ -120,7 +129,7 @@ function Run-Deploy {
     if (Test-Path -LiteralPath $esp) {
         Copy-Item -LiteralPath $esp -Destination $DeployDir -Force
     }
-    Copy-ContentMeshes -TargetRoot $DeployDir
+    Copy-ContentAssets -TargetRoot $DeployDir
 
     Write-Host "Deployed Firebird to: $DeployDir"
 }
@@ -153,7 +162,7 @@ function Run-Package {
     if (Test-Path -LiteralPath $esp) {
         Copy-Item -LiteralPath $esp -Destination $stage -Force
     }
-    Copy-ContentMeshes -TargetRoot $stage
+    Copy-ContentAssets -TargetRoot $stage
 
     $xmakeText = Get-Content -LiteralPath (Join-Path $ProjectRoot "xmake.lua") -Raw
     $match = [regex]::Match($xmakeText, 'set_version\("([0-9]+\.[0-9]+\.[0-9]+)"\)')

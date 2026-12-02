@@ -1,8 +1,8 @@
 # Status — Firebird (2026-12-02)
 
 ## Быстрое восстановление контекста (Handover)
-- **Текущая фаза / веха:** Этап 7.3 (`DONE`) — улучшенный поиск пути, ближний бой, исчезновение без цели через `3.0` с, минимальная высота `>= 1 м` (`70` ед.) до финального пикирования, замедленные на 30% взмахи крыльев (`1.96` Гц) и меню настроек в SKSE Menu Framework.
-- **Активная задача:** нет; код и доки синхронизированы, готово к ручной проверке в Skyrim SE 1.5.97 (MO2).
+- **Текущая фаза / веха:** Этап 7.4 (`DONE`) — ледяное заклинание **Frost Owl** на базе анимированной совы из `barn owls` (`FrostOwl.nif` в нативном скиновом SSE-формате `user2=100`, автономные морозные текстуры 1024×1024 DXT5, 9 ледяных записей `0x820..0x834` в `FirebirdSpell.esp`, профиль `FirebirdSpell.esp|0x000820` в `FirebirdSpell.json`).
+- **Активная задача:** нет; код, ассеты и доки синхронизированы, готово к ручной проверке в Skyrim SE 1.5.97 (MO2).
 - **Единая команда проверки:** `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check`
 - **Блокеры:** нет.
 
@@ -10,30 +10,25 @@
 - **Этапы 1–5 (MVP):** каркас, чистый домен, vtable-хуки `MissileProjectile`, поиск цели, огненная полоса `FireTrail`, 3D-шлейф силуэтов `SilhouettePool`, детерминированный ESL `FirebirdSpell.esp` с AoE-взрывом.
 - **Этап 7.1 (Анимация крыльев):** детерминированный `content/meshes/Firebird/FirebirdHawk.nif`, `WingFlapController`, секция `wingAnimation`, `BirdRuntime::AnimateWings` до `EmitGhostTrails`.
 - **Этап 7.2 (Облёт препятствий):** 3D Context Steering + `BSNavmesh` A*, 4 набора unit-тестов.
-- **Этап 7.3 (Полировка + SKSE Menu):**
-  - 15-лучевой 3D Context Steering (`±108°` peel-off), сквозной Havok raycast мимо игнорируемых триггеров/акторов, NavMesh lookup по ногам цели, LOS string-pulling, частичный best-progress fallback A* (`navmeshMaxNodes = 1536`);
-  - автоматическое исчезновение без цели через `3.0` с (`FinishReason::NoTargetTimeout` -> `FlushExpiredKills()` -> `RE::Projectile::Kill()` на главном потоке);
-  - ближний бой: мгновенный выход из `Launch` (и пропуск дуги взлёта при враге в пределах `meleeEngageDistance = 360`), адаптивное усиление разворота (`2.5x`) + сброс скорости на крутых виражах (`meleeMinSpeed = 650`), прямой удар без обхода при видимой цели в пределах `diveDistance = 260`;
-  - приоритет высоты над землёй `minGroundClearance = 70.0` (~1 м) как при преследовании, так и при поиске цели (`UpdateGroundClearanceOnly`), снимаемый только при прямой видимости на дистанции `<= diveDistance`;
-  - взмахи крыльев замедлены на 30%: `frequencyHz = 1.96` Гц (вместо `2.8` Гц);
-  - меню настроек в SKSE Menu Framework (`src/SettingsMenu.ixx`, 4 страницы под разделом `Firebird`, авто-выбор RU/EN по глифам шрифта, маршалинг через `SKSE::GetTaskInterface()->AddTask`, автосохранение в JSON/INI).
+- **Этап 7.3 (Полировка + SKSE Menu):** 15-лучевой 3D Context Steering, сквозной Havok raycast, таймаут 3 с без цели, ближний бой, высота `>= 1 м` до финального пикирования, крылья `1.96` Гц, 4-страничное меню настроек в SKSE Menu Framework.
+- **Этап 7.4 (Frost Owl — ледяная сова):**
+  - `tools/BuildOwlNif.py` (`--check`) -> нативный SSE `content/meshes/Firebird/FrostOwl.nif` (562,765 Б, `user=12/user2=100`, скиновый `BSTriShape` с 5 иерархическими костями `OwlBody`/`OwlWingLInner`/`OwlWingLOuter`/`OwlWingRInner`/`OwlWingROuter`, перестроенные симметричные плавные веса крыльев, светящиеся жёсткие глаза `FrostOwlEyes`) + автономные `content/textures/Firebird/FrostOwl.dds` (ледяной перекрас, 1024×1024 DXT5) и `FrostOwl_n.dds` (1024×1024 DXT5);
+  - `tools/BuildEsp.py` -> `content/FirebirdSpell.esp` (4,264 Б, ESL `0x0200`, 18 записей: 9 прежних `Firebird*` `0x800..0x814` без изменений + 9 новых `FrostOwl*` `0x820..0x834` с `ExplosionFrost01.nif`, `FrostBarrier01.nif`, `HazardWallofFrostSpell`, `DualValueModifier` Health+Stamina);
+  - `config/Firebird/FirebirdSpell.json`: профиль `FirebirdSpell.esp|0x000820` с ледяным 3D-шлейфом (`[0.75, 0.95, 1.0, 0.70] -> [0.08, 0.30, 0.95, 0.0]`), `FrostOwlTrailSpell`, облётом препятствий и крыльями `1.96` Гц;
+  - `tools/CheckInvariants.py`, `tools/Dev.ps1` (деплой и упаковка `meshes/` + `textures/`), `tests/ConfigTests.cpp` (мульти-профильный тест + round-trip).
 
 ## Подтверждено в реальной / ручной проверке
 - **Базовый ручной тест MVP в Skyrim SE 1.5.97 (2026-12-02):** плагин загружается, все хуки установлены, заклинание работает.
 - **Ручной прогон Этапов 7.1–7.2 (2026-12-02):** замечания по поиску пути, ближнему бою, таймауту без цели, высоте над землёй, скорости крыльев и настройкам в SKSE Menu реализованы в Этапе `7.3`.
 
 ## Ожидает реальной / ручной проверки
-- Повторный прогон в Skyrim SE 1.5.97 (`TEST-07` .. `TEST-11`):
-  - улучшенный поиск пути в интерьерах и за стенами;
-  - исчезновение снаряда через 3 с без цели;
-  - ближний бой (без перелёта через голову и без кружения вокруг цели);
-  - удержание высоты `>= 1 м` над землёй до финального пикирования на взрыв;
-  - замедленные на 30% взмахи крыльев (`1.96` Гц);
-  - открытие меню `F1` (SKSE Menu Framework) -> раздел `Firebird` (4 страницы, живое применение и сохранение в JSON/INI).
+- Прогон в Skyrim SE 1.5.97 (`TEST-07` .. `TEST-12`):
+  - улучшенный поиск пути, ближний бой, таймаут 3 с, удержание высоты `>= 1 м`, замедленные крылья (`1.96` Гц), меню `F1` (SKSE Menu Framework);
+  - ледяное заклинание `Frost Owl` (`help "Frost Owl" 4` -> `player.addspell <FormID>`): корректный рендер скинового SSE `FrostOwl.nif` с морозным оперением и светящимися глазами, плавные симметричные взмахи крыльев, голубой 3D-шлейф, ледяной наземный след `FrostBarrier01.nif`, ледяной AoE-взрыв и переключение профиля `Frost Owl` в меню `F1`.
 
 ## Известные ограничения
 - MSVC 14.44 C++23 modules: `src/PCH.h` не включает `<expected>`, а `Materials.ixx` и `SilhouettePool.ixx` используют value-result структуры вместо `std::expected`, чтобы избежать ICE `C2028`.
 
 ## Следующие шаги
-1. Проверить в Skyrim SE 1.5.97 (MO2) все кейсы `TEST-07` .. `TEST-11` и зафиксировать результат в `docs/STATUS.md` и `docs/JOURNAL.md`.
+1. Проверить в Skyrim SE 1.5.97 (MO2) оба заклинания (`Firebird` и `Frost Owl`, кейсы `TEST-07` .. `TEST-12`) и зафиксировать результат в `docs/STATUS.md` и `docs/JOURNAL.md`.
 2. При необходимости перейти к Этапу 6 (`6.1` ручной режим полёта от третьего лица).

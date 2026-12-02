@@ -3,6 +3,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 import Firebird.Config;
 import Firebird.FlightMath;
@@ -114,6 +115,37 @@ namespace
         "navmeshRepathInterval": 0.30,
         "navmeshMaxNodes": 1536
       }
+    },
+    {
+      "projectile": "FirebirdSpell.esp|0x000820",
+      "casterFilter": "Both",
+      "fireTrail": {
+        "enabled": true,
+        "spell": "FirebirdSpell.esp|0x000830",
+        "stepDistance": 140.0,
+        "maxDrops": 24
+      },
+      "ghostTrail": {
+        "enabled": true,
+        "interval": 0.055,
+        "lifetime": 0.45,
+        "poolSlots": 16,
+        "startColor": [0.75, 0.95, 1.0, 0.70],
+        "endColor": [0.08, 0.30, 0.95, 0.0],
+        "startIntensity": 3.5,
+        "endIntensity": 0.9,
+        "rimPower": 2.2
+      },
+      "wingAnimation": {
+        "enabled": true,
+        "axis": "Y",
+        "frequencyHz": 1.96,
+        "bodyNode": "OwlBody",
+        "leftInnerNode": "OwlWingLInner",
+        "leftOuterNode": "OwlWingLOuter",
+        "rightInnerNode": "OwlWingRInner",
+        "rightOuterNode": "OwlWingROuter"
+      }
     }
   ]
 })json";
@@ -125,7 +157,7 @@ namespace
       return;
     }
 
-    Check(parsed->size() == 1, "produces one projectile profile");
+    Check(parsed->size() == 2, "produces two projectile profiles (Firebird + Frost Owl)");
     const auto& p = (*parsed)[0];
     Check(p.projectile.plugin == "FirebirdSpell.esp" && p.projectile.localFormId == 0x800u, "projectile FormSpec matches");
     Check(p.casterFilter == Cfg::CasterFilter::Both, "casterFilter matches");
@@ -158,6 +190,17 @@ namespace
             Near(p.avoidance.diveDistance, 260.0f) && p.avoidance.navmeshEnabled &&
             Near(p.avoidance.navmeshFlightHeight, 105.0f) && p.avoidance.navmeshMaxNodes == 1536u,
       "avoidance params match");
+
+    const auto& owl = (*parsed)[1];
+    Check(owl.projectile.plugin == "FirebirdSpell.esp" && owl.projectile.localFormId == 0x820u, "frost owl projectile FormSpec matches");
+    Check(owl.fireTrail.enabled && owl.fireTrail.spell.has_value() && owl.fireTrail.spell->localFormId == 0x830u,
+      "frost owl trail spell matches");
+    Check(Near(owl.ghostTrail.gradient.startColor.b, 1.0f) && Near(owl.ghostTrail.gradient.endColor.b, 0.95f) &&
+            Near(owl.ghostTrail.gradient.rimPower, 2.2f),
+      "frost owl icy ghost gradient matches");
+    Check(owl.wingAnimation.bodyNode == "OwlBody" && owl.wingAnimation.leftInnerNode == "OwlWingLInner" &&
+            owl.wingAnimation.rightOuterNode == "OwlWingROuter",
+      "frost owl wing node names match");
   }
 
   void TestJsonAndIniRoundTripSerialization()
@@ -184,12 +227,24 @@ namespace
     orig.avoidance.diveDistance = 240.0f;
     orig.avoidance.navmeshMaxNodes = 1536u;
 
-    const std::string json = Cfg::SerializeProfilesJson({ &orig, 1 });
+    Cfg::ProjectileProfile owl{};
+    owl.projectile = { "FirebirdSpell.esp", 0x000820u };
+    owl.fireTrail.enabled = true;
+    owl.fireTrail.spell = Cfg::FormSpec{ "FirebirdSpell.esp", 0x000830u };
+    owl.wingAnimation.params.enabled = true;
+    owl.wingAnimation.bodyNode = "OwlBody";
+    owl.wingAnimation.leftInnerNode = "OwlWingLInner";
+    owl.wingAnimation.leftOuterNode = "OwlWingLOuter";
+    owl.wingAnimation.rightInnerNode = "OwlWingRInner";
+    owl.wingAnimation.rightOuterNode = "OwlWingROuter";
+
+    const std::vector<Cfg::ProjectileProfile> pair{ orig, owl };
+    const std::string json = Cfg::SerializeProfilesJson(pair);
     Check(json.find('\r') == std::string::npos, "serialized JSON uses LF-only line endings");
 
     const auto reparsed = Cfg::ParseProfilesJson(json);
-    Check(reparsed.has_value() && reparsed->size() == 1, "serialized JSON re-parses cleanly");
-    if (reparsed && !reparsed->empty()) {
+    Check(reparsed.has_value() && reparsed->size() == 2, "serialized multi-profile JSON re-parses cleanly");
+    if (reparsed && reparsed->size() == 2) {
       const auto& p = (*reparsed)[0];
       Check(p.projectile == orig.projectile, "round-trip preserves projectile FormSpec");
       Check(p.casterFilter == orig.casterFilter && p.targetMode == orig.targetMode, "round-trip preserves enums");
@@ -205,6 +260,11 @@ namespace
       Check(Near(p.avoidance.minGroundClearance, 85.0f) && Near(p.avoidance.diveDistance, 240.0f) &&
               p.avoidance.navmeshMaxNodes == 1536u,
         "round-trip preserves avoidance");
+
+      const auto& p2 = (*reparsed)[1];
+      Check(p2.projectile == owl.projectile && p2.fireTrail.spell == owl.fireTrail.spell &&
+              p2.wingAnimation.bodyNode == "OwlBody" && p2.wingAnimation.leftOuterNode == "OwlWingLOuter",
+        "round-trip preserves second profile (Frost Owl)");
     }
 
     Cfg::GlobalLimits lim{};

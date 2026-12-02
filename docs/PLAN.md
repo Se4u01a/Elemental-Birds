@@ -107,7 +107,7 @@
 
 ---
 
-## Этап 7 — Динамический полёт: взмахи крыльев, облёт препятствий и SKSE Menu
+## Этап 7 — Динамический полёт: взмахи крыльев, облёт препятствий, SKSE Menu и Frost Owl
 
 ### 7.1. Анимация взмахов крыльев (`FirebirdHawk.nif` + процедурный аниматор в C++)
 - **Статус:** `DONE`
@@ -123,15 +123,18 @@
 - **Статус:** `DONE`
 - **Зависимости:** `7.2`
 - **Цель:** устранить сбои поиска пути и ближнего боя, автоматически убирать снаряд через 3 с без цели, удерживать высоту не ниже 1 м над землёй до финального пикирования, замедлить взмахи крыльев на 30% (`1.96` Гц) и добавить живые настройки мода в SKSE Menu Framework с сохранением в JSON/INI.
+
+### 7.4. Ледяное заклинание «Frost Owl» (анимированная сова из Barn Owls, SSE NIF, ледяная полоса и 3D-шлейф)
+- **Статус:** `DONE`
+- **Зависимости:** `7.3`
+- **Цель:** добавить ледяной аналог заклинания `Firebird` на базе меша совы из локального ассета `barn owls` (`owl1go.nif` + `owl.dds`/`owl_n.dds`): конвертировать LE-меш (`user2=83`) в нативный скиновый SSE `BSTriShape` (`user=12, user2=100`, симметричные плавные веса крыльев, иерархические суставы `OwlBody -> OwlWingLInner -> OwlWingLOuter` / `OwlWingRInner -> OwlWingROuter`, морозная палитра текстур и свечение), добавить набор ледяных записей `0x01000820..0x01000834` в `FirebirdSpell.esp` (без изменения существующих FormID `0x800..0x814`), подключить профиль в `config/Firebird/FirebirdSpell.json` (ледяной градиент 3D-шлейфа, ледяной наземный след `FrostBarrier01.nif` + `HazardWallofFrostSpell`, облёт препятствий, таймаут 3 с, высота ≥ 1 м, крылья `1.96` Гц) и обеспечить автоматическую доставку текстур в `Dev.ps1` и проверку в `CheckInvariants.py`.
 - **Изменения:**
-  - `src/domain/FlightMath.ixx`: таймаут без цели (`noTargetTimeout = 3.0f`, `FinishReason::NoTargetTimeout`), адаптивный ближний бой (`meleeEngageDistance`, `meleeTurnMultiplier`, `meleeMinSpeed`, `EngageHomingEarly()`), замедление крыльев по умолчанию (`frequencyHz = 1.96f`);
-  - `src/domain/Navigation.ixx`: 15-лучевой веер с широкими углами `±108°`, приоритетное удержание высоты `minGroundClearance = 70.0f` (~1 м) до `diveDistance = 260.0f` (`ApplyGroundClearance`), отдельный флаг видимости активного вейпоинта (`hasLosToGoal`) и частичный best-progress fallback в `FindNavPath`;
-  - `src/ObstacleAvoidance.ixx`: сквозной raycast мимо игнорируемых коллайдеров/акторов (до 3 сегментов), нижний луч измерения высоты над землёй (включая фазу поиска без цели `UpdateGroundClearanceOnly`), использование позиции ног цели для поиска NavMesh-треугольника, LOS-срезание вейпоинтов (string-pulling) и увеличение лимита `navmeshMaxNodes` до `1536`;
-  - `src/BirdRuntime.ixx` & `src/Plugin.cpp`: безопасное удаление исчезнувшего по таймауту снаряда через `pendingKills_` + `FlushExpiredKills()` (`RE::Projectile::Kill()`) на главном потоке, мгновенный мили-выход из `Launch` (включая пропуск дуги взлёта при спавне рядом с врагом) и отказ от кэширования сырых `ResolvedProfile*`;
-  - `src/domain/Config.ixx`, `src/Settings.ixx`, `config/Firebird/FirebirdSpell.json`: новые поля + чистые сериализаторы `SerializeProfilesJson` / `SerializeGlobalIni` + потокобезопасные снимки, живое применение и сохранение/перезагрузка на главном потоке;
-  - `src/SettingsMenu.ixx`: интеграция с `SKSEMenuFramework.dll` (ленивое `GetModuleHandleW` на `kDataLoaded`, устойчивое к алфавитному порядку загрузки, авто-выбор RU/EN по глифам шрифта, 4 страницы настроек, маршалинг изменений через `SKSE::GetTaskInterface()->AddTask`);
-  - `tests/FlightMathTests.cpp`, `tests/NavigationTests.cpp`, `tests/ConfigTests.cpp`: автотесты на все новые требования и round-trip сериализацию.
+  - `tools/BuildOwlNif.py` (`--check`): детерминированный конвертер LE `owl1go.nif` + DXT5-текстур в автономные `content/meshes/Firebird/FrostOwl.nif` (SSE `user2=100`, скиновый `BSTriShape` с `NiSkinInstance`/`NiSkinData`/`NiSkinPartition` + жёсткие светящиеся глаза `BSTriShape`), `content/textures/Firebird/FrostOwl.dds` (1024×1024 DXT5 с ледяным перекрасом) и `content/textures/Firebird/FrostOwl_n.dds` (1024×1024 DXT5);
+  - `tools/BuildEsp.py` и `content/FirebirdSpell.esp`: добавлены 9 ледяных записей (`FrostOwlProj` `0x820`, `FrostOwlExplosion` `0x821` `Magic\ExplosionFrost01.nif`, `FrostOwlEffect` `0x822` `DualValueModifier` Health+Stamina / `MagicDamageFrost` / `FrostResist=43`, `FrostOwlSpell` `0x823`, `FrostOwlTrailSpell` `0x830` .. `FrostOwlTrailHazard` `0x834` `Magic\FrostBarrier01.nif` + `HazardWallofFrostSpell` + `MAGFrostWallNodeLP`);
+  - `config/Firebird/FirebirdSpell.json`: добавлен профиль `FirebirdSpell.esp|0x000820` с ледяным шлейфом, узлами `OwlBody`/`OwlWing*`, облётом препятствий и `FrostOwlTrailSpell`;
+  - `tools/CheckInvariants.py`, `tools/Dev.ps1`, `tests/ConfigTests.cpp`: авто-инвариант для `FrostOwl.nif`/DDS и всех 18 записей ESP, деплой/упаковка `content/textures/`, мульти-профильный round-trip тест.
 - **Критерии приёмки:**
-  - `.\tools\Dev.ps1 check` и `.\tools\Dev.ps1 build -Diagnostics` проходят без предупреждений под `/W4 /WX`;
-  - автотесты подтверждают таймаут 3 с без цели, плотный разворот в мили без орбитирования, удержание высоты ≥ 1 м до дистанции взрыва, частичный fallback A*, `1.96` Гц и round-trip сериализацию JSON/INI;
-  - SKSE Menu Framework регистрирует раздел `Firebird` даже при загрузке `Firebird.dll` раньше `SKSEMenuFramework.dll`, а без SMF плагин работает штатно.
+  - `FrostOwl.nif` валиден как нативный SSE NIF (`user=12, user2=100`, ноль LE `NiTriShape`/`NiPathInterpolator`/`bhkCollisionObject`, скиновый `BSTriShape` с 5 иерархическими костями, автономные текстуры `textures\Firebird\FrostOwl*.dds`);
+  - `FirebirdSpell.esp` сохраняет без изменений все FormID `Firebird*` (`0x800..0x814`), проходит `BuildEsp.py --check` и `espscan.py` по всем 18 записям;
+  - `.\tools\Dev.ps1 check` и `.\tools\Dev.ps1 build -Diagnostics` проходят с кодом 0, а `deploy` и `package` включают меши и текстуры совы;
+  - в SKSE Menu Framework отображаются оба профиля (`Firebird` и `Frost Owl`) без изменений C++-кода.

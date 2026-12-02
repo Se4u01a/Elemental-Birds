@@ -2,7 +2,9 @@
 """Deterministic generator for FirebirdSpell.esp (Skyrim SE/AE/VR ESL-flagged plugin).
 
 Master #0: Skyrim.esm (0x00xxxxxx).
-All new records defined by FirebirdSpell.esp use master index 0x01 in the ESL local range 0x01000800..0x01000814:
+All new records defined by FirebirdSpell.esp use master index 0x01 in the ESL local range:
+
+Firebird (Fire Hawk, 0x01000800..0x01000814):
   0x01000800 PROJ FirebirdProj         - Homing hawk missile (Firebird\\FirebirdHawk.nif, contact explosion)
   0x01000801 EXPL FirebirdExplosion    - Fireball impact explosion (Magic\\FireBallExp01.nif)
   0x01000802 MGEF FirebirdEffect       - Destruction Fire & Forget Aimed AoE fire damage linked to FirebirdProj
@@ -12,6 +14,17 @@ All new records defined by FirebirdSpell.esp use master index 0x01 in the ESL lo
   0x01000812 PROJ FirebirdTrailProj    - Fast invisible downward missile (4000 u/s) triggering FirebirdTrailExpl
   0x01000813 EXPL FirebirdTrailExpl    - Silent invisible explosion placing FirebirdTrailHazard on contact
   0x01000814 HAZD FirebirdTrailHazard  - Burning ground flame patch (Magic\\FireWallFX01.nif, 5s, DropToGround)
+
+Frost Owl (Ice Owl, 0x01000820..0x01000834):
+  0x01000820 PROJ FrostOwlProj         - Homing ice owl missile (Firebird\\FrostOwl.nif, contact explosion)
+  0x01000821 EXPL FrostOwlExplosion    - Frost impact explosion (Magic\\ExplosionFrost01.nif)
+  0x01000822 MGEF FrostOwlEffect       - Destruction Fire & Forget Aimed AoE frost damage (Health + Stamina)
+  0x01000823 SPEL FrostOwlSpell        - Playable Frost Owl spell (EitherHand, 25 magicka, 60 frost damage, 15ft AoE)
+  0x01000830 SPEL FrostOwlTrailSpell   - Hidden silent frost drop spell used by trail (0 magicka)
+  0x01000831 MGEF FrostOwlTrailEffect  - Silent Aimed Script effect linked to FrostOwlTrailProj
+  0x01000832 PROJ FrostOwlTrailProj    - Fast invisible downward missile (4000 u/s) triggering FrostOwlTrailExpl
+  0x01000833 EXPL FrostOwlTrailExpl    - Silent invisible explosion placing FrostOwlTrailHazard on contact
+  0x01000834 HAZD FrostOwlTrailHazard  - Frost ground barrier patch (Magic\\FrostBarrier01.nif, 5s, DropToGround)
 
 Every vanilla Skyrim.esm FormID, NIF path, and binary subrecord layout was audited directly against Skyrim.esm.
 """
@@ -36,7 +49,18 @@ FID_PROJ_TRAIL         = 0x01000812
 FID_EXPL_TRAIL         = 0x01000813
 FID_HAZD_TRAIL         = 0x01000814
 
-NEXT_OBJECT_ID         = 0x00000815
+FID_PROJ_FROSTOWL      = 0x01000820
+FID_EXPL_FROSTOWL      = 0x01000821
+FID_MGEF_FROSTOWL      = 0x01000822
+FID_SPEL_FROSTOWL      = 0x01000823
+
+FID_SPEL_FROST_TRAIL   = 0x01000830
+FID_MGEF_FROST_TRAIL   = 0x01000831
+FID_PROJ_FROST_TRAIL   = 0x01000832
+FID_EXPL_FROST_TRAIL   = 0x01000833
+FID_HAZD_FROST_TRAIL   = 0x01000834
+
+NEXT_OBJECT_ID         = 0x00000835
 
 # Exported FormID map consumed by tools/CheckInvariants.py for JSON <-> ESP sync verification.
 EXPORTED_FORMS: dict[str, tuple[str, int]] = {
@@ -49,9 +73,18 @@ EXPORTED_FORMS: dict[str, tuple[str, int]] = {
     "FirebirdTrailProj": ("PROJ", FID_PROJ_TRAIL & 0x00FFFFFF),
     "FirebirdTrailExpl": ("EXPL", FID_EXPL_TRAIL & 0x00FFFFFF),
     "FirebirdTrailHazard": ("HAZD", FID_HAZD_TRAIL & 0x00FFFFFF),
+    "FrostOwlProj": ("PROJ", FID_PROJ_FROSTOWL & 0x00FFFFFF),
+    "FrostOwlExplosion": ("EXPL", FID_EXPL_FROSTOWL & 0x00FFFFFF),
+    "FrostOwlEffect": ("MGEF", FID_MGEF_FROSTOWL & 0x00FFFFFF),
+    "FrostOwlSpell": ("SPEL", FID_SPEL_FROSTOWL & 0x00FFFFFF),
+    "FrostOwlTrailSpell": ("SPEL", FID_SPEL_FROST_TRAIL & 0x00FFFFFF),
+    "FrostOwlTrailEffect": ("MGEF", FID_MGEF_FROST_TRAIL & 0x00FFFFFF),
+    "FrostOwlTrailProj": ("PROJ", FID_PROJ_FROST_TRAIL & 0x00FFFFFF),
+    "FrostOwlTrailExpl": ("EXPL", FID_EXPL_FROST_TRAIL & 0x00FFFFFF),
+    "FrostOwlTrailHazard": ("HAZD", FID_HAZD_FROST_TRAIL & 0x00FFFFFF),
 }
 
-# Verified vanilla Skyrim.esm FormIDs (master index 0x00)
+# Verified vanilla Skyrim.esm FormIDs (master index 0x00) — Fire
 VANILLA_EQUIP_EITHER        = 0x00013F44  # EitherHand
 VANILLA_LIGHT_HAND_FIRE     = 0x000140EC  # MagicLightFire01 (from FireDamageFFAimed)
 VANILLA_ART_FIREBALL_HAND   = 0x0001B211  # Fireball01HandEffects
@@ -73,6 +106,26 @@ VANILLA_IMAD_FIREBALL_EXP   = 0x000439C1  # MAGFireBallExpImod
 VANILLA_STAT_FIREBALL_INV   = 0x0004E264  # MAGINVFireballArt (SPEL menu object)
 VANILLA_SPEL_WALL_HAZARD    = 0x0008F3F1  # HazardWallofFireSpell
 VANILLA_PERK_DESTR_APPR     = 0x000C44BF  # DestructionApprentice25
+
+# Verified vanilla Skyrim.esm FormIDs (master index 0x00) — Frost
+VANILLA_IMPACT_FROST_EXP    = 0x00018A2E  # MAGFrost01ImpactSet
+VANILLA_KW_MAGIC_FROST      = 0x0001CEAE  # MagicDamageFrost
+VANILLA_SHADER_FROST_HIT    = 0x0001F03A  # FrostFXShader
+VANILLA_LIGHT_FROST_PROJ    = 0x00020BF4  # MagicLightFrost01
+VANILLA_SND_FROST_EXP_2     = 0x00023992  # FXExplosionIceSD
+VANILLA_LIGHT_HAND_FROST    = 0x00032DAA  # MagicLightFrostHand01
+VANILLA_ART_FROST_HAND      = 0x000334B9  # FrostBoltHandFX01
+VANILLA_SND_FROST_LOOP      = 0x0003E5CB  # MAGFrostBiteFireLPMSD
+VANILLA_SND_FROST_DRAW      = 0x0003E5E3  # MAGFrostbiteDrawSheatheLPMSD
+VANILLA_SND_FROST_RELEASE   = 0x0003EAC6  # MAGIcicleFire2DSD
+VANILLA_SND_FROST_CHARGE    = 0x0003EDD5  # MAGIcicleChargeSD
+VANILLA_SND_FROST_EXP_1     = 0x0003EDD8  # MAGIcicleImpactBreakSD
+VANILLA_SND_FROST_READY     = 0x0003F1F0  # MAGIcicleReadyLPSD
+VANILLA_IMAD_FROST_EXP      = 0x0004408A  # MAGFrostExpImod
+VANILLA_IMPACT_FROST_STORM  = 0x00049B64  # MAGFrostIceStorm01ImpactSet
+VANILLA_SPEL_FROST_HAZARD   = 0x0008F3F5  # HazardWallofFrostSpell
+VANILLA_STAT_FROST_INV      = 0x0009DB72  # MAGINVIceSpellArt
+VANILLA_SND_FROSTWALL_LOOP  = 0x000BAD15  # MAGFrostWallNodeLP
 
 
 def sub(tag: str, data: bytes) -> bytes:
@@ -166,7 +219,7 @@ def build_hazd_data(
     light: int,
     sound: int,
 ) -> bytes:
-    # 40-byte HAZD DATA (verified against Skyrim.esm 000EE9F5 FireBarrierHazardDropCatapult)
+    # 40-byte HAZD DATA (verified against Skyrim.esm 000EE9F5 FireBarrierHazardDropCatapult & 000590FC FrostBarrierHazard01Drop)
     return struct.pack(
         "<IffffIIIII",
         limit,
@@ -205,16 +258,18 @@ def build_mgef_data(
     casting_art: int,
     impact_set: int,
     sound_level: int,
+    secondary_av: int = -1,
+    second_av_weight: float = 0.0,
 ) -> bytes:
-    # 152-byte MGEF DATA (verified offset-by-offset against Skyrim.esm 00012F03 & 0001CEA1)
+    # 152-byte MGEF DATA (verified offset-by-offset against Skyrim.esm 00012F03, 0001CEA1, 0001CEA3)
     buf = bytearray(152)
     struct.pack_into("<If", buf, 0x00, flags, base_cost)
     struct.pack_into("<IiiI", buf, 0x08, 0, skill, resist, 0)
     struct.pack_into("<IfII", buf, 0x18, light, taper_weight, hit_shader, 0)
     struct.pack_into("<IIfff", buf, 0x28, min_skill, spellmaking_area, cast_time, taper_curve, taper_duration)
-    struct.pack_into("<f", buf, 0x3C, 0.0)
+    struct.pack_into("<f", buf, 0x3C, second_av_weight)
     struct.pack_into("<IiII", buf, 0x40, archetype, primary_av, projectile, explosion)
-    struct.pack_into("<IIi", buf, 0x50, cast_type, delivery, -1)
+    struct.pack_into("<IIi", buf, 0x50, cast_type, delivery, secondary_av)
     struct.pack_into("<III", buf, 0x5C, casting_art, 0, impact_set)
     struct.pack_into("<fIf", buf, 0x68, 1.0, 0, 1.0)
     struct.pack_into("<I", buf, 0x88, sound_level)
@@ -298,7 +353,58 @@ def build_firebird_esp() -> bytes:
         ),
     )
 
-    # 2. HAZD record
+    expl_frostowl = rec(
+        "EXPL",
+        FID_EXPL_FROSTOWL,
+        sub("EDID", zstr("FrostOwlExplosion"))
+        + obnd(-222, -215, -26, 222, 201, 223)
+        + sub("FULL", zstr("Frost Owl Explosion"))
+        + sub("MODL", zstr("Magic\\ExplosionFrost01.nif"))
+        + sub("MNAM", struct.pack("<I", VANILLA_IMAD_FROST_EXP))
+        + sub(
+            "DATA",
+            build_expl_data(
+                light=VANILLA_LIGHT_FROST_PROJ,
+                sound1=VANILLA_SND_FROST_EXP_1,
+                sound2=VANILLA_SND_FROST_EXP_2,
+                impact_set=VANILLA_IMPACT_FROST_EXP,
+                placed_object=0,
+                force=40.0,
+                damage=0.0,
+                radius=240.0,
+                is_radius=512.0,
+                flags=0x00000041,
+                sound_level=1,
+            ),
+        ),
+    )
+
+    expl_frost_trail = rec(
+        "EXPL",
+        FID_EXPL_FROST_TRAIL,
+        sub("EDID", zstr("FrostOwlTrailExpl"))
+        + obnd()
+        + sub("FULL", zstr("Frost Owl Trail Impact"))
+        + sub("MODL", zstr("Effects\\FXEmptyObject.nif"))
+        + sub(
+            "DATA",
+            build_expl_data(
+                light=0,
+                sound1=0,
+                sound2=0,
+                impact_set=0,
+                placed_object=FID_HAZD_FROST_TRAIL,
+                force=0.0,
+                damage=0.0,
+                radius=16.0,
+                is_radius=0.0,
+                flags=0x00000142,
+                sound_level=0,
+            ),
+        ),
+    )
+
+    # 2. HAZD records
     hazd_trail = rec(
         "HAZD",
         FID_HAZD_TRAIL,
@@ -317,6 +423,28 @@ def build_firebird_esp() -> bytes:
                 spell=VANILLA_SPEL_WALL_HAZARD,
                 light=0,
                 sound=VANILLA_SND_FIREWALL_LOOP,
+            ),
+        ),
+    )
+
+    hazd_frost_trail = rec(
+        "HAZD",
+        FID_HAZD_FROST_TRAIL,
+        sub("EDID", zstr("FrostOwlTrailHazard"))
+        + obnd(-127, -128, -7, 128, 128, 61)
+        + sub("FULL", zstr("Frost Owl Ice Trail"))
+        + sub("MODL", zstr("Magic\\FrostBarrier01.nif"))
+        + sub(
+            "DATA",
+            build_hazd_data(
+                limit=24,
+                radius_feet=3.5,
+                lifetime=5.0,
+                target_interval=0.3,
+                flags=0x00000014,  # kAlignToNormal | kDropToGround
+                spell=VANILLA_SPEL_FROST_HAZARD,
+                light=0,
+                sound=VANILLA_SND_FROSTWALL_LOOP,
             ),
         ),
     )
@@ -377,6 +505,61 @@ def build_firebird_esp() -> bytes:
         + sub("VNAM", struct.pack("<I", 0)),
     )
 
+    proj_frostowl = rec(
+        "PROJ",
+        FID_PROJ_FROSTOWL,
+        sub("EDID", zstr("FrostOwlProj"))
+        + obnd(-62, -45, -13, 62, 23, 12)
+        + sub("FULL", zstr("Frost Owl"))
+        + sub("MODL", zstr("Firebird\\FrostOwl.nif"))
+        + sub(
+            "DATA",
+            build_proj_data(
+                flags=0x0002,  # kExplosion (contact explosion without timer)
+                proj_type=0x0001,  # kMissile
+                gravity=0.0,
+                speed=900.0,
+                proj_range=12000.0,
+                light=VANILLA_LIGHT_FROST_PROJ,
+                explosion=FID_EXPL_FROSTOWL,
+                sound_loop=VANILLA_SND_FROST_LOOP,
+                fade_out=0.5,
+                force=1.5,
+                collision_radius=18.0,
+                relaunch_interval=0.25,
+            ),
+        )
+        + sub("NAM1", b"\x00")
+        + sub("VNAM", struct.pack("<I", 1)),
+    )
+
+    proj_frost_trail = rec(
+        "PROJ",
+        FID_PROJ_FROST_TRAIL,
+        sub("EDID", zstr("FrostOwlTrailProj"))
+        + obnd()
+        + sub("MODL", zstr("Effects\\FXEmptyObject.nif"))
+        + sub(
+            "DATA",
+            build_proj_data(
+                flags=0x0002,
+                proj_type=0x0001,
+                gravity=0.0,
+                speed=4000.0,
+                proj_range=2500.0,
+                light=0,
+                explosion=FID_EXPL_FROST_TRAIL,
+                sound_loop=0,
+                fade_out=0.1,
+                force=0.0,
+                collision_radius=6.0,
+                relaunch_interval=0.25,
+            ),
+        )
+        + sub("NAM1", b"\x00")
+        + sub("VNAM", struct.pack("<I", 0)),
+    )
+
     # 4. MGEF records
     sndd_firebird = struct.pack(
         "<IIIIIIII",
@@ -384,6 +567,14 @@ def build_firebird_esp() -> bytes:
         1, VANILLA_SND_CHARGE,
         2, VANILLA_SND_READY,
         3, VANILLA_SND_RELEASE,
+    )
+
+    sndd_frostowl = struct.pack(
+        "<IIIIIIII",
+        0, VANILLA_SND_FROST_DRAW,
+        1, VANILLA_SND_FROST_CHARGE,
+        2, VANILLA_SND_FROST_READY,
+        3, VANILLA_SND_FROST_RELEASE,
     )
 
     mgef_firebird = rec(
@@ -463,6 +654,85 @@ def build_firebird_esp() -> bytes:
         ),
     )
 
+    mgef_frostowl = rec(
+        "MGEF",
+        FID_MGEF_FROSTOWL,
+        sub("EDID", zstr("FrostOwlEffect"))
+        + sub("FULL", zstr("Frost Owl"))
+        + sub("MDOB", struct.pack("<I", VANILLA_STAT_FROST_INV))
+        + sub("KSIZ", struct.pack("<I", 1))
+        + sub("KWDA", struct.pack("<I", VANILLA_KW_MAGIC_FROST))
+        + sub(
+            "DATA",
+            build_mgef_data(
+                flags=0x10221005,  # Hostile | Detrimental | NoDuration | FXPersist | PowerAffectsMagnitude (AoE enabled)
+                base_cost=2.3,
+                skill=20,  # Destruction
+                resist=43,  # FrostResist
+                light=VANILLA_LIGHT_HAND_FROST,
+                taper_weight=0.0,
+                hit_shader=VANILLA_SHADER_FROST_HIT,
+                min_skill=0,
+                spellmaking_area=15,
+                cast_time=0.35,
+                taper_curve=0.0,
+                taper_duration=0.0,
+                archetype=5,  # DualValueModifier (Health + Stamina, matching vanilla frost spells)
+                primary_av=24,  # Health
+                secondary_av=26,  # Stamina
+                second_av_weight=1.0,
+                projectile=FID_PROJ_FROSTOWL,
+                explosion=FID_EXPL_FROSTOWL,
+                cast_type=1,  # Fire and Forget
+                delivery=2,  # Aimed
+                casting_art=VANILLA_ART_FROST_HAND,
+                impact_set=VANILLA_IMPACT_FROST_STORM,
+                sound_level=1,
+            ),
+        )
+        + sub("SNDD", sndd_frostowl)
+        + sub(
+            "DNAM",
+            zstr(
+                "Releases a homing frost owl that leaves a freezing trail and explodes on impact "
+                "for <mag> points of frost damage to Health and Stamina."
+            ),
+        ),
+    )
+
+    mgef_frost_trail = rec(
+        "MGEF",
+        FID_MGEF_FROST_TRAIL,
+        sub("EDID", zstr("FrostOwlTrailEffect"))
+        + sub("FULL", zstr("Frost Owl Trail Drop"))
+        + sub(
+            "DATA",
+            build_mgef_data(
+                flags=0x04008E10,  # NoHitEvent | NoDuration | NoMagnitude | NoArea | HideInUI | Painless
+                base_cost=0.0,
+                skill=-1,
+                resist=-1,
+                light=0,
+                taper_weight=0.0,
+                hit_shader=0,
+                min_skill=0,
+                spellmaking_area=0,
+                cast_time=0.0,
+                taper_curve=0.0,
+                taper_duration=0.0,
+                archetype=1,  # Script (explosion places FrostOwlTrailHazard)
+                primary_av=-1,
+                projectile=FID_PROJ_FROST_TRAIL,
+                explosion=FID_EXPL_FROST_TRAIL,
+                cast_type=1,
+                delivery=2,
+                casting_art=0,
+                impact_set=0,
+                sound_level=0,
+            ),
+        ),
+    )
+
     # 5. SPEL records
     spel_firebird = rec(
         "SPEL",
@@ -511,20 +781,67 @@ def build_firebird_esp() -> bytes:
         + sub("EFIT", struct.pack("<fII", 0.0, 0, 0)),
     )
 
-    body = (
-        grup_top("MGEF", mgef_firebird + mgef_trail)
-        + grup_top("SPEL", spel_firebird + spel_trail)
-        + grup_top("PROJ", proj_firebird + proj_trail)
-        + grup_top("EXPL", expl_firebird + expl_trail)
-        + grup_top("HAZD", hazd_trail)
+    spel_frostowl = rec(
+        "SPEL",
+        FID_SPEL_FROSTOWL,
+        sub("EDID", zstr("FrostOwlSpell"))
+        + obnd()
+        + sub("FULL", zstr("Frost Owl"))
+        + sub("MDOB", struct.pack("<I", VANILLA_STAT_FROST_INV))
+        + sub("ETYP", struct.pack("<I", VANILLA_EQUIP_EITHER))
+        + sub("DESC", b"\x00")
+        + sub(
+            "SPIT",
+            build_spel_spit(
+                cost=25,
+                flags=0x00000001,  # CostOverride
+                charge_time=0.35,
+                cast_type=1,
+                delivery=2,
+                half_cost_perk=VANILLA_PERK_DESTR_APPR,
+            ),
+        )
+        + sub("EFID", struct.pack("<I", FID_MGEF_FROSTOWL))
+        + sub("EFIT", struct.pack("<fII", 60.0, 15, 0)),
     )
 
-    # 9 non-TES4 records + 5 top-level GRUP headers = 14
-    num_records_and_grups = 9 + 5
+    spel_frost_trail = rec(
+        "SPEL",
+        FID_SPEL_FROST_TRAIL,
+        sub("EDID", zstr("FrostOwlTrailSpell"))
+        + obnd()
+        + sub("FULL", zstr("Frost Owl Trail"))
+        + sub("ETYP", struct.pack("<I", VANILLA_EQUIP_EITHER))
+        + sub("DESC", b"\x00")
+        + sub(
+            "SPIT",
+            build_spel_spit(
+                cost=0,
+                flags=0x00B00001,
+                charge_time=0.0,
+                cast_type=1,
+                delivery=2,
+                half_cost_perk=0,
+            ),
+        )
+        + sub("EFID", struct.pack("<I", FID_MGEF_FROST_TRAIL))
+        + sub("EFIT", struct.pack("<fII", 0.0, 0, 0)),
+    )
+
+    body = (
+        grup_top("MGEF", mgef_firebird + mgef_trail + mgef_frostowl + mgef_frost_trail)
+        + grup_top("SPEL", spel_firebird + spel_trail + spel_frostowl + spel_frost_trail)
+        + grup_top("PROJ", proj_firebird + proj_trail + proj_frostowl + proj_frost_trail)
+        + grup_top("EXPL", expl_firebird + expl_trail + expl_frostowl + expl_frost_trail)
+        + grup_top("HAZD", hazd_trail + hazd_frost_trail)
+    )
+
+    # 18 non-TES4 records + 5 top-level GRUP headers = 23
+    num_records_and_grups = 18 + 5
     tes4_payload = (
         sub("HEDR", struct.pack("<fII", 1.70, num_records_and_grups, NEXT_OBJECT_ID))
         + sub("CNAM", zstr("Sequoia"))
-        + sub("SNAM", zstr("Firebird homing phoenix spell, fire-trail drop spell, and ground hazard (ESL)"))
+        + sub("SNAM", zstr("Firebird and Frost Owl homing bird spells, trail spells, and ground hazards (ESL)"))
         + sub("MAST", zstr("Skyrim.esm"))
         + sub("DATA", struct.pack("<Q", 0))
         + sub("INTV", struct.pack("<I", 1))
