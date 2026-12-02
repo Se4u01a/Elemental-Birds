@@ -206,3 +206,18 @@
 - `python tools/BuildEsp.py` и `espscan.py` (`Firebird` + `FrostOwl`) — `EXIT 0` (`4264 bytes, ESL flag=0x200`, все 18 записей подтверждены).
 - `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check` — `EXIT 0` (`[INVARIANT OK]` 44 файла, все 4 набора unit-тестов, `Firebird.dll` Release без предупреждений, `compile_commands.json`).
 - `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 build -Diagnostics` — `EXIT 0` (диагностическая сборка `FIREBIRD_DIAGNOSTICS` без предупреждений под `/W4 /WX`).
+
+
+## 2026-12-02 — Этап 7.5a: Полировка VFX «Frost Owl» (чистый морозный след без сосулек + шлейф мороза на сове) и исследование Dreamsleeve
+
+### Контекст и расследование
+- **Наземный след без сосулек:** анализ `Skyrim - Meshes1.bsa` и `Skyrim.esm` показал, что `Magic\FrostBarrier01.nif` содержит блок `IceMesh:0` (выступающие ледяные шипы), тогда как ванильный `Magic\IceHazard01.nif` (используется `HAZD 0x000130F5 IceHazard01`) состоит только из `BSFadeNode -> BSValueNode(AddOnNode26 -> MPS\MPSFrostHazard.nif)` — чистый морозный туман (`MagicIceWisps.dds`) и ледяные искры (`GradIceSparkle.dds`) без сосулек.
+- **Шлейф мороза на самой сове:** анализ `meshes\magic\iceprojectile01.nif` и `Skyrim.esm` (`ADDN`) подтвердил, что характерный морозный шлейф ванильных заклинаний холода создаётся через `BSXFlags = 0x11` (`kAnimated | kAddon`) и пару `BSValueNode`: `AddOnNode15` (`MPS\MPSFrostMistTrail01.nif`, холодный пар + снежинки) и `AddOnNode18` (`MPS\MPSFrostMAGIceSpray.nif`, мелкая морозная дымка + искры).
+- **Безопасность `SilhouettePool` под CommonLibSSE-NG:** обнаружено, что в `CommonLibSSE-NG` (`RE/B/BSValueNode.h`) `VALUE_NODE_RUNTIME_DATA` не раскрывает `RUNTIME_DATA_CONTENT` в кросс-VR сборке; поэтому в `SilhouettePool::ProjectilePool::Grow` клонированные `RE::BSValueNode` безопасно скрываются и отсоединяются (`DetachChild`) от `ghost.root` после обхода `copied`, полностью исключая дублирование `BSMasterParticleSystem` на 3D-силуэтах и не обращаясь к сырым смещениям.
+- **Исследование `D:\projects\Dreamsleeve`:** проверены `Game/Phantom/{Display,Scene}.ixx` и `Core/Phantom/Playback.ixx`: плавное движение фантома реализуется за счёт кольцевого буфера снимков позы + покадровой интерполяции (`lerp` позиции/масштаба, `slerp` вращений, консервативные bounds) с применением прямо на единый живой клон (`previousWorld`/`world`/`local` + сброс `skin->frameID`), что позволяет сделать 2-й вариант заклинания с плавным полётом без дискретных «ступенек».
+
+### Внесённые изменения
+- `tools/BuildEsp.py` + `content/FirebirdSpell.esp` (4,263 Б): `FrostOwlTrailHazard` (`0x01000834`) переведён на `Magic\IceHazard01.nif` с `obnd()`.
+- `tools/BuildOwlNif.py` + `content/meshes/Firebird/FrostOwl.nif` (563,000 Б): добавлена функция `pack_bs_value_node` (точный 85-байтовый SSE-формат из `iceprojectile01.nif`), `BSXFlags = 0x11`, дочерние `AddOnNode15` и `AddOnNode18`, проверка в `--check`.
+- `src/SilhouettePool.ixx`: отсоединение и сокрытие клонированных `RE::BSValueNode` в `ProjectilePool::Grow`.
+- Обновлены `docs/PLAN.md`, `docs/STATUS.md`, `docs/ARCHITECTURE.md`, `docs/JOURNAL.md`, `README.md`.

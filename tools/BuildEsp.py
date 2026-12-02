@@ -24,7 +24,7 @@ Frost Owl (Ice Owl, 0x01000820..0x01000834):
   0x01000831 MGEF FrostOwlTrailEffect  - Silent Aimed Script effect linked to FrostOwlTrailProj
   0x01000832 PROJ FrostOwlTrailProj    - Fast invisible downward missile (4000 u/s) triggering FrostOwlTrailExpl
   0x01000833 EXPL FrostOwlTrailExpl    - Silent invisible explosion placing FrostOwlTrailHazard on contact
-  0x01000834 HAZD FrostOwlTrailHazard  - Frost ground barrier patch (Magic\\FrostBarrier01.nif, 5s, DropToGround)
+  0x01000834 HAZD FrostOwlTrailHazard  - Pure frost mist ground patch (Magic\\IceHazard01.nif, 5s, DropToGround)
 
 Every vanilla Skyrim.esm FormID, NIF path, and binary subrecord layout was audited directly against Skyrim.esm.
 """
@@ -431,9 +431,9 @@ def build_firebird_esp() -> bytes:
         "HAZD",
         FID_HAZD_FROST_TRAIL,
         sub("EDID", zstr("FrostOwlTrailHazard"))
-        + obnd(-127, -128, -7, 128, 128, 61)
-        + sub("FULL", zstr("Frost Owl Ice Trail"))
-        + sub("MODL", zstr("Magic\\FrostBarrier01.nif"))
+        + obnd()
+        + sub("FULL", zstr("Frost Owl Frost Trail"))
+        + sub("MODL", zstr("Magic\\IceHazard01.nif"))
         + sub(
             "DATA",
             build_hazd_data(

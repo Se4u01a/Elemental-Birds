@@ -138,3 +138,21 @@
   - `FirebirdSpell.esp` сохраняет без изменений все FormID `Firebird*` (`0x800..0x814`), проходит `BuildEsp.py --check` и `espscan.py` по всем 18 записям;
   - `.\tools\Dev.ps1 check` и `.\tools\Dev.ps1 build -Diagnostics` проходят с кодом 0, а `deploy` и `package` включают меши и текстуры совы;
   - в SKSE Menu Framework отображаются оба профиля (`Firebird` и `Frost Owl`) без изменений C++-кода.
+
+### 7.5a. Полировка морозных эффектов «Frost Owl» (чистый морозный наземный след без сосулек + шлейф мороза на сове)
+- **Статус:** `DONE`
+- **Зависимости:** `7.4`
+- **Цель:** заменить наземный след из сосулек (`Magic\FrostBarrier01.nif`) на чистый морозный туман с искрами без торчащих ледяных шипов (`Magic\IceHazard01.nif` -> `AddOnNode26` `MPSFrostHazard.nif`) и добавить самой сове характерный для ванильных заклинаний холода морозный шлейф (`BSValueNode` `AddOnNode15` `MPSFrostMistTrail01.nif` + `AddOnNode18` `MPSFrostMAGIceSpray.nif`, `BSXFlags = 0x11`), безопасно отсекая клонированные `BSValueNode` в `SilhouettePool`.
+- **Изменения:**
+  - `tools/BuildEsp.py` и `content/FirebirdSpell.esp`: `FrostOwlTrailHazard` (`0x01000834`) переведён с `Magic\FrostBarrier01.nif` на `Magic\IceHazard01.nif` (чистый морозный туман + искры, нулевой `OBND` по образцу ванильного `HAZD 0x000130F5 IceHazard01`);
+  - `tools/BuildOwlNif.py` и `content/meshes/Firebird/FrostOwl.nif`: `BSXFlags` обновлён на `0x00000011` (`kAnimated | kAddon`), к корню `FrostOwl` добавлены два ванильных `BSValueNode` (`AddOnNode15` и `AddOnNode18` с проверенными матрицами из `iceprojectile01.nif`), усилена валидация `--check`;
+  - `src/SilhouettePool.ixx`: в `ProjectilePool::Grow` клонированные `RE::BSValueNode` скрываются и отсоединяются от клонированного графа `ghost.root`, чтобы 3D-силуэты шлейфа не дублировали `BSMasterParticleSystem`-эмиттеры.
+- **Критерии приёмки:**
+  - `FrostOwl.nif` содержит `BSXFlags = 0x11` и ровно 2 `BSValueNode` (`AddOnNode15`, `AddOnNode18`), проходит `BuildOwlNif.py --check`;
+  - `FirebirdSpell.esp` содержит `MODL = Magic\IceHazard01.nif` в `0x01000834`, проходит `BuildEsp.py --check` и `espscan.py`;
+  - `.\tools\Dev.ps1 check` проходит с кодом 0 (нуль предупреждений `/W4 /WX`, все авто-инварианты и 4 набора тестов).
+
+### 7.5b. Второй вариант плавного полёта (в духе `Dreamsleeve`) и математическая полировка облёта препятствий
+- **Статус:** `TODO`
+- **Зависимости:** `7.5a`
+- **Цель:** после согласования с пользователем дизайна (плавный интерполируемый фантом/полёт без дискретных «ступенек» по мотивам `Dreamsleeve` + выбранный алгоритм математического облёта препятствий — вертикальный перелёт при свободном потолке и/или Dubins-облёт с перелётом и чистым доворотом) спроектировать, реализовать, покрыть unit-тестами и задеплоить.

@@ -511,6 +511,28 @@ def pack_ni_alpha_property(flags: int = 0x12EC, threshold: int = 128) -> bytes:
     return struct.pack("<iIiHB", -1, 0, -1, flags, threshold)
 
 
+def pack_bs_value_node(
+    name_idx: int,
+    pos: tuple[float, float, float],
+    rot: tuple[float, ...],
+    value: int,
+    value_flags: int = 0x00,
+    flags: int = 0x0008000E,
+) -> bytes:
+    # Exact 85-byte SSE BSValueNode layout verified against Skyrim - Meshes1.bsa
+    # (meshes\magic\iceprojectile01.nif blocks 57/58 and icehazard01.nif block 2).
+    base = pack_node_block(
+        name_idx=name_idx,
+        extras=[],
+        flags=flags,
+        pos=pos,
+        rot=rot,
+        scale=1.0,
+        children=[],
+    )
+    return base + struct.pack("<iB", value, value_flags)
+
+
 def build_owl_nif(src_nif_path: Path = DEFAULT_SRC_NIF) -> bytes:
     src = parse_nif(src_nif_path.read_bytes())
     brot, bsc, body_mask = parse_le_skin_bind_and_body_mask(src["blocks"][10][1])
@@ -531,9 +553,15 @@ def build_owl_nif(src_nif_path: Path = DEFAULT_SRC_NIF) -> bytes:
 
     identity_rot = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
 
-    # Fixed block layout (17 blocks total):
-    #  0: BSFadeNode "FrostOwl"  (extras=[1], children=[2, 7])
-    #  1: BSXFlags ("BSX", 0x0002 = Animated)
+    # Exact vanilla IceProjectile01.nif rotations for trailing frost AddOnNodes:
+    #   AddOnNode15 -> MPS\MPSFrostMistTrail01.nif  (swirling cold mist + drifting sparks)
+    #   AddOnNode18 -> MPS\MPSFrostMAGIceSpray.nif  (fine icy frost spray + sparkles)
+    addon15_rot = (1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0)
+    addon18_rot = (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0)
+
+    # Fixed block layout (18 blocks total):
+    #  0: BSFadeNode "FrostOwl"  (extras=[1], children=[2, 7, 16, 17])
+    #  1: BSXFlags ("BSX", 0x0011 = kAnimated | kAddon, matching vanilla IceProjectile01.nif)
     #  2: NiNode "OwlBody"       (children=[3, 5, 14])
     #  3: NiNode "OwlWingLInner" (children=[4])
     #  4: NiNode "OwlWingLOuter" (children=[])
@@ -548,6 +576,8 @@ def build_owl_nif(src_nif_path: Path = DEFAULT_SRC_NIF) -> bytes:
     # 13: NiAlphaProperty (alpha test cutout for feathers)
     # 14: BSTriShape "FrostOwlEyes" (rigid under OwlBody: shader=15, alpha=-1)
     # 15: BSLightingShaderProperty (glowing ice-cyan eyes)
+    # 16: BSValueNode "AddOnNode15" (ADDN 15 = MPSFrostMistTrail01, swirling cold vapor trail)
+    # 17: BSValueNode "AddOnNode18" (ADDN 18 = MPSFrostMAGIceSpray, fine icy frost spray)
     blocks: list[tuple[str, bytes]] = [
         (
             "BSFadeNode",
@@ -558,10 +588,10 @@ def build_owl_nif(src_nif_path: Path = DEFAULT_SRC_NIF) -> bytes:
                 pos=(0.0, 0.0, 0.0),
                 rot=identity_rot,
                 scale=1.0,
-                children=[2, 7],
+                children=[2, 7, 16, 17],
             ),
         ),
-        ("BSXFlags", struct.pack("<iI", intern("BSX"), 0x00000002)),
+        ("BSXFlags", struct.pack("<iI", intern("BSX"), 0x00000011)),
         (
             "NiNode",
             pack_node_block(
@@ -672,6 +702,24 @@ def build_owl_nif(src_nif_path: Path = DEFAULT_SRC_NIF) -> bytes:
                 spec_strength=2.00,
             ),
         ),
+        (
+            "BSValueNode",
+            pack_bs_value_node(
+                name_idx=intern("AddOnNode15"),
+                pos=(0.0, -6.0, 0.0),
+                rot=addon15_rot,
+                value=15,
+            ),
+        ),
+        (
+            "BSValueNode",
+            pack_bs_value_node(
+                name_idx=intern("AddOnNode18"),
+                pos=(0.0, -12.0, 0.0),
+                rot=addon18_rot,
+                value=18,
+            ),
+        ),
     ]
 
     type_list: list[str] = []
@@ -779,6 +827,13 @@ def verify_owl_nif_blob(blob: bytes) -> list[str]:
         errors.append(f"Expected 2 BSTriShape blocks in FrostOwl.nif, found {types.count('BSTriShape')}")
     if types.count("NiSkinInstance") != 1 or types.count("NiSkinPartition") != 1:
         errors.append("FrostOwl.nif must contain 1 NiSkinInstance and 1 NiSkinPartition")
+    if types.count("BSValueNode") != 2:
+        errors.append(f"Expected 2 BSValueNode frost trail emitters in FrostOwl.nif, found {types.count('BSValueNode')}")
+    for btype, bdata in parsed["blocks"]:
+        if btype == "BSXFlags":
+            bsx = struct.unpack_from("<I", bdata, 4)[0]
+            if (bsx & 0x00000011) != 0x00000011:
+                errors.append(f"FrostOwl.nif BSXFlags missing kAnimated|kAddon (0x11): got 0x{bsx:08X}")
 
     strings = set(parsed["strings"])
     for req in REQUIRED_NODES:

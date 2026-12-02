@@ -651,6 +651,7 @@ namespace Firebird::Silhouettes
       }
 
       std::size_t omitted = 0;
+      std::vector<RE::NiAVObject*> detachedAddons;
       for (auto* target : copied) {
         target->SetUserData(nullptr);
         target->collisionObject.reset();
@@ -689,6 +690,13 @@ namespace Firebird::Silhouettes
           }
         }
 
+        if (netimmerse_cast<RE::BSValueNode*>(target) != nullptr) {
+          target->GetFlags().set(Flag::kHidden);
+          detachedAddons.push_back(target);
+          ++omitted;
+          continue;
+        }
+
         if (auto* geometry = target->AsGeometry()) {
           auto* original = source->AsGeometry();
           const char* exclusion =
@@ -721,6 +729,12 @@ namespace Firebird::Silhouettes
         }
 
         ghost.nodes.push_back(slot);
+      }
+
+      for (auto* addon : detachedAddons) {
+        if (addon && addon->parent) {
+          addon->parent->DetachChild(addon);
+        }
       }
 
       if (ghost.surfaces.empty()) {
