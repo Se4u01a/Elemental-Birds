@@ -48,6 +48,8 @@ export namespace Firebird::ObstacleAvoidance
     }
 
     // Caller must hold a read lock on `world->worldLock`.
+    // Steps past non-solid/trigger/actor hits (up to 3 segments) so a bystander or trigger box
+    // never hides a solid wall behind it.
     inline RayHit CastWorldRayLocked(
       RE::bhkWorld*            world,
       const Flight::Vec3&      from,
@@ -59,9 +61,9 @@ export namespace Firebird::ObstacleAvoidance
       if (!world) {
         return {};
       }
-      const Flight::Vec3 delta = to - from;
-      if (!std::isfinite(delta.x) || !std::isfinite(delta.y) || !std::isfinite(delta.z) ||
-          delta.LengthSq() <= 1.0f) {
+      const Flight::Vec3 totalDelta = to - from;
+      const float totalLen = totalDelta.Length();
+      if (!std::isfinite(totalLen) || totalLen <= 1.0f) {
         return {};
       }
 
@@ -70,48 +72,88 @@ export namespace Firebird::ObstacleAvoidance
         return {};
       }
 
-      RE::bhkPickData pickData{};
-      pickData.rayInput.from = RE::hkVector4(from.x * scale, from.y * scale, from.z * scale, 0.0f);
-      pickData.rayInput.to = RE::hkVector4(to.x * scale, to.y * scale, to.z * scale, 0.0f);
-      pickData.ray = RE::hkVector4(delta.x * scale, delta.y * scale, delta.z * scale, 0.0f);
-      pickData.rayInput.enableShapeCollectionFilter = false;
-      pickData.rayInput.filterInfo.SetCollisionLayer(RE::COL_LAYER::kLOS);
+      const Flight::Vec3 unitDir = totalDelta / totalLen;
+      constexpr int kMaxRaySegments = 3;
+      constexpr float kSkipStep = 16.0f;
 
-      if (!world->PickObject(pickData) || pickData.pickFailed || !pickData.rayOutput.HasHit()) {
-        return {};
-      }
+      float traveled = 0.0f;
+      Flight::Vec3 curFrom = from;
 
-      const float frac = pickData.rayOutput.hitFraction;
-      if (!std::isfinite(frac) || frac < 0.0f || frac >= 1.0f) {
-        return {};
-      }
-
-      const auto* collidable = pickData.rayOutput.rootCollidable;
-      if (!collidable) {
-        return {};
-      }
-
-      if (!IsSolidObstacleLayer(collidable->GetCollisionLayer())) {
-        return {};
-      }
-
-      if (const auto* hitRef = RE::TESHavokUtilities::FindCollidableRef(*collidable)) {
-        if (hitRef == ignoreProj || hitRef == ignoreShooter || hitRef == ignoreTarget) {
+      for (int seg = 0; seg < kMaxRaySegments; ++seg) {
+        const float remainingLen = totalLen - traveled;
+        if (remainingLen <= 2.0f) {
           return {};
         }
-        // Ignore living/dead actors so bystanders do not look like solid walls.
-        if (hitRef->As<RE::Actor>() != nullptr) {
+        const Flight::Vec3 segDelta = to - curFrom;
+
+        RE::bhkPickData pickData{};
+        pickData.rayInput.from = RE::hkVector4(curFrom.x * scale, curFrom.y * scale, curFrom.z * scale, 0.0f);
+        pickData.rayInput.to = RE::hkVector4(to.x * scale, to.y * scale, to.z * scale, 0.0f);
+        pickData.ray = RE::hkVector4(segDelta.x * scale, segDelta.y * scale, segDelta.z * scale, 0.0f);
+        pickData.rayInput.enableShapeCollectionFilter = false;
+        pickData.rayInput.filterInfo.SetCollisionLayer(RE::COL_LAYER::kLOS);
+
+        if (!world->PickObject(pickData) || pickData.pickFailed || !pickData.rayOutput.HasHit()) {
           return {};
         }
+
+        const float subFrac = pickData.rayOutput.hitFraction;
+        if (!std::isfinite(subFrac) || subFrac < 0.0f || subFrac >= 1.0f) {
+          return {};
+        }
+
+        const float hitDist = traveled + subFrac * remainingLen;
+        const float combinedFrac = std::clamp(hitDist / totalLen, 0.0f, 1.0f);
+
+        bool ignoreHit = false;
+        const auto* collidable = pickData.rayOutput.rootCollidable;
+        if (!collidable || !IsSolidObstacleLayer(collidable->GetCollisionLayer())) {
+          ignoreHit = true;
+        } else if (const auto* hitRef = RE::TESHavokUtilities::FindCollidableRef(*collidable)) {
+          if (hitRef == ignoreProj || hitRef == ignoreShooter || hitRef == ignoreTarget ||
+              hitRef->As<RE::Actor>() != nullptr) {
+            ignoreHit = true;
+          }
+        }
+
+        if (!ignoreHit) {
+          alignas(16) float normalBuf[4]{};
+          _mm_store_ps(normalBuf, pickData.rayOutput.normal.quad);
+          return RayHit{
+            .hit = true,
+            .fraction = combinedFrac,
+            .normal = Flight::Vec3{ normalBuf[0], normalBuf[1], normalBuf[2] }
+          };
+        }
+
+        traveled = hitDist + kSkipStep;
+        if (traveled + 4.0f >= totalLen) {
+          return {};
+        }
+        curFrom = from + unitDir * traveled;
       }
 
-      alignas(16) float normalBuf[4]{};
-      _mm_store_ps(normalBuf, pickData.rayOutput.normal.quad);
-      return RayHit{
-        .hit = true,
-        .fraction = frac,
-        .normal = Flight::Vec3{ normalBuf[0], normalBuf[1], normalBuf[2] }
-      };
+      return {};
+    }
+
+    // Caller must hold a read lock on `world->worldLock`.
+    inline float ProbeGroundAltitudeLocked(
+      RE::bhkWorld*            world,
+      const Flight::Vec3&      birdPos,
+      float                    maxProbeDepth,
+      const RE::TESObjectREFR* ignoreProj,
+      const RE::TESObjectREFR* ignoreShooter,
+      const RE::TESObjectREFR* ignoreTarget) noexcept
+    {
+      if (!world || !(maxProbeDepth > 4.0f)) {
+        return std::numeric_limits<float>::infinity();
+      }
+      const Flight::Vec3 rayEnd{ birdPos.x, birdPos.y, birdPos.z - maxProbeDepth };
+      const auto hit = CastWorldRayLocked(world, birdPos, rayEnd, ignoreProj, ignoreShooter, ignoreTarget);
+      if (!hit.hit) {
+        return std::numeric_limits<float>::infinity();
+      }
+      return hit.fraction * maxProbeDepth;
     }
 
     inline bool IsClosedDoorTriangle(const RE::BSNavmesh& mesh, std::uint16_t triIndex) noexcept
@@ -158,7 +200,7 @@ export namespace Firebird::ObstacleAvoidance
         return std::nullopt;
       }
 
-      constexpr float kMaxSearchDist = 1800.0f;
+      constexpr float kMaxSearchDist = 2000.0f;
       float bestScore = std::numeric_limits<float>::infinity();
       std::optional<Navigation::NavNodeId> bestNode;
 
@@ -211,8 +253,7 @@ export namespace Firebird::ObstacleAvoidance
           }
 
           float score{};
-          if (PointInTriangleXY(pos, v0, v1, v2) && dz >= -140.0f && dz <= 520.0f) {
-            // Directly above (or slightly below) this walkable triangle.
+          if (PointInTriangleXY(pos, v0, v1, v2) && dz >= -140.0f && dz <= 560.0f) {
             score = std::abs(dz) * 0.5f;
           } else {
             const float horizSq = dx * dx + dy * dy;
@@ -231,21 +272,26 @@ export namespace Firebird::ObstacleAvoidance
     }
 
     inline std::vector<Flight::Vec3> BuildNavWaypoints(
-      const RE::TESObjectCELL*         birdCell,
-      const RE::TESObjectCELL*         targetCell,
-      const Flight::Vec3&              birdPos,
-      const Flight::Vec3&              rawAimPoint,
+      const RE::TESObjectCELL*           birdCell,
+      const RE::TESObjectCELL*           targetCell,
+      const Flight::Vec3&                birdPos,
+      const Flight::Vec3&                targetFeetPos,
+      const Flight::Vec3&                rawAimPoint,
       const Navigation::AvoidanceParams& params,
-      RE::bhkWorld*                    world,
-      const RE::TESObjectREFR*         ignoreProj,
-      const RE::TESObjectREFR*         ignoreShooter,
-      const RE::TESObjectREFR*         ignoreTarget)
+      RE::bhkWorld*                      world,
+      const RE::TESObjectREFR*           ignoreProj,
+      const RE::TESObjectREFR*           ignoreShooter,
+      const RE::TESObjectREFR*           ignoreTarget)
     {
       const auto startNode = FindNearestNavNode(birdCell, birdPos);
       if (!startNode) {
         return {};
       }
-      const auto goalNode = FindNearestNavNode(targetCell ? targetCell : birdCell, rawAimPoint);
+      const auto* resolvedTargetCell = targetCell ? targetCell : birdCell;
+      auto goalNode = FindNearestNavNode(resolvedTargetCell, targetFeetPos);
+      if (!goalNode) {
+        goalNode = FindNearestNavNode(resolvedTargetCell, rawAimPoint);
+      }
       if (!goalNode) {
         return {};
       }
@@ -344,8 +390,9 @@ export namespace Firebird::ObstacleAvoidance
         return waypoints;
       }
 
-      // Lift intermediate floor-level portal midpoints to flight altitude, clamping under ceilings/door lintels.
-      const float desiredLift = params.navmeshFlightHeight;
+      // Lift intermediate floor-level portal midpoints to at least `minGroundClearance + 20`,
+      // clamping cleanly beneath ceilings and door lintels.
+      const float desiredLift = std::max(params.navmeshFlightHeight, params.minGroundClearance + 20.0f);
       const float headClearance = std::max(28.0f, params.clearanceRadius * 0.75f);
       if (world) {
         RE::BSReadLockGuard lock{ world->worldLock };
@@ -372,7 +419,69 @@ export namespace Firebird::ObstacleAvoidance
     }
   }  // namespace detail
 
-  // Evaluates two-layer obstacle avoidance for a single homing Firebird projectile.
+  // Maintains >= minGroundClearance (~1 m) above ground even while searching without a locked target.
+  // Must run strictly on the main thread from FrameUpdate (outside Havok physics step).
+  inline NavigationResult UpdateGroundClearanceOnly(
+    RE::Projectile*                    projectile,
+    RE::Actor*                         shooter,
+    const Flight::Vec3&                birdPos,
+    const Flight::Vec3&                birdDirUnit,
+    const Navigation::AvoidanceParams& params,
+    Navigation::AvoidanceState&        state,
+    float                              deltaSeconds)
+  {
+    if (!params.enabled || params.minGroundClearance <= 0.0f || !projectile) {
+      state.activelyAvoiding = false;
+      state.hasCachedSteer = false;
+      return {};
+    }
+
+    auto* birdCell = projectile->GetParentCell();
+    if (!birdCell) {
+      return {};
+    }
+    auto* world = birdCell->GetbhkWorld();
+    if (!world) {
+      return {};
+    }
+
+    const float dt = (deltaSeconds > 0.0f && std::isfinite(deltaSeconds)) ? deltaSeconds : 0.0f;
+    if (state.probeCooldown > 0.0f) {
+      state.probeCooldown = std::max(0.0f, state.probeCooldown - dt);
+    }
+
+    if (state.probeCooldown > 0.0f && state.hasCachedSteer) {
+      return state.activelyAvoiding ? NavigationResult{ state.cachedSteerDir, true } : NavigationResult{};
+    }
+
+    state.probeCooldown = params.probeInterval;
+
+    float groundAltitude = std::numeric_limits<float>::infinity();
+    {
+      RE::BSReadLockGuard lock{ world->worldLock };
+      const float maxDepth = std::max(260.0f, params.minGroundClearance * 3.0f);
+      groundAltitude = detail::ProbeGroundAltitudeLocked(world, birdPos, maxDepth, projectile, shooter, nullptr);
+    }
+
+    bool enforced = false;
+    const Flight::Vec3 safeDir = Navigation::ApplyGroundClearance(
+      birdDirUnit,
+      groundAltitude,
+      std::numeric_limits<float>::infinity(),
+      false,
+      params,
+      enforced);
+
+    state.activelyAvoiding = enforced;
+    state.cachedSteerDir = safeDir;
+    state.hasCachedSteer = true;
+    if (enforced) {
+      return { safeDir, true };
+    }
+    return { std::nullopt, false };
+  }
+
+  // Evaluates two-layer obstacle avoidance + minimum ground clearance for a homing Firebird projectile.
   // Must run strictly on the main thread from FrameUpdate (outside Havok physics step).
   inline NavigationResult UpdateBirdNavigation(
     RE::Projectile*                    projectile,
@@ -381,6 +490,7 @@ export namespace Firebird::ObstacleAvoidance
     const Flight::Vec3&                birdPos,
     const Flight::Vec3&                birdDirUnit,
     float                              birdSpeed,
+    const Flight::Vec3&                targetFeetPos,
     const Flight::Vec3&                rawAimPoint,
     const Navigation::AvoidanceParams& params,
     Navigation::AvoidanceState&        state,
@@ -425,21 +535,28 @@ export namespace Firebird::ObstacleAvoidance
 
     state.probeCooldown = params.probeInterval;
 
-    // 1. Check direct line of sight from bird to target.
+    // 1. Check direct line of sight from bird to target and ground clearance under one read lock.
     bool hasDirectLos = true;
+    float groundAltitude = std::numeric_limits<float>::infinity();
     const float distToTarget = Flight::Distance(birdPos, rawAimPoint);
-    if (distToTarget > 48.0f) {
+    {
       RE::BSReadLockGuard lock{ world->worldLock };
-      const auto losHit = detail::CastWorldRayLocked(world, birdPos, rawAimPoint, projectile, shooter, target);
-      hasDirectLos = !losHit.hit || losHit.fraction >= 0.96f;
+      if (distToTarget > 48.0f) {
+        const auto losHit = detail::CastWorldRayLocked(world, birdPos, rawAimPoint, projectile, shooter, target);
+        hasDirectLos = !losHit.hit || losHit.fraction >= 0.96f;
+      }
+      if (params.minGroundClearance > 0.0f) {
+        const float maxDepth = std::max(280.0f, params.minGroundClearance * 3.2f);
+        groundAltitude = detail::ProbeGroundAltitudeLocked(world, birdPos, maxDepth, projectile, shooter, target);
+      }
     }
 
     // Clear NavMesh path immediately once target is back in direct sight;
-    // at point-blank terminal range with clear LOS, dive straight into impact.
+    // within terminal diveDistance with clear LOS, bypass avoidance and dive straight into impact.
     if (hasDirectLos) {
       state.ClearPath();
       activeWaypoint.reset();
-      if (distToTarget < 120.0f) {
+      if (distToTarget <= params.diveDistance) {
         state.activelyAvoiding = false;
         state.hasCachedSteer = false;
         return { std::nullopt, false };
@@ -452,6 +569,7 @@ export namespace Firebird::ObstacleAvoidance
         birdCell,
         targetCell,
         birdPos,
+        targetFeetPos,
         rawAimPoint,
         params,
         world,
@@ -465,18 +583,43 @@ export namespace Firebird::ObstacleAvoidance
       }
     }
 
+    // 2b. LOS shortcutting (string-pulling) across NavMesh waypoints for smooth cornering.
+    if (activeWaypoint && state.navWaypointIndex + 1 < state.navWaypoints.size()) {
+      RE::BSReadLockGuard lock{ world->worldLock };
+      const std::size_t maxLookahead = std::min(state.navWaypoints.size() - 1, state.navWaypointIndex + 2);
+      for (std::size_t candidate = maxLookahead; candidate > state.navWaypointIndex; --candidate) {
+        const auto& wp = state.navWaypoints[candidate];
+        const auto hit = detail::CastWorldRayLocked(world, birdPos, wp, projectile, shooter, target);
+        if (!hit.hit || hit.fraction >= 0.96f) {
+          state.navWaypointIndex = candidate;
+          activeWaypoint = wp;
+          break;
+        }
+      }
+    }
+
     const Flight::Vec3 goalPoint = activeWaypoint.value_or(rawAimPoint);
     const Flight::Vec3 goalDir = (goalPoint - birdPos).Normalized().value_or(birdDirUnit);
 
-    // 3. Layer 1: Cast 13-ray 3D feeler fan under a single Havok read lock.
+    // 3. Layer 1: Cast 15-ray 3D feeler fan (plus active waypoint LOS) under a single Havok read lock.
     const float dynamicLookAhead = std::clamp(
       std::max(params.probeDistance, birdSpeed * 0.42f),
       params.probeDistance,
       std::max(params.probeDistance, 900.0f));
     const auto probeDirs = Navigation::BuildProbeDirections(birdDirUnit, goalDir);
     std::array<Navigation::ProbeSample, Navigation::kProbeCount> samples{};
+    bool hasLosToGoal = hasDirectLos;
     {
       RE::BSReadLockGuard lock{ world->worldLock };
+      if (activeWaypoint) {
+        const float wpDist = Flight::Distance(birdPos, *activeWaypoint);
+        if (wpDist > 48.0f) {
+          const auto wpHit = detail::CastWorldRayLocked(world, birdPos, *activeWaypoint, projectile, shooter, target);
+          hasLosToGoal = !wpHit.hit || wpHit.fraction >= 0.96f;
+        } else {
+          hasLosToGoal = true;
+        }
+      }
       for (std::size_t i = 0; i < Navigation::kProbeCount; ++i) {
         const Flight::Vec3 rayEnd = birdPos + probeDirs[i] * dynamicLookAhead;
         const auto hit = detail::CastWorldRayLocked(world, birdPos, rayEnd, projectile, shooter, target);
@@ -493,12 +636,15 @@ export namespace Firebird::ObstacleAvoidance
       birdPos,
       birdDirUnit,
       goalPoint,
-      hasDirectLos,
+      hasLosToGoal,
       dynamicLookAhead,
       samples,
       params,
       state,
-      params.probeInterval);
+      params.probeInterval,
+      groundAltitude,
+      distToTarget,
+      hasDirectLos);
 
     if (steering.avoiding) {
       return { steering.direction, true };

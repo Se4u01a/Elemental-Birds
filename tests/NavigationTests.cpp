@@ -52,7 +52,7 @@ namespace
     Nav::AvoidanceParams params{};
     Nav::AvoidanceState state{};
 
-    const auto out = Nav::EvaluateContextSteering(pos, fwd, goal, true, 420.0f, samples, params, state, 0.06f);
+    const auto out = Nav::EvaluateContextSteering(pos, fwd, goal, true, 420.0f, samples, params, state, 0.05f);
     Check(!out.avoiding, "clear LOS with open rays does not trigger avoidance");
     Check(out.direction.Dot(goalDir) > 0.999f, "clear LOS steers directly at goal");
   }
@@ -77,7 +77,7 @@ namespace
 
     Nav::AvoidanceParams params{};
     Nav::AvoidanceState state{};
-    const auto out = Nav::EvaluateContextSteering(pos, fwd, goal, false, 420.0f, samples, params, state, 0.06f);
+    const auto out = Nav::EvaluateContextSteering(pos, fwd, goal, false, 420.0f, samples, params, state, 0.05f);
 
     Check(out.avoiding, "blocked wall triggers avoidance");
     Check(out.direction.x < -0.35f, "bird steers toward open left doorway");
@@ -92,9 +92,9 @@ namespace
     const Flight::Vec3 goalDir{ 0.0f, 1.0f, 0.0f };
 
     auto samples = MakeOpenSamples(fwd, goalDir);
-    // Pillar directly in front blocks center, narrow-left/right, vertical, and goal rays;
+    // Pillar directly in front blocks center, narrow-left/right, vertical, and direct-goal rays;
     // both mid-left (3) and mid-right (4) are symmetrically clear.
-    for (std::size_t idx : { 0u, 1u, 2u, 7u, 8u, 9u, 12u }) {
+    for (std::size_t idx : { 0u, 1u, 2u, 9u, 10u, 11u, 14u }) {
       samples[idx].hit = true;
       samples[idx].hitFraction = 0.30f;
       samples[idx].hitNormal = Flight::Vec3{ 0.0f, -1.0f, 0.0f };
@@ -102,12 +102,12 @@ namespace
 
     Nav::AvoidanceParams params{};
     Nav::AvoidanceState state{};
-    const auto first = Nav::EvaluateContextSteering(pos, fwd, goal, false, 420.0f, samples, params, state, 0.06f);
+    const auto first = Nav::EvaluateContextSteering(pos, fwd, goal, false, 420.0f, samples, params, state, 0.05f);
     Check(first.avoiding, "symmetric pillar triggers avoidance");
     Check(state.committedSide != 0, "symmetric pillar commits to a side");
     const std::int8_t chosenSide = state.committedSide;
 
-    // Slightly nudge opposite side clearance by 1%; hysteresis should keep the same side!
+    // Slightly nudge opposite side clearance; hysteresis should keep the same side.
     const std::size_t oppositeIdx = chosenSide < 0 ? 4u : 3u;
     samples[oppositeIdx].hit = false;
     samples[oppositeIdx].hitFraction = 1.0f;
@@ -115,7 +115,7 @@ namespace
     samples[sameIdx].hit = true;
     samples[sameIdx].hitFraction = 0.94f;
 
-    const auto second = Nav::EvaluateContextSteering(pos, fwd, goal, false, 420.0f, samples, params, state, 0.06f);
+    const auto second = Nav::EvaluateContextSteering(pos, fwd, goal, false, 420.0f, samples, params, state, 0.05f);
     Check(second.avoiding, "remains avoiding on consecutive step");
     const bool sameSign = (chosenSide < 0) ? (second.direction.x < -0.2f) : (second.direction.x > 0.2f);
     Check(sameSign, "side-commitment hysteresis prevents oscillation across consecutive frames");
@@ -129,8 +129,8 @@ namespace
     const Flight::Vec3 goalDir{ 0.0f, 1.0f, 0.0f };
 
     auto samples = MakeOpenSamples(fwd, goalDir);
-    // All horizontal & downward rays hit a wide fence/wall; climb rays (7, 8, 10, 11) are clear.
-    for (std::size_t idx : { 0u, 1u, 2u, 3u, 4u, 5u, 6u, 9u, 12u }) {
+    // All horizontal & downward rays hit a wide fence/wall; climb rays (9, 10, 12, 13) are clear.
+    for (std::size_t idx : { 0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 11u, 14u }) {
       samples[idx].hit = true;
       samples[idx].hitFraction = 0.28f;
       samples[idx].hitNormal = Flight::Vec3{ 0.0f, -1.0f, 0.0f };
@@ -138,9 +138,39 @@ namespace
 
     Nav::AvoidanceParams params{};
     Nav::AvoidanceState state{};
-    const auto out = Nav::EvaluateContextSteering(pos, fwd, goal, false, 420.0f, samples, params, state, 0.06f);
+    const auto out = Nav::EvaluateContextSteering(pos, fwd, goal, false, 420.0f, samples, params, state, 0.05f);
     Check(out.avoiding, "wide low wall triggers avoidance");
     Check(out.direction.z > 0.25f, "bird pitches upward to fly over low wall");
+  }
+
+  void TestGroundClearancePriorityAndTerminalDive()
+  {
+    Nav::AvoidanceParams params{};
+    params.minGroundClearance = 70.0f;
+    params.diveDistance = 260.0f;
+
+    const Flight::Vec3 divingDir = Flight::Vec3{ 0.0f, 0.9f, -0.435f }.Normalized().value();
+
+    // Below 1m (35 u) and far from target (800 u): must pull up above 1m
+    bool enforced = false;
+    const auto lifted = Nav::ApplyGroundClearance(divingDir, 35.0f, 800.0f, true, params, enforced);
+    Check(enforced, "low ground altitude far from target enforces ground clearance");
+    Check(lifted.z > 0.25f, "ground clearance pulls bird upward above 1 m");
+
+    // Near buffer band (85 u, between 70 and 101.5 u): levels out smoothly
+    bool bufferEnforced = false;
+    const auto leveled = Nav::ApplyGroundClearance(divingDir, 85.0f, 800.0f, true, params, bufferEnforced);
+    Check(bufferEnforced && leveled.z >= 0.0f, "soft band prevents diving below 1 m");
+
+    // Within diveDistance (180 u <= 260 u) with direct LOS: allows diving straight to target for explosion
+    bool diveEnforced = true;
+    const auto diveAllowed = Nav::ApplyGroundClearance(divingDir, 40.0f, 180.0f, true, params, diveEnforced);
+    Check(!diveEnforced && diveAllowed.z < -0.3f, "allows diving below 1 m when target is visible within diveDistance");
+
+    // Within diveDistance but WITHOUT direct LOS: still enforces 1m clearance!
+    bool blockedDiveEnforced = false;
+    const auto blockedLift = Nav::ApplyGroundClearance(divingDir, 40.0f, 180.0f, false, params, blockedDiveEnforced);
+    Check(blockedDiveEnforced && blockedLift.z > 0.25f, "keeps 1 m clearance if LOS is blocked even at close distance");
   }
 
   void TestNavMeshLShapedCorridorPath()
@@ -240,10 +270,11 @@ namespace
     }
   }
 
-  void TestNavMeshUnreachableBounded()
+  void TestNavMeshUnreachableBoundedAndPartialProgress()
   {
+    // Unreachable distant goal with minimal progress (< 20%): returns empty and respects maxExpandedNodes
     std::uint32_t lookups = 0;
-    const auto path = Nav::FindNavPath(
+    const auto emptyPath = Nav::FindNavPath(
       Nav::NavNodeId{ 1u, 0u },
       { 0.0f, 0.0f, 0.0f },
       Nav::NavNodeId{ 1u, 9999u },
@@ -259,8 +290,34 @@ namespace
         return info;
       });
 
-    Check(path.empty(), "unreachable goal returns empty path");
+    Check(emptyPath.empty(), "unreachable goal with <20% progress returns empty path");
     Check(lookups <= 12u, "expansion respects maxExpandedNodes bound");
+
+    // Disconnected goal where reachable corridor gets 60% closer: returns best-progress partial path!
+    const auto partialPath = Nav::FindNavPath(
+      Nav::NavNodeId{ 1u, 0u },
+      { 0.0f, 0.0f, 0.0f },
+      Nav::NavNodeId{ 2u, 99u },
+      { 1000.0f, 0.0f, 0.0f },
+      16u,
+      [&](Nav::NavNodeId id) -> std::optional<Nav::NavTriangleInfo> {
+        if (id.meshId != 1u || id.triIndex > 6u) {
+          return std::nullopt;
+        }
+        Nav::NavTriangleInfo info{};
+        info.centroid = { static_cast<float>(id.triIndex) * 100.0f, 0.0f, 0.0f };
+        if (id.triIndex < 6u) {
+          info.neighbors[0] = Nav::NavNodeId{ 1u, static_cast<std::uint16_t>(id.triIndex + 1u) };
+          info.edgeMidpoints[0] = { static_cast<float>(id.triIndex) * 100.0f + 50.0f, 0.0f, 0.0f };
+          info.neighborCount = 1;
+        }
+        return info;
+      });
+
+    Check(!partialPath.empty(), "partial best-progress fallback returns waypoints toward disconnected goal");
+    if (!partialPath.empty()) {
+      Check(partialPath.back().x >= 500.0f, "partial fallback reaches closest expanded portal");
+    }
   }
 
   void TestAdvanceWaypointProgressesAndSkips()
@@ -295,9 +352,10 @@ int main()
   TestWallAheadSelectsLeftDoorway();
   TestSymmetricPillarDoesNotOscillate();
   TestLowWallClimbsOver();
+  TestGroundClearancePriorityAndTerminalDive();
   TestNavMeshLShapedCorridorPath();
   TestNavMeshCrossMeshPortal();
-  TestNavMeshUnreachableBounded();
+  TestNavMeshUnreachableBoundedAndPartialProgress();
   TestAdvanceWaypointProgressesAndSkips();
 
   if (failures != 0) {

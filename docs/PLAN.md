@@ -103,40 +103,35 @@
 ### 6.1. Ручной режим полёта от третьего лица и горячая перезагрузка JSON
 - **Статус:** `TODO`
 - **Зависимости:** `5.1`
-- **Цель:** добавить опциональный ручной режим полёта (`FreeCameraState` с креном по образцу `STB_ProjectileControl`) и горячую перезагрузка JSON в диагностической сборке.
+- **Цель:** добавить опциональный ручной режим полёта (`FreeCameraState` с креном по образцу `STB_ProjectileControl`) и горячую перезагрузка JSON по хоткею/событию (кнопка перезагрузки уже доступна в SKSE Menu Framework).
 
 ---
 
-## Этап 7 — Динамический полёт: взмахи крыльев и облёт препятствий
+## Этап 7 — Динамический полёт: взмахи крыльев, облёт препятствий и SKSE Menu
 
 ### 7.1. Анимация взмахов крыльев (`FirebirdHawk.nif` + процедурный аниматор в C++)
 - **Статус:** `DONE`
 - **Зависимости:** `5.1`
 - **Цель:** обеспечить реалистичные динамические взмахи крыльев и крен корпуса в вираже на чистом SSE-меше ванильного ястреба (`meshes/Firebird/FirebirdHawk.nif`) с настраиваемыми в JSON узлами крыльев (`wingAnimation`) и автоматическим захватом фазы взмаха 3D-шлейфом силуэтов.
-- **Изменения:**
-  - `tools/BuildHawkNif.py`: детерминированный экстрактор/сборщик `content/meshes/Firebird/FirebirdHawk.nif` из ванильного `Skyrim - Meshes0.bsa` (`BirdOPreyBody01` + `bopWingR05`/`bopWingR06`/`bopWingL05`/`bopWingL06`, без кругового сплайна, `EditorMarker` и `NiTransformController`, масштаб `0.55`, SSE `user2=100`);
-  - `tools/BuildEsp.py`: перевести `FirebirdProj` на `Firebird\FirebirdHawk.nif` (попадает в `meshes\Firebird\FirebirdHawk.nif`);
-  - `src/domain/FlightMath.ixx`: чистая кинематика `WingFlapController` (фаза, динамическая частота на взлёте/наборе высоты/вираже, планирование при пикировании, углы плеча и кончика крыла с фазовым лагом, плавный крен корпуса `bodyBankRad`);
-  - `src/domain/Config.ixx` и `config/Firebird/FirebirdSpell.json`: секция `wingAnimation` (`enabled`, `axis`, `frequencyHz`, `climbFrequencyBoost`, `innerAmplitudeDeg`, `outerAmplitudeDeg`, `outerBiasDeg`, `outerPhaseLagDeg`, `glideDivePitchDeg`, `bankMaxDeg`, `leftInnerNode`, `leftOuterNode`, `rightInnerNode`, `rightOuterNode`, `bodyNode`);
-  - `src/BirdRuntime.ixx` и `src/Plugin.cpp`: применение процедурных углов крыльев и крена к 3D-графу снаряда (`Update`) в `FrameUpdate` строго до `EmitGhostTrails`;
-  - `tools/Dev.ps1` и `tools/CheckInvariants.py`: копирование `content/meshes/` при `deploy`/`package` и инвариант целостности `FirebirdHawk.nif` (заголовок SSE `user2=100`, наличие всех 5 узлов);
-  - `tests/FlightMathTests.cpp`, `tests/ConfigTests.cpp`: unit-тесты кинематики взмаха, планирования, крена и парсинга `wingAnimation`.
-- **Критерии приёмки:**
-  - `.\tools\Dev.ps1 check` зелёный, все unit-тесты и авто-инварианты проходят;
-  - `content/meshes/Firebird/FirebirdHawk.nif` валидный SSE NIF (`user2=100`, `BSTriShape`, без `NiPathInterpolator`/`EditorMarker`), развёрнут в MO2 вместе с обновлённым `FirebirdSpell.esp` и `Firebird.dll`;
-  - крылья машут на каждом кадре, а 3D-силуэты за птицей фиксируют последовательные фазы взмаха.
 
 ### 7.2. Двухслойный облёт препятствий (3D Havok Context Steering + A* по `BSNavmesh`)
 - **Статус:** `DONE`
 - **Зависимости:** `7.1`
 - **Цель:** научить птицу облетать стены, колонны, деревья и потолок, пролетать через дверные проёмы и находить маршрут в соседние комнаты по `BSNavmesh`, когда цель скрыта за глухой стеной.
+
+### 7.3. Полировка навигации, мили-логика, удержание высоты ≥ 1 м, таймаут без цели, замедление крыльев и SKSE Menu Framework
+- **Статус:** `DONE`
+- **Зависимости:** `7.2`
+- **Цель:** устранить сбои поиска пути и ближнего боя, автоматически убирать снаряд через 3 с без цели, удерживать высоту не ниже 1 м над землёй до финального пикирования, замедлить взмахи крыльев на 30% (`1.96` Гц) и добавить живые настройки мода в SKSE Menu Framework с сохранением в JSON/INI.
 - **Изменения:**
-  - `src/domain/Navigation.ixx`: чистый доменный слой навигации без зависимостей от движка — 3D Context Steering (13-лучевой веер + оценка проёмов + отталкивание от нормали + гистерезис стороны облёта) и ограниченный A* по графу треугольников/порталов NavMesh с упрощением точек (`SimplifyWaypoints`) и продвижением по маршруту (`AdvanceWaypoint`);
-  - `src/domain/Config.ixx` и `config/Firebird/FirebirdSpell.json`: секция `avoidance` (`enabled`, `probeDistance`, `clearanceRadius`, `probeInterval`, `avoidanceTurnBoost`, `navmeshEnabled`, `navmeshFlightHeight`, `navmeshRepathInterval`, `navmeshMaxNodes`) и повышение `turnRateDegPerSec` до `240.0`;
-  - `src/ObstacleAvoidance.ixx`: тонкая прослойка движка — безопасные raycast-запросы через `RE::bhkWorld::PickObject` (под единым `BSReadLockGuard` в `FrameUpdate`, с фильтрацией твёрдых слоёв и игнорированием птицы/кастера/цели/акторов) и чтение графа `RE::BSNavmesh` (с пропуском `kDeleted` и `closedDoors`, поддержкой меж-ячеечных порталов и подъёмом путевых точек с проверкой потолка);
-  - `src/BirdRuntime.ixx` и `src/Plugin.cpp`: вызов `UpdateNavigation(delta)` в `FrameUpdate` (вне шага Havok) и применение `steeringDir` + `avoidanceTurnBoost` в `OnProjectileUpdate` без помех прямому финальному пикированию при наличии LOS;
-  - `tests/NavigationTests.cpp`, `tests/ConfigTests.cpp`, `xmake.lua`, `tools/Dev.ps1`: unit-тесты облёта стены, пролёта в проём, анти-осцилляции, перелёта низкой стены, A* через L-образный коридор и меж-мешевые порталы, лимита узлов и `AdvanceWaypoint`.
+  - `src/domain/FlightMath.ixx`: таймаут без цели (`noTargetTimeout = 3.0f`, `FinishReason::NoTargetTimeout`), адаптивный ближний бой (`meleeEngageDistance`, `meleeTurnMultiplier`, `meleeMinSpeed`, `EngageHomingEarly()`), замедление крыльев по умолчанию (`frequencyHz = 1.96f`);
+  - `src/domain/Navigation.ixx`: 15-лучевой веер с широкими углами `±108°`, приоритетное удержание высоты `minGroundClearance = 70.0f` (~1 м) до `diveDistance = 260.0f` (`ApplyGroundClearance`), отдельный флаг видимости активного вейпоинта (`hasLosToGoal`) и частичный best-progress fallback в `FindNavPath`;
+  - `src/ObstacleAvoidance.ixx`: сквозной raycast мимо игнорируемых коллайдеров/акторов (до 3 сегментов), нижний луч измерения высоты над землёй (включая фазу поиска без цели `UpdateGroundClearanceOnly`), использование позиции ног цели для поиска NavMesh-треугольника, LOS-срезание вейпоинтов (string-pulling) и увеличение лимита `navmeshMaxNodes` до `1536`;
+  - `src/BirdRuntime.ixx` & `src/Plugin.cpp`: безопасное удаление исчезнувшего по таймауту снаряда через `pendingKills_` + `FlushExpiredKills()` (`RE::Projectile::Kill()`) на главном потоке, мгновенный мили-выход из `Launch` (включая пропуск дуги взлёта при спавне рядом с врагом) и отказ от кэширования сырых `ResolvedProfile*`;
+  - `src/domain/Config.ixx`, `src/Settings.ixx`, `config/Firebird/FirebirdSpell.json`: новые поля + чистые сериализаторы `SerializeProfilesJson` / `SerializeGlobalIni` + потокобезопасные снимки, живое применение и сохранение/перезагрузка на главном потоке;
+  - `src/SettingsMenu.ixx`: интеграция с `SKSEMenuFramework.dll` (ленивое `GetModuleHandleW` на `kDataLoaded`, устойчивое к алфавитному порядку загрузки, авто-выбор RU/EN по глифам шрифта, 4 страницы настроек, маршалинг изменений через `SKSE::GetTaskInterface()->AddTask`);
+  - `tests/FlightMathTests.cpp`, `tests/NavigationTests.cpp`, `tests/ConfigTests.cpp`: автотесты на все новые требования и round-trip сериализацию.
 - **Критерии приёмки:**
-  - `.\tools\Dev.ps1 check` и `.\tools\Dev.ps1 build -Diagnostics` зелёные под `/W4 /WX`, включая `Firebird.NavigationTests` и проверку чистоты `src/domain/`;
-  - при прямой видимости цели поведение идентично прямому наведению (без лишних виляний);
-  - при стене/колонне птица уходит в свободный проём или облетает препятствие, а при цели за глухой стеной в помещении с NavMesh — строит маршрут через проход/дверь.
+  - `.\tools\Dev.ps1 check` и `.\tools\Dev.ps1 build -Diagnostics` проходят без предупреждений под `/W4 /WX`;
+  - автотесты подтверждают таймаут 3 с без цели, плотный разворот в мили без орбитирования, удержание высоты ≥ 1 м до дистанции взрыва, частичный fallback A*, `1.96` Гц и round-trip сериализацию JSON/INI;
+  - SKSE Menu Framework регистрирует раздел `Firebird` даже при загрузке `Firebird.dll` раньше `SKSEMenuFramework.dll`, а без SMF плагин работает штатно.

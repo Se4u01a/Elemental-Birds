@@ -162,3 +162,24 @@
 ### Фактически запущенные проверки
 - `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check` — `EXIT 0` (`[INVARIANT OK]` 50 файлов, 4 набора unit-тестов `FlightMathTests`/`CoverageTests`/`NavigationTests`/`ConfigTests`, `Firebird.dll` Release без предупреждений под `/W4 /WX`, `compile_commands.json` обновлён).
 - `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 build -Diagnostics` — `EXIT 0` (диагностическая сборка `FIREBIRD_DIAGNOSTICS` без предупреждений под `/W4 /WX`).
+## 2026-12-02 — Этап 7.3: улучшенный поиск пути, мили-логика, удержание высоты >= 1 м, таймаут 3 с без цели, замедление крыльев на 30% и SKSE Menu Framework
+
+### Контекст и факты
+- После ручного прогона Этапов 7.1–7.2 в Skyrim SE 1.5.97 пользователь запросил 6 доработок: улучшить надёжность поиска пути до цели, удалять снаряд через 3 с при отсутствии цели, исправить поведение в ближнем бою, удерживать высоту не ниже 1 м над землёй до момента захода на взрыв, замедлить взмахи крыльев на 30% и добавить меню настроек в SKSE Menu Framework.
+- По реальным заголовкам и окружению подтверждено:
+  - `RE::Projectile::Kill()` (`CommonLibSSE-NG/include/RE/P/Projectile.h:238`, `RELOCATION_ID(42930, 44110)`) чисто уничтожает снаряд без ложного взрыва при вызове с главного потока (отложено через `pendingKills_` + `FlushExpiredKills()` вне `UpdateImpl`).
+  - В MO2 пользователя установлен `SKSE Menu Framework` (`ToggleKey = F1`, `EnableCyrillic = true`); из-за алфавитного порядка загрузки DLL (`Firebird.dll` загружается раньше `SKSEMenuFramework.dll`) статический `GetModuleHandle(L"SKSEMenuFramework")` в официальном заголовке может вернуть `nullptr`, поэтому связывание вынесено в ленивый `SettingsMenu::Register()` на `kDataLoaded` по проверенным C-экспортам из `SKSEMenuFramework.h`.
+- Выявлены 5 корневых причин неточностей поиска пути в Этапе 7.2: ранний возврат `hit = false` в `CastWorldRayLocked` при попадании в триггер/актора перед твёрдой стеной; поиск `goalNode` по точке торса вместо позиции ног цели на полу; передача `hasDirectLosToTarget = false` вместо видимости активного NavMesh-вейпоинта (`hasLosToGoal`); отсутствие LOS-срезания (string-pulling) вейпоинтов; нехватка широких лучей peel-off (`±108°`) и лимита узлов A* (`512` -> `1536`) + частичного best-progress fallback.
+
+### Что сделано и принятые решения
+- `src/domain/FlightMath.ixx`: добавлены `FinishReason::NoTargetTimeout`, `noTargetTimeout = 3.0f`, `meleeEngageDistance = 360.0f`, `meleeTurnMultiplier = 2.5f`, `meleeMinSpeed = 650.0f`, `EngageHomingEarly()`, адаптивное ускорение разворота и сброс скорости на крутых виражах в ближнем бою; базовая частота взмахов крыльев снижена на 30% (`2.8` -> `1.96` Гц).
+- `src/domain/Navigation.ixx`: веер расширен до 15 лучей (`±108°`), добавлена чистая политика высоты `ApplyGroundClearance` (`minGroundClearance = 70.0f` ~1 м до `diveDistance = 260.0f` при чистом LOS), раздельная проверка `hasLosToGoal` и частичный best-progress fallback в `FindNavPath`.
+- `src/ObstacleAvoidance.ixx`: сквозной raycast (до 3 сегментов) мимо игнорируемых коллайдеров/акторов, нижний луч высоты `ProbeGroundAltitudeLocked` + `UpdateGroundClearanceOnly` для полёта без цели, поиск `goalNode` по позиции ног цели, LOS string-pulling вейпоинтов, прямой удар без обхода при видимой цели в пределах `diveDistance`.
+- `src/BirdRuntime.ixx` и `src/Plugin.cpp`: добавлены `pendingKills_` + `FlushExpiredKills()`, пропуск дуги взлёта при спавне рядом с ближним врагом и ранний выход из `Launch`, отказ от хранения сырых `ResolvedProfile*` в `ActiveBird` (безопасно при перезагрузке конфига из UI).
+- `src/domain/Config.ixx`, `src/Settings.ixx`, `config/Firebird/FirebirdSpell.json`: добавлены новые поля, чистые сериализаторы `SerializeProfilesJson` / `SerializeGlobalIni`, потокобезопасный `SettingsSnapshot`, живое применение и запись на диск с сохранением неразрешённых профилей.
+- `src/SettingsMenu.ixx`: реализовано 4-страничное меню настроек под разделом `Firebird` в `SKSEMenuFramework.dll` с автоопределением кириллицы (`ImFont_FindGlyphNoFallback(0x0410)`) и маршалингом всех мутаций на главный поток через `SKSE::GetTaskInterface()->AddTask`.
+- Обновлены unit-тесты `tests/FlightMathTests.cpp`, `tests/NavigationTests.cpp`, `tests/ConfigTests.cpp` и синхронизированы `docs/PLAN.md`, `docs/STATUS.md`, `docs/ARCHITECTURE.md`, `docs/TESTING.md`, `README.md`.
+
+### Фактически запущенные проверки
+- `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check` — `EXIT 0` (`[INVARIANT OK]` 51 файл, все 4 набора unit-тестов `FlightMathTests`/`CoverageTests`/`NavigationTests`/`ConfigTests`, `Firebird.dll` Release без предупреждений под `/W4 /WX`, `compile_commands.json` обновлён).
+- `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 build -Diagnostics` — `EXIT 0` (диагностическая сборка `FIREBIRD_DIAGNOSTICS` без предупреждений под `/W4 /WX`).

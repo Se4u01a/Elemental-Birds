@@ -32,6 +32,9 @@ namespace
     const auto ok = Cfg::ParseFormSpec("FirebirdSpell.esp|0x000800");
     Check(ok.has_value() && ok->plugin == "FirebirdSpell.esp" && ok->localFormId == 0x800u,
       "parses standard Plugin.esp|0xFormID");
+    if (ok) {
+      Check(Cfg::FormatFormSpec(*ok) == "FirebirdSpell.esp|0x000800", "FormatFormSpec round-trips canonical hex");
+    }
 
     const auto noPrefix = Cfg::ParseFormSpec("Skyrim.esm|012FCD");
     Check(noPrefix.has_value() && noPrefix->plugin == "Skyrim.esm" && noPrefix->localFormId == 0x012FCDu,
@@ -55,10 +58,14 @@ namespace
         "launchDelay": 0.25,
         "launchPitchOffsetDeg": -18.0,
         "maxFlightTime": 8.0,
+        "noTargetTimeout": 3.0,
         "targetMode": "NearestHostile",
         "searchRadius": 3000.0,
         "turnRateDegPerSec": 240.0,
-        "accelerateToSpeed": 1400.0
+        "accelerateToSpeed": 1400.0,
+        "meleeEngageDistance": 360.0,
+        "meleeTurnMultiplier": 2.5,
+        "meleeMinSpeed": 650.0
       },
       "fireTrail": {
         "enabled": true,
@@ -80,7 +87,7 @@ namespace
       "wingAnimation": {
         "enabled": true,
         "axis": "Y",
-        "frequencyHz": 2.8,
+        "frequencyHz": 1.96,
         "climbFrequencyBoost": 1.35,
         "innerAmplitudeDeg": 50.0,
         "outerAmplitudeDeg": 32.0,
@@ -98,12 +105,14 @@ namespace
         "enabled": true,
         "probeDistance": 420.0,
         "clearanceRadius": 52.0,
-        "probeInterval": 0.06,
-        "avoidanceTurnBoost": 1.6,
+        "probeInterval": 0.05,
+        "avoidanceTurnBoost": 1.85,
+        "minGroundClearance": 70.0,
+        "diveDistance": 260.0,
         "navmeshEnabled": true,
         "navmeshFlightHeight": 105.0,
-        "navmeshRepathInterval": 0.35,
-        "navmeshMaxNodes": 512
+        "navmeshRepathInterval": 0.30,
+        "navmeshMaxNodes": 1536
       }
     }
   ]
@@ -123,9 +132,12 @@ namespace
     Check(p.targetMode == Cfg::TargetMode::NearestHostile, "targetMode matches");
     Check(Near(p.flight.gravityScale, 0.0f) && Near(p.flight.launchDelay, 0.25f) && Near(p.flight.launchPitchOffsetDeg, -18.0f),
       "flight launch settings match");
-    Check(Near(p.flight.maxFlightTime, 8.0f) && Near(p.flight.searchRadius, 3000.0f) && Near(p.flight.turnRateDegPerSec, 240.0f),
+    Check(Near(p.flight.maxFlightTime, 8.0f) && Near(p.flight.noTargetTimeout, 3.0f) &&
+            Near(p.flight.searchRadius, 3000.0f) && Near(p.flight.turnRateDegPerSec, 240.0f),
       "flight homing settings match");
-    Check(Near(p.flight.accelerateToSpeed, 1400.0f), "accelerateToSpeed matches");
+    Check(Near(p.flight.accelerateToSpeed, 1400.0f) && Near(p.flight.meleeEngageDistance, 360.0f) &&
+            Near(p.flight.meleeTurnMultiplier, 2.5f) && Near(p.flight.meleeMinSpeed, 650.0f),
+      "flight speed and melee settings match");
     Check(p.fireTrail.enabled && p.fireTrail.spell.has_value() && p.fireTrail.spell->localFormId == 0x810u,
       "fireTrail spell matches");
     Check(Near(p.fireTrail.stepDistance, 140.0f) && p.fireTrail.maxDrops == 24u, "fireTrail cadence matches");
@@ -137,14 +149,82 @@ namespace
             Near(p.ghostTrail.gradient.rimPower, 2.0f),
       "ghostTrail intensities match");
     Check(p.wingAnimation.params.enabled && p.wingAnimation.params.axis == Firebird::Flight::RotationAxis::Y &&
-            Near(p.wingAnimation.params.frequencyHz, 2.8f) && Near(p.wingAnimation.params.bankMaxDeg, 35.0f),
+            Near(p.wingAnimation.params.frequencyHz, 1.96f) && Near(p.wingAnimation.params.bankMaxDeg, 35.0f),
       "wingAnimation params match");
     Check(p.wingAnimation.leftInnerNode == "bopWingL05" && p.wingAnimation.rightOuterNode == "bopWingR06",
       "wingAnimation node names match");
     Check(p.avoidance.enabled && Near(p.avoidance.probeDistance, 420.0f) && Near(p.avoidance.clearanceRadius, 52.0f) &&
-            Near(p.avoidance.avoidanceTurnBoost, 1.6f) && p.avoidance.navmeshEnabled &&
-            Near(p.avoidance.navmeshFlightHeight, 105.0f) && p.avoidance.navmeshMaxNodes == 512u,
+            Near(p.avoidance.avoidanceTurnBoost, 1.85f) && Near(p.avoidance.minGroundClearance, 70.0f) &&
+            Near(p.avoidance.diveDistance, 260.0f) && p.avoidance.navmeshEnabled &&
+            Near(p.avoidance.navmeshFlightHeight, 105.0f) && p.avoidance.navmeshMaxNodes == 1536u,
       "avoidance params match");
+  }
+
+  void TestJsonAndIniRoundTripSerialization()
+  {
+    Cfg::ProjectileProfile orig{};
+    orig.projectile = { "FirebirdSpell.esp", 0x000800u };
+    orig.casterFilter = Cfg::CasterFilter::Player;
+    orig.targetMode = Cfg::TargetMode::Nearest;
+    orig.flight.noTargetTimeout = 2.75f;
+    orig.flight.meleeEngageDistance = 400.0f;
+    orig.flight.meleeTurnMultiplier = 3.1f;
+    orig.flight.meleeMinSpeed = 580.0f;
+    orig.fireTrail.enabled = true;
+    orig.fireTrail.spell = Cfg::FormSpec{ "FirebirdSpell.esp", 0x000810u };
+    orig.fireTrail.stepDistance = 125.0f;
+    orig.fireTrail.maxDrops = 18u;
+    orig.ghostTrail.enabled = true;
+    orig.ghostTrail.interval = 0.055f;
+    orig.ghostTrail.lifetime = 0.5f;
+    orig.ghostTrail.poolSlots = 12u;
+    orig.wingAnimation.params.enabled = true;
+    orig.wingAnimation.params.frequencyHz = 1.96f;
+    orig.avoidance.minGroundClearance = 85.0f;
+    orig.avoidance.diveDistance = 240.0f;
+    orig.avoidance.navmeshMaxNodes = 1536u;
+
+    const std::string json = Cfg::SerializeProfilesJson({ &orig, 1 });
+    Check(json.find('\r') == std::string::npos, "serialized JSON uses LF-only line endings");
+
+    const auto reparsed = Cfg::ParseProfilesJson(json);
+    Check(reparsed.has_value() && reparsed->size() == 1, "serialized JSON re-parses cleanly");
+    if (reparsed && !reparsed->empty()) {
+      const auto& p = (*reparsed)[0];
+      Check(p.projectile == orig.projectile, "round-trip preserves projectile FormSpec");
+      Check(p.casterFilter == orig.casterFilter && p.targetMode == orig.targetMode, "round-trip preserves enums");
+      Check(Near(p.flight.noTargetTimeout, 2.75f) && Near(p.flight.meleeEngageDistance, 400.0f) &&
+              Near(p.flight.meleeTurnMultiplier, 3.1f) && Near(p.flight.meleeMinSpeed, 580.0f),
+        "round-trip preserves flight tuning");
+      Check(p.fireTrail.enabled && p.fireTrail.spell == orig.fireTrail.spell && p.fireTrail.maxDrops == 18u,
+        "round-trip preserves fireTrail");
+      Check(p.ghostTrail.enabled && Near(p.ghostTrail.interval, 0.055f) && p.ghostTrail.poolSlots == 12u,
+        "round-trip preserves ghostTrail");
+      Check(p.wingAnimation.params.enabled && Near(p.wingAnimation.params.frequencyHz, 1.96f),
+        "round-trip preserves wingAnimation");
+      Check(Near(p.avoidance.minGroundClearance, 85.0f) && Near(p.avoidance.diveDistance, 240.0f) &&
+              p.avoidance.navmeshMaxNodes == 1536u,
+        "round-trip preserves avoidance");
+    }
+
+    Cfg::GlobalLimits lim{};
+    lim.maxActiveBirds = 20u;
+    lim.slotsPerProjectile = 14u;
+    lim.totalSlots = 80u;
+    lim.clonesPerFrame = 3u;
+    lim.cloneBudgetMs = 6.0f;
+    lim.idlePoolSeconds = 25.0f;
+    lim.verboseLog = true;
+
+    const std::string ini = Cfg::SerializeGlobalIni(lim);
+    Check(ini.find("\r\n") != std::string::npos, "serialized INI uses CRLF line endings");
+    const auto parsedIni = Cfg::ParseGlobalIni(ini);
+    Check(parsedIni.warnings.empty(), "serialized INI parses with zero warnings");
+    Check(parsedIni.limits.maxActiveBirds == 20u && parsedIni.limits.slotsPerProjectile == 14u &&
+            parsedIni.limits.totalSlots == 80u && parsedIni.limits.clonesPerFrame == 3u &&
+            Near(parsedIni.limits.cloneBudgetMs, 6.0f) && Near(parsedIni.limits.idlePoolSeconds, 25.0f) &&
+            parsedIni.limits.verboseLog,
+      "serialized INI round-trips all global limits");
   }
 
   void TestInvalidJsonRejected()
@@ -155,6 +235,12 @@ namespace
     // Out-of-range searchRadius
     Check(!Cfg::ParseProfilesJson(R"({"projectiles":[{"projectile":"A.esp|0x800","flight":{"searchRadius":1.0}}]})").has_value(),
       "rejects out-of-range searchRadius");
+
+    // Out-of-range noTargetTimeout and meleeTurnMultiplier
+    Check(!Cfg::ParseProfilesJson(R"({"projectiles":[{"projectile":"A.esp|0x800","flight":{"noTargetTimeout":-1.0}}]})").has_value(),
+      "rejects negative noTargetTimeout");
+    Check(!Cfg::ParseProfilesJson(R"({"projectiles":[{"projectile":"A.esp|0x800","flight":{"meleeTurnMultiplier":0.5}}]})").has_value(),
+      "rejects meleeTurnMultiplier < 1.0");
 
     // Enabled fireTrail without spell
     Check(!Cfg::ParseProfilesJson(R"({"projectiles":[{"projectile":"A.esp|0x800","fireTrail":{"enabled":true}}]})").has_value(),
@@ -174,9 +260,13 @@ namespace
     Check(!Cfg::ParseProfilesJson(R"({"projectiles":[{"projectile":"A.esp|0x800","wingAnimation":{"enabled":true,"axis":"W"}}]})").has_value(),
       "rejects unknown wingAnimation axis");
 
-    // Out-of-range avoidance probeDistance and navmeshMaxNodes
+    // Out-of-range avoidance fields
     Check(!Cfg::ParseProfilesJson(R"({"projectiles":[{"projectile":"A.esp|0x800","avoidance":{"probeDistance":5.0}}]})").has_value(),
       "rejects out-of-range avoidance probeDistance");
+    Check(!Cfg::ParseProfilesJson(R"({"projectiles":[{"projectile":"A.esp|0x800","avoidance":{"minGroundClearance":-5.0}}]})").has_value(),
+      "rejects negative minGroundClearance");
+    Check(!Cfg::ParseProfilesJson(R"({"projectiles":[{"projectile":"A.esp|0x800","avoidance":{"diveDistance":10.0}}]})").has_value(),
+      "rejects out-of-range diveDistance");
     Check(!Cfg::ParseProfilesJson(R"({"projectiles":[{"projectile":"A.esp|0x800","avoidance":{"navmeshMaxNodes":99999}}]})").has_value(),
       "rejects out-of-range avoidance navmeshMaxNodes");
   }
@@ -211,6 +301,7 @@ int main()
 {
   TestFormSpecParsing();
   TestValidSpecJson();
+  TestJsonAndIniRoundTripSerialization();
   TestInvalidJsonRejected();
   TestGlobalIniParsing();
 

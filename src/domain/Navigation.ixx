@@ -16,19 +16,21 @@ import Firebird.FlightMath;
 
 export namespace Firebird::Navigation
 {
-  inline constexpr std::size_t kProbeCount = 13;
+  inline constexpr std::size_t kProbeCount = 15;
 
   struct AvoidanceParams
   {
     bool          enabled{ true };
     float         probeDistance{ 420.0f };
     float         clearanceRadius{ 52.0f };
-    float         probeInterval{ 0.06f };
-    float         avoidanceTurnBoost{ 1.6f };
+    float         probeInterval{ 0.05f };
+    float         avoidanceTurnBoost{ 1.85f };
+    float         minGroundClearance{ 70.0f };  // ~1.0 meter in Skyrim units
+    float         diveDistance{ 260.0f };       // terminal strike distance allowed to dive below minGroundClearance
     bool          navmeshEnabled{ true };
     float         navmeshFlightHeight{ 105.0f };
-    float         navmeshRepathInterval{ 0.35f };
-    std::uint32_t navmeshMaxNodes{ 512 };
+    float         navmeshRepathInterval{ 0.30f };
+    std::uint32_t navmeshMaxNodes{ 1536 };
   };
 
   struct ProbeSample
@@ -104,10 +106,9 @@ export namespace Firebird::Navigation
     return dir.Normalized().value_or(basis.forward);
   }
 
-  // Builds a 13-ray 3D feeler fan around `forward` plus the direct goal direction.
-  // Index 0 is always straight forward; indices 1..6 probe left/right corridors & doorways;
-  // indices 7..9 probe vertical clearance (over walls / under lintels);
-  // indices 10..11 probe upper diagonals; index 12 probes direct goal direction.
+  // Builds a 15-ray 3D feeler fan around `forward` plus the direct goal direction.
+  // Index 0 is straight forward; indices 1..8 probe left/right corridors, doorways, and wide wall escapes;
+  // indices 9..11 probe vertical clearance; indices 12..13 probe upper diagonals; index 14 probes direct goal.
   inline std::array<Flight::Vec3, kProbeCount> BuildProbeDirections(
     const Flight::Vec3& forwardUnit,
     const Flight::Vec3& goalDirUnit) noexcept
@@ -116,20 +117,73 @@ export namespace Firebird::Navigation
     const Flight::Vec3 safeGoal = goalDirUnit.Normalized().value_or(basis.forward);
 
     return {
-      basis.forward,                             // 0: straight ahead
-      MakeOffsetDirection(basis, -22.0f, 0.0f),  // 1: narrow left
-      MakeOffsetDirection(basis,  22.0f, 0.0f),  // 2: narrow right
-      MakeOffsetDirection(basis, -48.0f, 0.0f),  // 3: mid left (doorway/corner)
-      MakeOffsetDirection(basis,  48.0f, 0.0f),  // 4: mid right (doorway/corner)
-      MakeOffsetDirection(basis, -78.0f, 0.0f),  // 5: sharp left
-      MakeOffsetDirection(basis,  78.0f, 0.0f),  // 6: sharp right
-      MakeOffsetDirection(basis,   0.0f, 24.0f), // 7: gentle climb
-      MakeOffsetDirection(basis,   0.0f, 50.0f), // 8: steep climb (over fence/wall)
-      MakeOffsetDirection(basis,   0.0f, -22.0f),// 9: duck under archway/lintel
-      MakeOffsetDirection(basis, -38.0f, 22.0f), // 10: upper-left diagonal
-      MakeOffsetDirection(basis,  38.0f, 22.0f), // 11: upper-right diagonal
-      safeGoal                                   // 12: direct goal/waypoint ray
+      basis.forward,                               // 0: straight ahead
+      MakeOffsetDirection(basis,  -22.0f,  0.0f),  // 1: narrow left
+      MakeOffsetDirection(basis,   22.0f,  0.0f),  // 2: narrow right
+      MakeOffsetDirection(basis,  -48.0f,  0.0f),  // 3: mid left (doorway/corner)
+      MakeOffsetDirection(basis,   48.0f,  0.0f),  // 4: mid right (doorway/corner)
+      MakeOffsetDirection(basis,  -78.0f,  0.0f),  // 5: sharp left
+      MakeOffsetDirection(basis,   78.0f,  0.0f),  // 6: sharp right
+      MakeOffsetDirection(basis, -108.0f,  0.0f),  // 7: wide escape left (flat wall peel-off)
+      MakeOffsetDirection(basis,  108.0f,  0.0f),  // 8: wide escape right (flat wall peel-off)
+      MakeOffsetDirection(basis,    0.0f, 24.0f),  // 9: gentle climb
+      MakeOffsetDirection(basis,    0.0f, 52.0f),  // 10: steep climb (over fence/wall)
+      MakeOffsetDirection(basis,    0.0f, -20.0f), // 11: duck under archway/lintel
+      MakeOffsetDirection(basis,  -38.0f, 24.0f),  // 12: upper-left diagonal
+      MakeOffsetDirection(basis,   38.0f, 24.0f),  // 13: upper-right diagonal
+      safeGoal                                     // 14: direct goal/waypoint ray
     };
+  }
+
+  // Enforces minimum altitude above ground/floor (`minGroundClearance`) unless the bird has
+  // direct LOS and is already within `diveDistance` to strike and detonate on the target.
+  inline Flight::Vec3 ApplyGroundClearance(
+    const Flight::Vec3&    desiredDirUnit,
+    float                  groundAltitude,
+    float                  distToTarget,
+    bool                   hasDirectLosToTarget,
+    const AvoidanceParams& params,
+    bool&                  outEnforced) noexcept
+  {
+    outEnforced = false;
+    if (params.minGroundClearance <= 0.0f || !std::isfinite(groundAltitude)) {
+      return desiredDirUnit;
+    }
+
+    // Permit diving freely when close enough to strike the visible target.
+    if (hasDirectLosToTarget && std::isfinite(distToTarget) && distToTarget <= params.diveDistance) {
+      return desiredDirUnit;
+    }
+
+    const float minFloor = params.minGroundClearance;
+    const float softBand = minFloor * 1.45f;
+    if (groundAltitude >= softBand) {
+      return desiredDirUnit;
+    }
+
+    float minAllowedZ = 0.0f;
+    if (groundAltitude < minFloor) {
+      const float deficit = std::clamp((minFloor - groundAltitude) / std::max(16.0f, minFloor), 0.0f, 1.0f);
+      minAllowedZ = 0.24f + 0.42f * deficit;  // actively climbs back above 1 m
+    } else {
+      const float bufferRatio = std::clamp((softBand - groundAltitude) / std::max(8.0f, softBand - minFloor), 0.0f, 1.0f);
+      minAllowedZ = 0.04f * bufferRatio;      // levels out smoothly before crossing 1 m
+    }
+
+    if (desiredDirUnit.z >= minAllowedZ) {
+      return desiredDirUnit;
+    }
+
+    outEnforced = true;
+    const float horizScale = std::sqrt(std::max(0.0f, 1.0f - minAllowedZ * minAllowedZ));
+    const Flight::Vec3 horiz{ desiredDirUnit.x, desiredDirUnit.y, 0.0f };
+    const Flight::Vec3 unitHoriz = horiz.Normalized().value_or(Flight::Vec3{ 0.0f, 1.0f, 0.0f });
+    const Flight::Vec3 lifted{
+      unitHoriz.x * horizScale,
+      unitHoriz.y * horizScale,
+      minAllowedZ
+    };
+    return lifted.Normalized().value_or(desiredDirUnit);
   }
 
   // Advances through NavMesh waypoints as the bird approaches or passes them.
@@ -179,23 +233,27 @@ export namespace Firebird::Navigation
   };
 
   // Evaluates 3D Context Steering from probed ray clearances, doorway gaps, wall normals,
-  // and side-commitment hysteresis to produce a smooth obstacle-free steering direction.
+  // ground clearance priority, and side-commitment hysteresis to produce an obstacle-free direction.
   inline SteeringOutput EvaluateContextSteering(
-    const Flight::Vec3&                       currentPos,
-    const Flight::Vec3&                       currentDirUnit,
-    const Flight::Vec3&                       goalPoint,
-    bool                                      hasDirectLosToTarget,
-    float                                     probeDistance,
+    const Flight::Vec3&                         currentPos,
+    const Flight::Vec3&                         currentDirUnit,
+    const Flight::Vec3&                         goalPoint,
+    bool                                        hasLosToGoal,
+    float                                       probeDistance,
     const std::array<ProbeSample, kProbeCount>& samples,
-    const AvoidanceParams&                    params,
-    AvoidanceState&                           state,
-    float                                     deltaSeconds) noexcept
+    const AvoidanceParams&                      params,
+    AvoidanceState&                             state,
+    float                                       deltaSeconds,
+    float                                       groundAltitude = std::numeric_limits<float>::infinity(),
+    float                                       distToTarget = std::numeric_limits<float>::infinity(),
+    bool                                        hasDirectLosToTarget = false) noexcept
   {
     const auto basis = BuildSteeringBasis(currentDirUnit);
     const Flight::Vec3 toGoalRaw = goalPoint - currentPos;
     const float distToGoal = toGoalRaw.Length();
     const Flight::Vec3 toGoal = toGoalRaw.Normalized().value_or(basis.forward);
     const float safeProbeDist = std::max(64.0f, probeDistance);
+    const bool allowDive = hasDirectLosToTarget && std::isfinite(distToTarget) && distToTarget <= params.diveDistance;
 
     if (state.commitTimer > 0.0f && deltaSeconds > 0.0f) {
       state.commitTimer = std::max(0.0f, state.commitTimer - deltaSeconds);
@@ -210,21 +268,28 @@ export namespace Firebird::Navigation
     const float goalClearDist = goalSample.hit ? (goalSample.hitFraction * safeProbeDist) : safeProbeDist;
     const float safeMargin = std::max(24.0f, params.clearanceRadius);
 
-    // If direct line of sight to the target is clear and neither the forward path nor direct goal ray
-    // is about to clip a close wall, fly directly at the goal without unnecessary weaving.
-    const float neededClearance = std::min(std::max(0.0f, distToGoal - 32.0f), safeMargin * 2.8f);
+    // If line of sight to the active goal/waypoint is clear and neither the forward path nor direct goal ray
+    // is about to clip a close wall, fly directly at the goal (while still respecting ground clearance).
+    const float neededClearance = std::min(std::max(0.0f, distToGoal - 32.0f), safeMargin * 2.5f);
     const bool forwardSafe = !fwdSample.hit || fwdClearDist >= neededClearance;
-    const bool goalRaySafe = !goalSample.hit || goalClearDist >= std::min(distToGoal, safeMargin * 2.5f);
+    const bool goalRaySafe = !goalSample.hit || goalClearDist >= std::min(distToGoal, safeMargin * 2.2f);
 
-    if (hasDirectLosToTarget && forwardSafe && goalRaySafe) {
-      state.activelyAvoiding = false;
-      state.cachedSteerDir = toGoal;
+    if (hasLosToGoal && forwardSafe && goalRaySafe) {
+      bool floorEnforced = false;
+      const Flight::Vec3 safeDir =
+        ApplyGroundClearance(toGoal, groundAltitude, distToTarget, hasDirectLosToTarget, params, floorEnforced);
+      state.activelyAvoiding = floorEnforced;
+      state.cachedSteerDir = safeDir;
       state.hasCachedSteer = true;
-      return { toGoal, false };
+      return { safeDir, floorEnforced };
     }
 
-    // Obstacle detected or LOS blocked: score all 13 candidate rays for clearance, openings, and goal alignment.
+    // Obstacle detected or LOS blocked: score all 15 candidate rays for clearance, openings, and goal alignment.
     const bool forwardBlocked = fwdSample.hit && fwdSample.hitFraction < 0.80f;
+    const bool lowToGround = !allowDive && std::isfinite(groundAltitude) &&
+                             params.minGroundClearance > 0.0f &&
+                             groundAltitude < params.minGroundClearance * 1.8f;
+
     float bestScore = -std::numeric_limits<float>::infinity();
     std::size_t bestIndex = 0;
 
@@ -240,19 +305,22 @@ export namespace Firebird::Navigation
       // Strong bonus for deep clear openings (doorways/arches/corners) when forward is blocked.
       float openingBonus = 0.0f;
       if (forwardBlocked && clearance > 0.85f) {
-        openingBonus = 0.50f;
+        openingBonus = 0.55f;
       }
 
       // Strong penalty for directions that immediately hit a wall within clearanceRadius.
       float dangerPenalty = 0.0f;
-      if (s.hit && clearDist < safeMargin * 2.2f) {
-        const float closeness = 1.0f - (clearDist / (safeMargin * 2.2f));
-        dangerPenalty = 2.4f * closeness;
+      if (s.hit && clearDist < safeMargin * 2.3f) {
+        const float closeness = 1.0f - (clearDist / (safeMargin * 2.3f));
+        dangerPenalty = 2.6f * closeness;
       }
 
-      // Slight vertical restraint so the bird prefers flying through a doorway/around a pillar
-      // rather than skyrocketing vertically unless horizontal paths are actually blocked.
-      const float verticalPenalty = std::abs(dir.Dot(basis.up)) * 0.14f;
+      // Slight vertical restraint so the bird prefers flying through doorways/around pillars
+      // rather than skyrocketing vertically, plus strong downward penalty when close to ground.
+      float verticalPenalty = std::abs(dir.Dot(basis.up)) * 0.14f;
+      if (lowToGround && dir.z < -0.05f) {
+        verticalPenalty += 1.25f * (-dir.z);
+      }
 
       // Side-commitment hysteresis prevents left-right oscillation in front of symmetric obstacles.
       float sideBonus = 0.0f;
@@ -265,9 +333,9 @@ export namespace Firebird::Navigation
       }
 
       const float score =
-        clearance * 1.40f +
+        clearance * 1.45f +
         goalAlign * 0.95f +
-        fwdAlign * 0.22f +
+        fwdAlign * 0.20f +
         openingBonus +
         sideBonus -
         dangerPenalty -
@@ -285,11 +353,13 @@ export namespace Firebird::Navigation
     if (fwdSample.hit && fwdClearDist < safeMargin * 2.5f) {
       if (const auto normal = fwdSample.hitNormal.Normalized()) {
         const float urgency = std::clamp(1.0f - (fwdClearDist / (safeMargin * 2.5f)), 0.0f, 1.0f);
-        // Push away from wall normal while preserving chosen tangential direction.
-        const Flight::Vec3 pushed = chosenDir + (*normal) * (0.65f * urgency);
+        const Flight::Vec3 pushed = chosenDir + (*normal) * (0.70f * urgency);
         chosenDir = pushed.Normalized().value_or(chosenDir);
       }
     }
+
+    bool floorEnforced = false;
+    chosenDir = ApplyGroundClearance(chosenDir, groundAltitude, distToTarget, hasDirectLosToTarget, params, floorEnforced);
 
     const float chosenSideProj = chosenDir.Dot(basis.right);
     if (std::abs(chosenSideProj) > 0.22f) {
@@ -330,7 +400,7 @@ export namespace Firebird::Navigation
   inline std::vector<Flight::Vec3> SimplifyWaypoints(
     const std::vector<Flight::Vec3>& rawPoints,
     float                            minSpacing = 70.0f,
-    std::size_t                      maxWaypoints = 20)
+    std::size_t                      maxWaypoints = 24)
   {
     if (rawPoints.size() <= 2) {
       return rawPoints;
@@ -367,6 +437,8 @@ export namespace Firebird::Navigation
   // Bounded A* over a Skyrim-like triangle/portal NavMesh graph.
   // `lookupFn(NavNodeId) -> std::optional<NavTriangleInfo>` is invoked lazily on visited nodes.
   // Outputs portal/shared-edge midpoints so the bird flies dead-center through doorways and corridors.
+  // If the exact goal node is unreachable or exceeds `maxExpandedNodes`, falls back to the closest
+  // reachable node when it achieves substantial progress (< 80% of initial distance).
   template <class LookupFn>
   inline std::vector<Flight::Vec3> FindNavPath(
     NavNodeId           startNode,
@@ -405,19 +477,22 @@ export namespace Firebird::Navigation
 
     const std::uint64_t startKey = PackNavNodeKey(startNode);
     const std::uint64_t goalKey = PackNavNodeKey(goalNode);
+    const float initialDist = Flight::Distance(startPos, goalPos);
 
     std::priority_queue<OpenEntry, std::vector<OpenEntry>, CompareOpen> open;
     std::unordered_map<std::uint64_t, float> bestG;
     std::unordered_map<std::uint64_t, ParentLink> cameFrom;
-    bestG.reserve(std::min<std::size_t>(maxExpandedNodes * 2u, 2048u));
-    cameFrom.reserve(std::min<std::size_t>(maxExpandedNodes * 2u, 2048u));
+    bestG.reserve(std::min<std::size_t>(maxExpandedNodes * 2u, 4096u));
+    cameFrom.reserve(std::min<std::size_t>(maxExpandedNodes * 2u, 4096u));
 
     bestG[startKey] = 0.0f;
     cameFrom[startKey] = ParentLink{ {}, startPos, false };
-    open.push(OpenEntry{ Flight::Distance(startPos, goalPos), 0.0f, startNode });
+    open.push(OpenEntry{ initialDist, 0.0f, startNode });
 
     std::uint32_t expanded = 0;
     bool found = false;
+    std::uint64_t closestKey = startKey;
+    float closestDist = initialDist;
 
     while (!open.empty() && expanded < maxExpandedNodes) {
       const auto current = open.top();
@@ -444,6 +519,14 @@ export namespace Firebird::Navigation
                                           ? parentIt->second.portalMidpoint
                                           : triInfo->centroid;
 
+      if (currKey != startKey) {
+        const float distHere = Flight::Distance(currEntryPos, goalPos);
+        if (distHere < closestDist) {
+          closestDist = distHere;
+          closestKey = currKey;
+        }
+      }
+
       const std::uint8_t count = std::min<std::uint8_t>(triInfo->neighborCount, 3u);
       for (std::uint8_t e = 0; e < count; ++e) {
         const NavNodeId nextNode = triInfo->neighbors[e];
@@ -467,14 +550,20 @@ export namespace Firebird::Navigation
       }
     }
 
+    std::uint64_t endKey = goalKey;
     if (!found) {
-      return {};
+      if (closestKey == startKey || closestDist >= initialDist * 0.80f) {
+        return {};
+      }
+      endKey = closestKey;
     }
 
     std::vector<Flight::Vec3> reversed;
-    reversed.push_back(goalPos);
+    if (found) {
+      reversed.push_back(goalPos);
+    }
 
-    std::uint64_t cursor = goalKey;
+    std::uint64_t cursor = endKey;
     std::uint32_t safety = 0;
     while (cursor != startKey && safety < maxExpandedNodes + 4u) {
       const auto it = cameFrom.find(cursor);
@@ -484,6 +573,10 @@ export namespace Firebird::Navigation
       reversed.push_back(it->second.portalMidpoint);
       cursor = PackNavNodeKey(it->second.parent);
       ++safety;
+    }
+
+    if (reversed.empty()) {
+      return {};
     }
 
     std::reverse(reversed.begin(), reversed.end());

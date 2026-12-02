@@ -2,6 +2,7 @@
 
 import Firebird.Logger;
 import Firebird.Settings;
+import Firebird.SettingsMenu;
 import Firebird.SilhouettePool;
 import Firebird.BirdRuntime;
 import Firebird.ProjectileHooks;
@@ -98,6 +99,7 @@ namespace
         }
 
         plugin->birds.FlushFireTrail();
+        plugin->birds.FlushExpiredKills();
         plugin->birds.PruneInvalid();
         plugin->birds.UpdateNavigation(delta);
         plugin->birds.AnimateWings(delta);
@@ -118,6 +120,7 @@ namespace
       if (plugin) {
         plugin->operational = false;
         ResetSession(false, "shutdown");
+        Firebird::SettingsMenu::Unbind();
         Firebird::ProjectileHooks::Unbind();
       }
       logger::info("Firebird: transient resources released before engine shutdown");
@@ -168,6 +171,7 @@ namespace
     switch (a_message->type) {
       case SKSE::MessagingInterface::kDataLoaded:
         plugin->settings.LoadJsonProfiles();
+        Firebird::SettingsMenu::Register(plugin->settings);
         Firebird::ProjectileHooks::Install(plugin->birds);
         break;
       case SKSE::MessagingInterface::kInputLoaded:

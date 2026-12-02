@@ -8,10 +8,14 @@
         "launchDelay": 0.25,
         "launchPitchOffsetDeg": -18.0,
         "maxFlightTime": 8.0,
+        "noTargetTimeout": 3.0,
         "targetMode": "NearestHostile",
         "searchRadius": 3000.0,
         "turnRateDegPerSec": 240.0,
-        "accelerateToSpeed": 1400.0
+        "accelerateToSpeed": 1400.0,
+        "meleeEngageDistance": 360.0,
+        "meleeTurnMultiplier": 2.5,
+        "meleeMinSpeed": 650.0
       },
       "fireTrail": {
         "enabled": true,
@@ -33,7 +37,7 @@
       "wingAnimation": {
         "enabled": true,
         "axis": "Y",
-        "frequencyHz": 2.8,
+        "frequencyHz": 1.96,
         "climbFrequencyBoost": 1.35,
         "innerAmplitudeDeg": 50.0,
         "outerAmplitudeDeg": 32.0,
@@ -51,12 +55,14 @@
         "enabled": true,
         "probeDistance": 420.0,
         "clearanceRadius": 52.0,
-        "probeInterval": 0.06,
-        "avoidanceTurnBoost": 1.6,
+        "probeInterval": 0.05,
+        "avoidanceTurnBoost": 1.85,
+        "minGroundClearance": 70.0,
+        "diveDistance": 260.0,
         "navmeshEnabled": true,
         "navmeshFlightHeight": 105.0,
-        "navmeshRepathInterval": 0.35,
-        "navmeshMaxNodes": 512
+        "navmeshRepathInterval": 0.30,
+        "navmeshMaxNodes": 1536
       }
     }
   ]

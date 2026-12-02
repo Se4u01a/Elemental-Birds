@@ -120,6 +120,7 @@ namespace
     params.accelerateToSpeed = 1400.0f;
     params.accelerationPerSec = 1200.0f;
     params.maxFlightTime = 1.0f;
+    params.noTargetTimeout = 0.0f;
 
     F::FlightController controller;
     auto state = controller.Initialize({ 0.0f, 800.0f, 0.0f }, params);
@@ -138,6 +139,76 @@ namespace
     const auto stopped = stoppedCtrl.Step(0.05f, { 0.0f, 0.0f, 0.0f }, { 0.0f, 10.0f, 0.0f }, std::nullopt, params);
     Check(stoppedInit.phase == F::FlightPhase::Homing && stopped.Finished() && stopped.finishReason == F::FinishReason::Stopped,
       "speed below minSpeedThreshold finishes with Stopped");
+  }
+
+  void TestNoTargetTimeout()
+  {
+    // Given noTargetTimeout = 3.0s and maxFlightTime = 8.0s
+    // When flying without a locked target for 3.0s (even if ground-clearance steer aimPoint is supplied)
+    // Then finishes with NoTargetTimeout at 3.0s; acquiring a target resets the timer
+    F::FlightParams params{};
+    params.launchDelay = 0.0f;
+    params.launchPitchOffsetDeg = 0.0f;
+    params.maxFlightTime = 8.0f;
+    params.noTargetTimeout = 3.0f;
+
+    F::FlightController ctrl;
+    auto state = ctrl.Initialize({ 0.0f, 1000.0f, 0.0f }, params);
+    for (int i = 0; i < 29; ++i) {
+      // Simulate ground-clearance aim override with hasLockedTargetOverride = false
+      state = ctrl.Step(0.10f, { 0.0f, static_cast<float>(i) * 100.0f, 50.0f }, state.velocity,
+        F::Vec3{ 0.0f, static_cast<float>(i + 4) * 100.0f, 200.0f }, params, std::nullopt, false);
+      Check(!state.Finished(), "does not expire before 3.0s without target");
+    }
+    state = ctrl.Step(0.15f, { 0.0f, 3000.0f, 50.0f }, state.velocity, std::nullopt, params, std::nullopt, false);
+    Check(state.Finished() && state.finishReason == F::FinishReason::NoTargetTimeout,
+      "expires with NoTargetTimeout once 3.0s elapse without locked target");
+
+    // Acquiring target at 2.5s resets timeWithoutTarget
+    F::FlightController resetCtrl;
+    auto s2 = resetCtrl.Initialize({ 0.0f, 1000.0f, 0.0f }, params);
+    s2 = resetCtrl.Step(2.5f, { 0.0f, 0.0f, 0.0f }, s2.velocity, std::nullopt, params);
+    Check(!s2.Finished() && Near(resetCtrl.TimeWithoutTarget(), 2.5f), "tracks timeWithoutTarget accurately");
+    s2 = resetCtrl.Step(0.1f, { 0.0f, 100.0f, 0.0f }, s2.velocity, F::Vec3{ 0.0f, 1000.0f, 0.0f }, params);
+    Check(!s2.Finished() && Near(resetCtrl.TimeWithoutTarget(), 0.0f), "locking a target resets timeWithoutTarget to zero");
+    s2 = resetCtrl.Step(2.0f, { 0.0f, 300.0f, 0.0f }, s2.velocity, std::nullopt, params);
+    Check(!s2.Finished(), "survives past 3.0s total flight time after target lock reset");
+  }
+
+  void TestMeleeManeuveringAndEarlyBreakout()
+  {
+    // Given a melee target 120 units away at 90 degrees off-axis
+    // When EngageHomingEarly is called and stepped
+    // Then phase switches immediately to Homing, turn rate exceeds base turnRateDegPerSec, and off-axis speed trims down
+    F::FlightParams params{};
+    params.launchDelay = 0.25f;
+    params.launchPitchOffsetDeg = 0.0f;
+    params.turnRateDegPerSec = 180.0f;
+    params.accelerateToSpeed = 1400.0f;
+    params.accelerationPerSec = 4000.0f;
+    params.meleeEngageDistance = 360.0f;
+    params.meleeTurnMultiplier = 2.5f;
+    params.meleeMinSpeed = 650.0f;
+
+    F::FlightController meleeCtrl;
+    const auto init = meleeCtrl.Initialize({ 0.0f, 1400.0f, 0.0f }, params);
+    Check(init.phase == F::FlightPhase::Launch, "starts in Launch when launchDelay > 0");
+    meleeCtrl.EngageHomingEarly();
+    Check(meleeCtrl.Phase() == F::FlightPhase::Homing, "EngageHomingEarly switches immediately to Homing");
+
+    const auto meleeStep = meleeCtrl.Step(
+      0.10f,
+      { 0.0f, 0.0f, 0.0f },
+      { 0.0f, 1400.0f, 0.0f },
+      F::Vec3{ 120.0f, 0.0f, 0.0f },
+      params,
+      120.0f,
+      true);
+
+    const float baseMaxTurnRad = 180.0f * F::kDegToRad * 0.10f;
+    const float actualTurnRad = std::acos(std::clamp(F::Vec3{ 0.0f, 1.0f, 0.0f }.Dot(meleeStep.direction), -1.0f, 1.0f));
+    Check(actualTurnRad > baseMaxTurnRad * 1.5f, "melee proximity boosts angular turn rate above base limit");
+    Check(meleeStep.velocity.Length() < 1300.0f, "off-axis melee turn moderates speed to prevent orbiting");
   }
 
   void TestFireTrailDistanceCadence()
@@ -197,6 +268,10 @@ namespace
 
   void TestWingFlapKinematics()
   {
+    // Default wingbeat frequency is slowed by 30% from 2.8 Hz -> 1.96 Hz
+    const F::WingFlapParams defaults{};
+    Check(Near(defaults.frequencyHz, 1.96f, 1.0e-3f), "default wing frequencyHz is 1.96 Hz (30% slower than 2.8 Hz)");
+
     // Given WingFlapParams enabled at 2.0 Hz
     // When stepped in level flight, climbing/launching, diving, and turning right
     // Then left/right wings stay mirrored, climb boosts frequency, steep dive damps amplitude, and right turn banks right
@@ -253,6 +328,8 @@ int main()
   TestLaunchPhaseAndPitchOffset();
   TestTurnRateClampingAndOppositeTarget();
   TestAccelerationAndTermination();
+  TestNoTargetTimeout();
+  TestMeleeManeuveringAndEarlyBreakout();
   TestFireTrailDistanceCadence();
   TestFireTrailOriginAndVariableSpeed();
   TestWingFlapKinematics();

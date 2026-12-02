@@ -11,6 +11,7 @@ module;
 #include <limits>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -556,7 +557,112 @@ export namespace Firebird::Config
       }
       return Coverage::ColorRGBA{ c[0], c[1], c[2], c[3] };
     }
+
+    inline std::string EscapeJsonString(std::string_view text)
+    {
+      static constexpr char kHex[] = "0123456789ABCDEF";
+      std::string out;
+      out.reserve(text.size() + 2);
+      out.push_back('"');
+      for (const char ch : text) {
+        switch (ch) {
+          case '"': out += "\\\""; break;
+          case '\\': out += "\\\\"; break;
+          case '\b': out += "\\b"; break;
+          case '\f': out += "\\f"; break;
+          case '\n': out += "\\n"; break;
+          case '\r': out += "\\r"; break;
+          case '\t': out += "\\t"; break;
+          default: {
+            const auto u = static_cast<unsigned char>(ch);
+            if (u < 0x20u) {
+              out += "\\u00";
+              out.push_back(kHex[(u >> 4) & 0x0Fu]);
+              out.push_back(kHex[u & 0x0Fu]);
+            } else {
+              out.push_back(ch);
+            }
+            break;
+          }
+        }
+      }
+      out.push_back('"');
+      return out;
+    }
+
+    inline std::string FormatFloat(float value, int precision = 3)
+    {
+      if (!std::isfinite(value)) {
+        return "0.0";
+      }
+      if (std::abs(value) < 0.00005f) {
+        value = 0.0f;
+      }
+      char buf[64]{};
+      const auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), value, std::chars_format::fixed, precision);
+      if (ec != std::errc{}) {
+        return "0.0";
+      }
+      std::string out(buf, ptr);
+      if (const auto dot = out.find('.'); dot != std::string::npos) {
+        while (out.size() > dot + 2 && out.back() == '0') {
+          out.pop_back();
+        }
+      }
+      if (out == "-0.0") {
+        return "0.0";
+      }
+      return out;
+    }
+
+    inline std::string FormatUint(std::uint32_t value)
+    {
+      char buf[32]{};
+      const auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), value);
+      if (ec != std::errc{}) {
+        return "0";
+      }
+      return std::string(buf, ptr);
+    }
+
+    inline std::string_view CasterFilterToString(CasterFilter filter) noexcept
+    {
+      switch (filter) {
+        case CasterFilter::Player: return "Player";
+        case CasterFilter::NPC: return "NPC";
+        default: return "Both";
+      }
+    }
+
+    inline std::string_view TargetModeToString(TargetMode mode) noexcept
+    {
+      switch (mode) {
+        case TargetMode::Nearest: return "Nearest";
+        default: return "NearestHostile";
+      }
+    }
+
+    inline std::string_view RotationAxisToString(Flight::RotationAxis axis) noexcept
+    {
+      switch (axis) {
+        case Flight::RotationAxis::X: return "X";
+        case Flight::RotationAxis::Z: return "Z";
+        default: return "Y";
+      }
+    }
   }  // namespace detail
+
+  inline std::string FormatFormSpec(const FormSpec& spec)
+  {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    std::string out = spec.plugin;
+    out += "|0x";
+    const std::uint32_t id = spec.localFormId & 0x00FFFFFFu;
+    for (int shift = 20; shift >= 0; shift -= 4) {
+      out.push_back(kHex[(id >> shift) & 0x0Fu]);
+    }
+    return out;
+  }
 
   inline std::expected<FormSpec, ConfigError> ParseFormSpec(std::string_view spec)
   {
@@ -662,12 +768,20 @@ export namespace Firebird::Config
         if (!launchPitch) return std::unexpected(launchPitch.error());
         auto maxFlight = detail::ReadFloat(*flightObj, "maxFlightTime", profile.flight.maxFlightTime, 0.1f, 60.0f);
         if (!maxFlight) return std::unexpected(maxFlight.error());
+        auto noTargetTimeout = detail::ReadFloat(*flightObj, "noTargetTimeout", profile.flight.noTargetTimeout, 0.0f, 60.0f);
+        if (!noTargetTimeout) return std::unexpected(noTargetTimeout.error());
         auto searchRadius = detail::ReadFloat(*flightObj, "searchRadius", profile.flight.searchRadius, 50.0f, 20000.0f);
         if (!searchRadius) return std::unexpected(searchRadius.error());
         auto turnRate = detail::ReadFloat(*flightObj, "turnRateDegPerSec", profile.flight.turnRateDegPerSec, 0.0f, 1440.0f);
         if (!turnRate) return std::unexpected(turnRate.error());
         auto accelSpeed = detail::ReadFloat(*flightObj, "accelerateToSpeed", profile.flight.accelerateToSpeed, 0.0f, 10000.0f);
         if (!accelSpeed) return std::unexpected(accelSpeed.error());
+        auto meleeDist = detail::ReadFloat(*flightObj, "meleeEngageDistance", profile.flight.meleeEngageDistance, 0.0f, 1500.0f);
+        if (!meleeDist) return std::unexpected(meleeDist.error());
+        auto meleeTurn = detail::ReadFloat(*flightObj, "meleeTurnMultiplier", profile.flight.meleeTurnMultiplier, 1.0f, 6.0f);
+        if (!meleeTurn) return std::unexpected(meleeTurn.error());
+        auto meleeMinSpd = detail::ReadFloat(*flightObj, "meleeMinSpeed", profile.flight.meleeMinSpeed, 100.0f, 5000.0f);
+        if (!meleeMinSpd) return std::unexpected(meleeMinSpd.error());
 
         if (const auto tmIt = flightObj->find("targetMode"); tmIt != flightObj->end()) {
           const auto* tmStr = tmIt->second.AsString();
@@ -687,9 +801,13 @@ export namespace Firebird::Config
         profile.flight.launchDelay = *launchDelay;
         profile.flight.launchPitchOffsetDeg = *launchPitch;
         profile.flight.maxFlightTime = *maxFlight;
+        profile.flight.noTargetTimeout = *noTargetTimeout;
         profile.flight.searchRadius = *searchRadius;
         profile.flight.turnRateDegPerSec = *turnRate;
         profile.flight.accelerateToSpeed = *accelSpeed;
+        profile.flight.meleeEngageDistance = *meleeDist;
+        profile.flight.meleeTurnMultiplier = *meleeTurn;
+        profile.flight.meleeMinSpeed = *meleeMinSpd;
       }
 
       if (const auto fireIt = entry->find("fireTrail"); fireIt != entry->end()) {
@@ -841,6 +959,10 @@ export namespace Firebird::Config
         if (!probeInterval) return std::unexpected(probeInterval.error());
         auto turnBoost = detail::ReadFloat(*avoidObj, "avoidanceTurnBoost", a.avoidanceTurnBoost, 1.0f, 5.0f);
         if (!turnBoost) return std::unexpected(turnBoost.error());
+        auto minGround = detail::ReadFloat(*avoidObj, "minGroundClearance", a.minGroundClearance, 0.0f, 500.0f);
+        if (!minGround) return std::unexpected(minGround.error());
+        auto diveDist = detail::ReadFloat(*avoidObj, "diveDistance", a.diveDistance, 60.0f, 1500.0f);
+        if (!diveDist) return std::unexpected(diveDist.error());
         auto navEnabled = detail::ReadBool(*avoidObj, "navmeshEnabled", a.navmeshEnabled);
         if (!navEnabled) return std::unexpected(navEnabled.error());
         auto navHeight = detail::ReadFloat(*avoidObj, "navmeshFlightHeight", a.navmeshFlightHeight, 24.0f, 600.0f);
@@ -855,6 +977,8 @@ export namespace Firebird::Config
         a.clearanceRadius = *clearance;
         a.probeInterval = *probeInterval;
         a.avoidanceTurnBoost = *turnBoost;
+        a.minGroundClearance = *minGround;
+        a.diveDistance = *diveDist;
         a.navmeshEnabled = *navEnabled;
         a.navmeshFlightHeight = *navHeight;
         a.navmeshRepathInterval = *navRepath;
@@ -865,6 +989,100 @@ export namespace Firebird::Config
     }
 
     return profiles;
+  }
+
+  inline std::string SerializeProfilesJson(std::span<const ProjectileProfile> profiles)
+  {
+    const auto formatColor = [](const Coverage::ColorRGBA& c) {
+      return "[" + detail::FormatFloat(c.r) + ", " +
+             detail::FormatFloat(c.g) + ", " +
+             detail::FormatFloat(c.b) + ", " +
+             detail::FormatFloat(c.a) + "]";
+    };
+
+    std::string out;
+    out.reserve(profiles.size() * 1400 + 64);
+    out += "{\n  \"projectiles\": [\n";
+
+    for (std::size_t idx = 0; idx < profiles.size(); ++idx) {
+      const auto& p = profiles[idx];
+      out += "    {\n";
+      out += "      \"projectile\": " + detail::EscapeJsonString(FormatFormSpec(p.projectile)) + ",\n";
+      out += "      \"casterFilter\": " + detail::EscapeJsonString(detail::CasterFilterToString(p.casterFilter)) + ",\n";
+
+      out += "      \"flight\": {\n";
+      out += "        \"gravityScale\": " + detail::FormatFloat(p.flight.gravityScale) + ",\n";
+      out += "        \"launchDelay\": " + detail::FormatFloat(p.flight.launchDelay) + ",\n";
+      out += "        \"launchPitchOffsetDeg\": " + detail::FormatFloat(p.flight.launchPitchOffsetDeg) + ",\n";
+      out += "        \"maxFlightTime\": " + detail::FormatFloat(p.flight.maxFlightTime) + ",\n";
+      out += "        \"noTargetTimeout\": " + detail::FormatFloat(p.flight.noTargetTimeout) + ",\n";
+      out += "        \"targetMode\": " + detail::EscapeJsonString(detail::TargetModeToString(p.targetMode)) + ",\n";
+      out += "        \"searchRadius\": " + detail::FormatFloat(p.flight.searchRadius) + ",\n";
+      out += "        \"turnRateDegPerSec\": " + detail::FormatFloat(p.flight.turnRateDegPerSec) + ",\n";
+      out += "        \"accelerateToSpeed\": " + detail::FormatFloat(p.flight.accelerateToSpeed) + ",\n";
+      out += "        \"meleeEngageDistance\": " + detail::FormatFloat(p.flight.meleeEngageDistance) + ",\n";
+      out += "        \"meleeTurnMultiplier\": " + detail::FormatFloat(p.flight.meleeTurnMultiplier) + ",\n";
+      out += "        \"meleeMinSpeed\": " + detail::FormatFloat(p.flight.meleeMinSpeed) + "\n";
+      out += "      },\n";
+
+      out += "      \"fireTrail\": {\n";
+      out += std::string("        \"enabled\": ") + (p.fireTrail.enabled ? "true" : "false") + ",\n";
+      if (p.fireTrail.spell) {
+        out += "        \"spell\": " + detail::EscapeJsonString(FormatFormSpec(*p.fireTrail.spell)) + ",\n";
+      }
+      out += "        \"stepDistance\": " + detail::FormatFloat(p.fireTrail.stepDistance) + ",\n";
+      out += "        \"maxDrops\": " + detail::FormatUint(p.fireTrail.maxDrops) + "\n";
+      out += "      },\n";
+
+      out += "      \"ghostTrail\": {\n";
+      out += std::string("        \"enabled\": ") + (p.ghostTrail.enabled ? "true" : "false") + ",\n";
+      out += "        \"interval\": " + detail::FormatFloat(p.ghostTrail.interval) + ",\n";
+      out += "        \"lifetime\": " + detail::FormatFloat(p.ghostTrail.lifetime) + ",\n";
+      out += "        \"poolSlots\": " + detail::FormatUint(p.ghostTrail.poolSlots) + ",\n";
+      out += "        \"startColor\": " + formatColor(p.ghostTrail.gradient.startColor) + ",\n";
+      out += "        \"endColor\": " + formatColor(p.ghostTrail.gradient.endColor) + ",\n";
+      out += "        \"startIntensity\": " + detail::FormatFloat(p.ghostTrail.gradient.startIntensity) + ",\n";
+      out += "        \"endIntensity\": " + detail::FormatFloat(p.ghostTrail.gradient.endIntensity) + ",\n";
+      out += "        \"rimPower\": " + detail::FormatFloat(p.ghostTrail.gradient.rimPower) + "\n";
+      out += "      },\n";
+
+      out += "      \"wingAnimation\": {\n";
+      out += std::string("        \"enabled\": ") + (p.wingAnimation.params.enabled ? "true" : "false") + ",\n";
+      out += "        \"axis\": " + detail::EscapeJsonString(detail::RotationAxisToString(p.wingAnimation.params.axis)) + ",\n";
+      out += "        \"frequencyHz\": " + detail::FormatFloat(p.wingAnimation.params.frequencyHz) + ",\n";
+      out += "        \"climbFrequencyBoost\": " + detail::FormatFloat(p.wingAnimation.params.climbFrequencyBoost) + ",\n";
+      out += "        \"innerAmplitudeDeg\": " + detail::FormatFloat(p.wingAnimation.params.innerAmplitudeDeg) + ",\n";
+      out += "        \"outerAmplitudeDeg\": " + detail::FormatFloat(p.wingAnimation.params.outerAmplitudeDeg) + ",\n";
+      out += "        \"outerBiasDeg\": " + detail::FormatFloat(p.wingAnimation.params.outerBiasDeg) + ",\n";
+      out += "        \"outerPhaseLagDeg\": " + detail::FormatFloat(p.wingAnimation.params.outerPhaseLagDeg) + ",\n";
+      out += "        \"glideDivePitchDeg\": " + detail::FormatFloat(p.wingAnimation.params.glideDivePitchDeg) + ",\n";
+      out += "        \"bankMaxDeg\": " + detail::FormatFloat(p.wingAnimation.params.bankMaxDeg) + ",\n";
+      out += "        \"bodyNode\": " + detail::EscapeJsonString(p.wingAnimation.bodyNode) + ",\n";
+      out += "        \"leftInnerNode\": " + detail::EscapeJsonString(p.wingAnimation.leftInnerNode) + ",\n";
+      out += "        \"leftOuterNode\": " + detail::EscapeJsonString(p.wingAnimation.leftOuterNode) + ",\n";
+      out += "        \"rightInnerNode\": " + detail::EscapeJsonString(p.wingAnimation.rightInnerNode) + ",\n";
+      out += "        \"rightOuterNode\": " + detail::EscapeJsonString(p.wingAnimation.rightOuterNode) + "\n";
+      out += "      },\n";
+
+      out += "      \"avoidance\": {\n";
+      out += std::string("        \"enabled\": ") + (p.avoidance.enabled ? "true" : "false") + ",\n";
+      out += "        \"probeDistance\": " + detail::FormatFloat(p.avoidance.probeDistance) + ",\n";
+      out += "        \"clearanceRadius\": " + detail::FormatFloat(p.avoidance.clearanceRadius) + ",\n";
+      out += "        \"probeInterval\": " + detail::FormatFloat(p.avoidance.probeInterval) + ",\n";
+      out += "        \"avoidanceTurnBoost\": " + detail::FormatFloat(p.avoidance.avoidanceTurnBoost) + ",\n";
+      out += "        \"minGroundClearance\": " + detail::FormatFloat(p.avoidance.minGroundClearance) + ",\n";
+      out += "        \"diveDistance\": " + detail::FormatFloat(p.avoidance.diveDistance) + ",\n";
+      out += std::string("        \"navmeshEnabled\": ") + (p.avoidance.navmeshEnabled ? "true" : "false") + ",\n";
+      out += "        \"navmeshFlightHeight\": " + detail::FormatFloat(p.avoidance.navmeshFlightHeight) + ",\n";
+      out += "        \"navmeshRepathInterval\": " + detail::FormatFloat(p.avoidance.navmeshRepathInterval) + ",\n";
+      out += "        \"navmeshMaxNodes\": " + detail::FormatUint(p.avoidance.navmeshMaxNodes) + "\n";
+      out += "      }\n";
+
+      out += idx + 1 < profiles.size() ? "    },\n" : "    }\n";
+    }
+
+    out += "  ]\n}\n";
+    return out;
   }
 
   inline IniParseResult ParseGlobalIni(std::string_view iniText)
@@ -920,5 +1138,37 @@ export namespace Firebird::Config
       }
     }
     return result;
+  }
+
+  inline std::string SerializeGlobalIni(const GlobalLimits& limits)
+  {
+    const auto clampUint = [](std::uint32_t v, std::uint32_t lo, std::uint32_t hi) {
+      return std::clamp(v, lo, hi);
+    };
+    const auto clampFloatToUint = [](float v, std::uint32_t lo, std::uint32_t hi) {
+      if (!std::isfinite(v)) {
+        return lo;
+      }
+      const long long rounded = static_cast<long long>(std::llround(v));
+      if (rounded < static_cast<long long>(lo)) {
+        return lo;
+      }
+      if (rounded > static_cast<long long>(hi)) {
+        return hi;
+      }
+      return static_cast<std::uint32_t>(rounded);
+    };
+
+    std::string out;
+    out.reserve(256);
+    out += "[General]\r\n";
+    out += "MaxActiveBirds = " + detail::FormatUint(clampUint(limits.maxActiveBirds, 1u, 256u)) + "\r\n";
+    out += "SlotsPerProjectile = " + detail::FormatUint(clampUint(limits.slotsPerProjectile, 1u, 256u)) + "\r\n";
+    out += "TotalSlots = " + detail::FormatUint(clampUint(limits.totalSlots, 1u, 2048u)) + "\r\n";
+    out += "ClonesPerFrame = " + detail::FormatUint(clampUint(limits.clonesPerFrame, 1u, 32u)) + "\r\n";
+    out += "CloneBudgetMs = " + detail::FormatUint(clampFloatToUint(limits.cloneBudgetMs, 1u, 100u)) + "\r\n";
+    out += "IdlePoolSeconds = " + detail::FormatUint(clampFloatToUint(limits.idlePoolSeconds, 1u, 3600u)) + "\r\n";
+    out += std::string("VerboseLog = ") + (limits.verboseLog ? "1" : "0") + "\r\n";
+    return out;
   }
 }

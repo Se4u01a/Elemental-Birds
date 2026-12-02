@@ -195,6 +195,7 @@ export namespace Firebird::Flight
   {
     None = 0,
     Expired,
+    NoTargetTimeout,
     Stopped,
     InvalidState
   };
@@ -205,11 +206,15 @@ export namespace Firebird::Flight
     float launchDelay{ 0.25f };
     float launchPitchOffsetDeg{ -18.0f };
     float maxFlightTime{ 8.0f };
+    float noTargetTimeout{ 3.0f };
     float searchRadius{ 3000.0f };
-    float turnRateDegPerSec{ 180.0f };
+    float turnRateDegPerSec{ 240.0f };
     float accelerateToSpeed{ 1400.0f };
     float accelerationPerSec{ 1800.0f };
     float minSpeedThreshold{ 50.0f };
+    float meleeEngageDistance{ 360.0f };
+    float meleeTurnMultiplier{ 2.5f };
+    float meleeMinSpeed{ 650.0f };
   };
 
   struct FlightStepResult
@@ -233,6 +238,7 @@ export namespace Firebird::Flight
     FlightStepResult Initialize(const Vec3& initialVelocity, const FlightParams& params) noexcept
     {
       elapsed_ = 0.0f;
+      timeWithoutTarget_ = 0.0f;
       phase_ = params.launchDelay > 0.0f ? FlightPhase::Launch : FlightPhase::Homing;
 
       const float speed = initialVelocity.Length();
@@ -270,12 +276,22 @@ export namespace Firebird::Flight
       };
     }
 
+    // Allows close-range melee targets to immediately break out of the upward Launch arc.
+    void EngageHomingEarly() noexcept
+    {
+      if (phase_ == FlightPhase::Launch) {
+        phase_ = FlightPhase::Homing;
+      }
+    }
+
     FlightStepResult Step(
       float                      deltaSeconds,
       const Vec3&                currentPosition,
       const Vec3&                currentVelocity,
       const std::optional<Vec3>& targetPosition,
-      const FlightParams&        params) noexcept
+      const FlightParams&        params,
+      std::optional<float>       trueTargetDistance = std::nullopt,
+      std::optional<bool>        hasLockedTargetOverride = std::nullopt) noexcept
     {
       if (phase_ == FlightPhase::Finished) {
         return FlightStepResult{
@@ -332,23 +348,64 @@ export namespace Firebird::Flight
         phase_ = FlightPhase::Homing;
       }
 
+      const bool hasLockedTarget = hasLockedTargetOverride.value_or(targetPosition.has_value());
+      if (hasLockedTarget) {
+        timeWithoutTarget_ = 0.0f;
+      } else {
+        timeWithoutTarget_ += deltaSeconds;
+        if (params.noTargetTimeout > 0.0f && timeWithoutTarget_ >= params.noTargetTimeout) {
+          phase_ = FlightPhase::Finished;
+          const auto angles = AnglesFromDirection(*currentDir, lastYaw_);
+          return FlightStepResult{
+            .phase = FlightPhase::Finished,
+            .finishReason = FinishReason::NoTargetTimeout,
+            .velocity = currentVelocity,
+            .direction = *currentDir,
+            .angles = angles,
+            .wantsTarget = false
+          };
+        }
+      }
+
       Vec3 newDir = *currentDir;
       float newSpeed = speed;
+      float desiredSpeed = params.accelerateToSpeed;
 
       if (phase_ == FlightPhase::Homing) {
         if (targetPosition) {
-          if (const auto toTarget = (*targetPosition - currentPosition).Normalized()) {
-            const float maxTurnRad = std::max(0.0f, params.turnRateDegPerSec) * kDegToRad * deltaSeconds;
+          const Vec3 toAimRaw = *targetPosition - currentPosition;
+          const float aimDist = toAimRaw.Length();
+          const float effectiveDist = trueTargetDistance.value_or(aimDist);
+
+          if (const auto toTarget = toAimRaw.Normalized()) {
+            float effectiveTurnRate = std::max(0.0f, params.turnRateDegPerSec);
+            const float alignment = std::clamp(currentDir->Dot(*toTarget), -1.0f, 1.0f);
+
+            // Adaptive melee maneuvering: boost turn rate and trim off-axis speed so
+            // minimum turning radius stays strictly smaller than distance to close enemies.
+            if (hasLockedTarget && params.meleeEngageDistance > kEpsilon && effectiveDist < params.meleeEngageDistance) {
+              const float closeFactor = std::clamp(1.0f - (effectiveDist / params.meleeEngageDistance), 0.0f, 1.0f);
+              const float mult = std::max(1.0f, params.meleeTurnMultiplier);
+              effectiveTurnRate *= (1.0f + (mult - 1.0f) * (0.35f + 0.65f * closeFactor));
+
+              if (desiredSpeed > 0.0f && params.meleeMinSpeed > params.minSpeedThreshold && alignment < 0.88f) {
+                const float offAxis = std::clamp((0.88f - alignment) / 1.88f, 0.0f, 1.0f);
+                const float minMeleeSpd = std::min(desiredSpeed, params.meleeMinSpeed);
+                desiredSpeed = desiredSpeed - (desiredSpeed - minMeleeSpd) * offAxis * (0.45f + 0.55f * closeFactor);
+              }
+            }
+
+            const float maxTurnRad = effectiveTurnRate * kDegToRad * deltaSeconds;
             newDir = RotateDirectionTowards(*currentDir, *toTarget, maxTurnRad);
           }
         }
 
-        if (params.accelerateToSpeed > 0.0f && deltaSeconds > 0.0f) {
+        if (desiredSpeed > 0.0f && deltaSeconds > 0.0f) {
           const float accelRate = params.accelerationPerSec > 0.0f ? params.accelerationPerSec : 1800.0f;
-          const float diff = params.accelerateToSpeed - newSpeed;
+          const float diff = desiredSpeed - newSpeed;
           const float maxStep = accelRate * deltaSeconds;
           if (std::abs(diff) <= maxStep) {
-            newSpeed = params.accelerateToSpeed;
+            newSpeed = desiredSpeed;
           } else {
             newSpeed += diff > 0.0f ? maxStep : -maxStep;
           }
@@ -378,6 +435,11 @@ export namespace Firebird::Flight
       return elapsed_;
     }
 
+    [[nodiscard]] float TimeWithoutTarget() const noexcept
+    {
+      return timeWithoutTarget_;
+    }
+
     void MarkFinished() noexcept
     {
       phase_ = FlightPhase::Finished;
@@ -386,6 +448,7 @@ export namespace Firebird::Flight
   private:
     FlightPhase phase_{ FlightPhase::Launch };
     float       elapsed_{};
+    float       timeWithoutTarget_{};
     float       lastYaw_{};
   };
 
@@ -400,7 +463,7 @@ export namespace Firebird::Flight
   {
     bool         enabled{ false };
     RotationAxis axis{ RotationAxis::Y };
-    float        frequencyHz{ 2.7f };
+    float        frequencyHz{ 1.96f };
     float        climbFrequencyBoost{ 1.35f };
     float        innerAmplitudeDeg{ 48.0f };
     float        outerAmplitudeDeg{ 30.0f };

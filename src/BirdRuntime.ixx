@@ -14,8 +14,9 @@ import Firebird.Targeting;
 
 export namespace Firebird
 {
-  // Game-thread owner of all active tracked Firebird projectiles and deferred FireTrail drops.
-  // Never retains raw RE::Projectile* or RE::Actor* pointers across frames.
+  // Game-thread owner of all active tracked Firebird projectiles, deferred FireTrail drops,
+  // and deferred projectile kills (e.g. 3s no-target timeout).
+  // Never retains raw RE::Projectile*, RE::Actor*, or ResolvedProfile* pointers across frames.
   class BirdRuntime
   {
   public:
@@ -33,6 +34,7 @@ export namespace Firebird
     {
       birds_.clear();
       pendingDrops_.clear();
+      pendingKills_.clear();
     }
 
     [[nodiscard]] bool IsTracked(RE::Projectile* projectile) const noexcept
@@ -56,8 +58,10 @@ export namespace Firebird
       if (!handle) {
         return 1.0f;
       }
-      if (const auto it = birds_.find(handle.native_handle()); it != birds_.end() && it->second.profile) {
-        return it->second.profile->config.flight.gravityScale;
+      if (const auto it = birds_.find(handle.native_handle()); it != birds_.end()) {
+        if (const auto* profile = settings_.FindProfile(it->second.projectileBaseId)) {
+          return profile->config.flight.gravityScale;
+        }
       }
       return 1.0f;
     }
@@ -82,12 +86,13 @@ export namespace Firebird
       }
 
       auto& bird = it->second;
-      if (!bird.profile || IsProjectileFinished(runtime)) {
+      const auto* profile = settings_.FindProfile(bird.projectileBaseId);
+      if (!profile || IsProjectileFinished(runtime)) {
         birds_.erase(it);
         return;
       }
 
-      const auto& flightCfg = bird.profile->config.flight;
+      const auto& flightCfg = profile->config.flight;
       if (bird.targetRescanCooldown > 0.0f && delta > 0.0f) {
         bird.targetRescanCooldown = std::max(0.0f, bird.targetRescanCooldown - delta);
       }
@@ -101,37 +106,69 @@ export namespace Firebird
       };
 
       std::optional<Flight::Vec3> aimPoint;
+      const bool checkMeleeBreakout =
+        bird.controller.Phase() == Flight::FlightPhase::Launch && flightCfg.meleeEngageDistance > 0.0f;
       const bool needsTarget =
+        checkMeleeBreakout ||
         bird.controller.Phase() == Flight::FlightPhase::Homing ||
         (bird.controller.Phase() == Flight::FlightPhase::Launch &&
          bird.controller.Elapsed() + std::max(0.0f, delta) >= flightCfg.launchDelay);
 
       if (needsTarget) {
-        aimPoint = ResolveOrAcquireAimPoint(projectile, bird);
-        if (aimPoint && bird.profile->config.avoidance.enabled && bird.steeringDir) {
+        aimPoint = ResolveOrAcquireAimPoint(projectile, bird, *profile);
+        if (checkMeleeBreakout && aimPoint &&
+            Flight::Distance(currentPos, *aimPoint) <= flightCfg.meleeEngageDistance) {
+          bird.controller.EngageHomingEarly();
+        }
+      }
+
+      const bool hasLockedTarget = aimPoint.has_value();
+      const std::optional<float> trueTargetDist =
+        aimPoint ? std::optional<float>(Flight::Distance(currentPos, *aimPoint)) : std::nullopt;
+
+      std::optional<Flight::Vec3> steerAimPoint = aimPoint;
+      if (bird.controller.Phase() == Flight::FlightPhase::Homing &&
+          profile->config.avoidance.enabled &&
+          bird.steeringDir) {
+        if (hasLockedTarget) {
           const auto cachedTarget = bird.targetHandle.get();
           if (cachedTarget && cachedTarget->GetFormID() == bird.navTargetFormId) {
-            aimPoint = currentPos + (*bird.steeringDir) * 400.0f;
+            steerAimPoint = currentPos + (*bird.steeringDir) * 400.0f;
           } else {
             bird.steeringDir.reset();
             bird.avoidingObstacle = false;
           }
+        } else if (bird.navTargetFormId == 0) {
+          // Ground-clearance lift while searching without a locked target.
+          steerAimPoint = currentPos + (*bird.steeringDir) * 400.0f;
         }
       }
 
       Flight::FlightParams stepFlightCfg = flightCfg;
-      if (bird.avoidingObstacle && bird.profile->config.avoidance.enabled) {
-        stepFlightCfg.turnRateDegPerSec *= bird.profile->config.avoidance.avoidanceTurnBoost;
+      if (bird.avoidingObstacle && profile->config.avoidance.enabled) {
+        stepFlightCfg.turnRateDegPerSec *= profile->config.avoidance.avoidanceTurnBoost;
       }
 
-      const auto step = bird.controller.Step(delta, currentPos, currentVel, aimPoint, stepFlightCfg);
+      const auto step = bird.controller.Step(
+        delta,
+        currentPos,
+        currentVel,
+        steerAimPoint,
+        stepFlightCfg,
+        trueTargetDist,
+        hasLockedTarget);
       if (step.Finished()) {
+        if (step.finishReason == Flight::FinishReason::NoTargetTimeout ||
+            step.finishReason == Flight::FinishReason::Expired) {
+          pendingKills_.push_back(bird.projectileHandle);
+        }
 #ifdef FIREBIRD_DIAGNOSTICS
         logger::debug(
-          "Firebird: bird handle={:08X} finished (reason={}, elapsed={:.2f}s)",
+          "Firebird: bird handle={:08X} finished (reason={}, elapsed={:.2f}s, noTarget={:.2f}s)",
           key,
           static_cast<unsigned>(step.finishReason),
-          bird.controller.Elapsed());
+          bird.controller.Elapsed(),
+          bird.controller.TimeWithoutTarget());
 #endif
         birds_.erase(it);
         return;
@@ -146,7 +183,7 @@ export namespace Firebird
       bird.lastPitch = step.angles.pitch;
 
       ApplyMotion(projectile, step.velocity, step.direction, step.angles);
-      QueueFireTrailDrops(bird, currentPos, step.direction, step.angles.yaw);
+      QueueFireTrailDrops(bird, *profile, currentPos, step.direction, step.angles.yaw);
     }
 
     // Must run strictly on the main thread from FrameUpdate, never recursively inside UpdateImpl.
@@ -198,6 +235,30 @@ export namespace Firebird
       }
     }
 
+    // Must run strictly on the main thread from FrameUpdate (never inside Projectile::UpdateImpl).
+    void FlushExpiredKills()
+    {
+      if (!operational_ || pendingKills_.empty()) {
+        pendingKills_.clear();
+        return;
+      }
+
+      std::vector<RE::ObjectRefHandle> batch;
+      batch.swap(pendingKills_);
+
+      for (const auto& handle : batch) {
+        const auto ref = handle.get();
+        auto* proj = ref ? ref->AsProjectile() : nullptr;
+        if (!proj || IsProjectileFinished(proj->GetProjectileRuntimeData())) {
+          continue;
+        }
+#ifdef FIREBIRD_DIAGNOSTICS
+        logger::debug("Firebird: cleanly killing expired projectile {:08X}", handle.native_handle());
+#endif
+        proj->Kill();
+      }
+    }
+
     // Must run strictly on the main thread from FrameUpdate (outside Havok physics step).
     void UpdateNavigation(float delta)
     {
@@ -206,10 +267,11 @@ export namespace Firebird
       }
 
       for (auto& [_, bird] : birds_) {
-        if (!bird.profile) {
+        const auto* profile = settings_.FindProfile(bird.projectileBaseId);
+        if (!profile) {
           continue;
         }
-        const auto& avoidCfg = bird.profile->config.avoidance;
+        const auto& avoidCfg = profile->config.avoidance;
         if (!avoidCfg.enabled || bird.controller.Phase() != Flight::FlightPhase::Homing) {
           bird.steeringDir.reset();
           bird.avoidingObstacle = false;
@@ -224,21 +286,6 @@ export namespace Firebird
           continue;
         }
 
-        const auto targetRef = bird.targetHandle.get();
-        auto* target = targetRef ? targetRef.get() : nullptr;
-        if (!target) {
-          bird.steeringDir.reset();
-          bird.avoidingObstacle = false;
-          continue;
-        }
-
-        if (target->GetFormID() != bird.navTargetFormId) {
-          bird.navTargetFormId = target->GetFormID();
-          bird.navState.Reset();
-          bird.steeringDir.reset();
-          bird.avoidingObstacle = false;
-        }
-
         RE::Actor* shooter = nullptr;
         if (const auto shooterRef = bird.shooterHandle.get()) {
           shooter = shooterRef->As<RE::Actor>();
@@ -251,6 +298,36 @@ export namespace Firebird
         const float speed = vel.Length();
         const Flight::Vec3 birdDir =
           vel.Normalized().value_or(Flight::DirectionFromAngles(bird.lastYaw, bird.lastPitch));
+
+        const auto targetRef = bird.targetHandle.get();
+        auto* target = targetRef ? targetRef.get() : nullptr;
+        if (!target) {
+          if (bird.navTargetFormId != 0) {
+            bird.navTargetFormId = 0;
+            bird.navState.Reset();
+          }
+          const auto nav = ObstacleAvoidance::UpdateGroundClearanceOnly(
+            proj,
+            shooter,
+            birdPos,
+            birdDir,
+            avoidCfg,
+            bird.navState,
+            delta);
+          bird.steeringDir = nav.steerDirection;
+          bird.avoidingObstacle = nav.avoiding;
+          continue;
+        }
+
+        if (target->GetFormID() != bird.navTargetFormId) {
+          bird.navTargetFormId = target->GetFormID();
+          bird.navState.Reset();
+          bird.steeringDir.reset();
+          bird.avoidingObstacle = false;
+        }
+
+        const auto feetPt = target->GetPosition();
+        const Flight::Vec3 targetFeetPos{ feetPt.x, feetPt.y, feetPt.z };
         const Flight::Vec3 rawAim = Targeting::ComputeAimPoint(target);
 
         const auto nav = ObstacleAvoidance::UpdateBirdNavigation(
@@ -260,6 +337,7 @@ export namespace Firebird
           birdPos,
           birdDir,
           speed,
+          targetFeetPos,
           rawAim,
           avoidCfg,
           bird.navState,
@@ -279,10 +357,11 @@ export namespace Firebird
       }
 
       for (auto& [_, bird] : birds_) {
-        if (!bird.profile) {
+        const auto* profile = settings_.FindProfile(bird.projectileBaseId);
+        if (!profile) {
           continue;
         }
-        const auto& wingCfg = bird.profile->config.wingAnimation;
+        const auto& wingCfg = profile->config.wingAnimation;
         if (!wingCfg.params.enabled) {
           continue;
         }
@@ -340,10 +419,11 @@ export namespace Firebird
       Coverage::CloneBudget budget{ limits.clonesPerFrame, limits.cloneBudgetMs };
 
       for (auto& [_, bird] : birds_) {
-        if (!bird.profile) {
+        const auto* profile = settings_.FindProfile(bird.projectileBaseId);
+        if (!profile) {
           continue;
         }
-        const auto& ghostCfg = bird.profile->config.ghostTrail;
+        const auto& ghostCfg = profile->config.ghostTrail;
         if (!ghostCfg.enabled) {
           continue;
         }
@@ -419,7 +499,6 @@ export namespace Firebird
       RE::ActorHandle             targetHandle{};
       RE::FormID                  projectileBaseId{};
       RE::FormID                  navTargetFormId{};
-      const ResolvedProfile*      profile{ nullptr };
       Flight::FlightController    controller{};
       Flight::WingFlapController  wingFlap{};
       Flight::FireTrailTracker    fireTrail{};
@@ -476,13 +555,14 @@ export namespace Firebird
     }
 
     void QueueFireTrailDrops(
-      ActiveBird&         bird,
-      const Flight::Vec3& currentPos,
-      const Flight::Vec3& unitDirection,
-      float               yaw)
+      ActiveBird&            bird,
+      const ResolvedProfile& profile,
+      const Flight::Vec3&    currentPos,
+      const Flight::Vec3&    unitDirection,
+      float                  yaw)
     {
-      const auto& fireCfg = bird.profile->config.fireTrail;
-      if (!fireCfg.enabled || bird.profile->fireTrailSpellFormId == 0) {
+      const auto& fireCfg = profile.config.fireTrail;
+      if (!fireCfg.enabled || profile.fireTrailSpellFormId == 0) {
         return;
       }
 
@@ -498,7 +578,7 @@ export namespace Firebird
         }
         pendingDrops_.push_back(PendingFireDrop{
           .shooterHandle = bird.shooterHandle,
-          .spellFormId = bird.profile->fireTrailSpellFormId,
+          .spellFormId = profile.fireTrailSpellFormId,
           .origin = Flight::ComputeFireTrailOrigin(batch.positions[i], unitDirection, kFireTrailTrailingOffset),
           .angles = downAngles
         });
@@ -538,14 +618,29 @@ export namespace Firebird
       bird.projectileHandle = handle;
       bird.shooterHandle = runtime.shooter;
       bird.projectileBaseId = base->GetFormID();
-      bird.profile = profile;
+
+      const auto pos = projectile->GetPosition();
+      const Flight::Vec3 spawnPos{ pos.x, pos.y, pos.z };
+
+      // Check for an immediate melee enemy at launch: if present, skip the upward launch pitch
+      // offset and engage Homing right away so close-range casts never fly over the enemy's head.
+      Flight::FlightParams initParams = profile->config.flight;
+      if (initParams.meleeEngageDistance > 0.0f) {
+        const float probeRadius = std::min(initParams.searchRadius, initParams.meleeEngageDistance);
+        const auto meleeHandle = Targeting::FindTarget(projectile, caster, profile->config.targetMode, probeRadius);
+        if (const auto meleeTarget = meleeHandle.get()) {
+          bird.targetHandle = meleeHandle;
+          initParams.launchDelay = 0.0f;
+          initParams.launchPitchOffsetDeg = 0.0f;
+        }
+      }
 
       const Flight::Vec3 initialVel{
         runtime.linearVelocity.x,
         runtime.linearVelocity.y,
         runtime.linearVelocity.z
       };
-      const auto init = bird.controller.Initialize(initialVel, profile->config.flight);
+      const auto init = bird.controller.Initialize(initialVel, initParams);
       if (init.Finished()) {
         return;
       }
@@ -555,24 +650,26 @@ export namespace Firebird
       bird.lastYawRate = 0.0f;
       bird.wingFlap.Reset();
       bird.navState.Reset();
-
-      const auto pos = projectile->GetPosition();
-      bird.fireTrail.Reset({ pos.x, pos.y, pos.z });
+      bird.fireTrail.Reset(spawnPos);
       bird.ghostCadence.Reset();
       ApplyMotion(projectile, init.velocity, init.direction, init.angles);
 
       birds_.emplace(handle.native_handle(), std::move(bird));
 #ifdef FIREBIRD_DIAGNOSTICS
       logger::debug(
-        "Firebird: tracking projectile {:08X} (base {:08X}, active={}/{})",
+        "Firebird: tracking projectile {:08X} (base {:08X}, active={}/{}, meleeLaunch={})",
         handle.native_handle(),
         base->GetFormID(),
         birds_.size(),
-        settings_.Limits().maxActiveBirds);
+        settings_.Limits().maxActiveBirds,
+        initParams.launchDelay == 0.0f);
 #endif
     }
 
-    std::optional<Flight::Vec3> ResolveOrAcquireAimPoint(RE::Projectile* projectile, ActiveBird& bird)
+    std::optional<Flight::Vec3> ResolveOrAcquireAimPoint(
+      RE::Projectile*        projectile,
+      ActiveBird&            bird,
+      const ResolvedProfile& profile)
     {
       RE::Actor* caster = nullptr;
       if (const auto shooterRef = bird.shooterHandle.get()) {
@@ -580,9 +677,9 @@ export namespace Firebird
       }
 
       const auto origin = projectile->GetPosition();
-      const float radius = bird.profile->config.flight.searchRadius;
+      const float radius = profile.config.flight.searchRadius;
       const float radiusSq = radius * radius;
-      const auto mode = bird.profile->config.targetMode;
+      const auto mode = profile.config.targetMode;
 
       if (const auto cached = bird.targetHandle.get()) {
         if (Targeting::IsValidTarget(cached.get(), caster, mode, origin, radiusSq)) {
@@ -615,6 +712,7 @@ export namespace Firebird
     const SettingsStore&                          settings_;
     std::unordered_map<std::uint32_t, ActiveBird> birds_;
     std::vector<PendingFireDrop>                  pendingDrops_;
+    std::vector<RE::ObjectRefHandle>              pendingKills_;
     bool                                          operational_{ false };
     bool                                          spawningFireTrail_{ false };
   };
