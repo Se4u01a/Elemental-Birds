@@ -606,6 +606,61 @@ export namespace Firebird::SettingsMenu
         commitSave);
 
       g_menu.api.Spacing();
+      g_menu.api.SeparatorText(Loc(ru, "Потолочный перелёт и Dubins-разворот", "Vertical Vault & Dubins Overshoot"));
+
+      if (g_menu.api.Checkbox(
+            Loc(ru, "Взмывать вверх над препятствиями (Vertical Vault)##vvEn", "Vault Over Obstacles When Sky Open (Vertical Vault)##vvEn"),
+            &a.verticalVaultEnabled)) {
+        changed = true;
+        commitSave = true;
+      }
+      Tooltip(
+        ru,
+        "Если впереди стена или камень, а потолок открыт, птица плавно взмывает вверх и перелетает препятствие.",
+        "When an obstacle blocks the path and ceiling clearance allows, the bird climbs smoothly over it.");
+
+      g_menu.api.BeginDisabled(!a.verticalVaultEnabled);
+      DrawSliderFloat(
+        ru,
+        "Мин. высота потолка для взлёта (u)##vvCeil",
+        "Min Ceiling Clearance for Vault (u)##vvCeil",
+        "Минимальный запас пустого пространства над птицей для вертикального перелёта (в низких пещерах отключается автоматически).",
+        "Minimum overhead clearance required to vault upward (auto-suppressed in low caves).",
+        a.vaultMinCeiling,
+        64.0f,
+        500.0f,
+        "%.0f u",
+        changed,
+        commitSave);
+      g_menu.api.EndDisabled();
+
+      if (g_menu.api.Checkbox(
+            Loc(ru, "Пролёт с широким доворотом (Dubins Overshoot)##dubEn", "Overshoot & Wide Re-Entry Turn (Dubins)##dubEn"),
+            &a.dubinsOvershootEnabled)) {
+        changed = true;
+        commitSave = true;
+      }
+      Tooltip(
+        ru,
+        "Если цель попала внутрь минимального радиуса разворота R_min = v / omega, птица пролетает чуть дальше и заходит по чистой широкой дуге.",
+        "If the target is inside the minimum turning circle R_min = v / omega, extends forward then re-enters on a clean wide arc.");
+
+      g_menu.api.BeginDisabled(!a.dubinsOvershootEnabled);
+      DrawSliderFloat(
+        ru,
+        "Запас радиуса разворота Dubins##dubMargin",
+        "Dubins Turn Radius Margin##dubMargin",
+        "Множитель радиуса R_min (больше = шире дуга пролёта перед доворотом).",
+        "Multiplier on R_min turning circle (higher = wider extension before turning back).",
+        a.dubinsTurnMargin,
+        0.70f,
+        2.00f,
+        "%.2fx",
+        changed,
+        commitSave);
+      g_menu.api.EndDisabled();
+
+      g_menu.api.Spacing();
       g_menu.api.SeparatorText(Loc(ru, "Поиск проходов по NavMesh (A*)", "NavMesh Corridor Pathing (A*)"));
 
       if (g_menu.api.Checkbox(
@@ -857,31 +912,105 @@ export namespace Firebird::SettingsMenu
       }
 
       g_menu.api.BeginDisabled(!g.enabled);
-      DrawSliderFloat(
-        ru,
-        "Интервал силуэтов (с)##gtInt",
-        "Silhouette Interval (s)##gtInt",
-        "Время между появлением огненных силуэтов позади птицы.",
-        "Interval between emitted fire silhouettes.",
-        g.interval,
-        0.015f,
-        0.50f,
-        "%.3f s",
-        changed,
-        commitSave);
+      {
+        const char* gtModeRu[] = { "Дискретные силуэты (Stepped)", "Плавные фантомы-эхо (SmoothPhantom)" };
+        const char* gtModeEn[] = { "Stepped Snapshots", "Smooth Phantom Echoes (Dreamsleeve)" };
+        int gtModeIdx = static_cast<int>(g.mode);
+        g_menu.api.SetNextItemWidth(310.0f);
+        if (g_menu.api.Combo(
+              Loc(ru, "Режим 3D-шлейфа##gtMode", "3D Trail Mode##gtMode"),
+              &gtModeIdx,
+              ru ? gtModeRu : gtModeEn,
+              2,
+              -1)) {
+          g.mode = static_cast<Coverage::GhostTrailMode>(std::clamp(gtModeIdx, 0, 1));
+          changed = true;
+          commitSave = true;
+        }
+        Tooltip(
+          ru,
+          "Stepped — классическая череда застывших силуэтов; SmoothPhantom — 1-6 живых плавных фантомов с интерполяцией поз и взмахов крыльев.",
+          "Stepped = frozen snapshot trail; SmoothPhantom = 1-6 continuously interpolated trailing phantom echoes.");
+      }
 
-      DrawSliderFloat(
-        ru,
-        "Время жизни силуэта (с)##gtLife",
-        "Silhouette Lifetime (s)##gtLife",
-        "Сколько секунд каждый силуэт остывает и растворяется.",
-        "Duration over which each silhouette cools and fades out.",
-        g.lifetime,
-        0.05f,
-        3.0f,
-        "%.2f s",
-        changed,
-        commitSave);
+      if (g.mode == Coverage::GhostTrailMode::SmoothPhantom) {
+        DrawSliderUint(
+          ru,
+          "Число плавных фантомов-эхо##gtPhCount",
+          "Smooth Phantom Echo Count##gtPhCount",
+          "Сколько живых интерполированных фантомов летит за птицей.",
+          "Number of live interpolated phantom echoes trailing the bird.",
+          g.phantomCount,
+          1,
+          6,
+          changed,
+          commitSave);
+
+        DrawSliderFloat(
+          ru,
+          "Базовая задержка 1-го фантома (с)##gtPhBase",
+          "First Echo Delay (s)##gtPhBase",
+          "Отставание ближайшего фантома от живой птицы.",
+          "Trailing delay of the closest phantom echo behind the live bird.",
+          g.phantomBaseDelay,
+          0.015f,
+          0.35f,
+          "%.3f s",
+          changed,
+          commitSave);
+
+        DrawSliderFloat(
+          ru,
+          "Шаг задержки между фантомами (с)##gtPhStep",
+          "Echo Delay Step (s)##gtPhStep",
+          "Дополнительное отставание каждого следующего фантома.",
+          "Additional trailing delay per subsequent phantom echo.",
+          g.phantomDelayStep,
+          0.015f,
+          0.35f,
+          "%.3f s",
+          changed,
+          commitSave);
+
+        DrawSliderFloat(
+          ru,
+          "Плавное затухание после удара (с)##gtPhFade",
+          "Post-Impact Coast Fade-Out (s)##gtPhFade",
+          "Сколько секунд фантомы долетают в точку взрыва и мягко растворяются.",
+          "Duration over which trailing echoes glide into impact and fade away.",
+          g.phantomFadeOut,
+          0.05f,
+          1.50f,
+          "%.2f s",
+          changed,
+          commitSave);
+      } else {
+        DrawSliderFloat(
+          ru,
+          "Интервал силуэтов (с)##gtInt",
+          "Silhouette Interval (s)##gtInt",
+          "Время между появлением огненных силуэтов позади птицы.",
+          "Interval between emitted fire silhouettes.",
+          g.interval,
+          0.015f,
+          0.50f,
+          "%.3f s",
+          changed,
+          commitSave);
+
+        DrawSliderFloat(
+          ru,
+          "Время жизни силуэта (с)##gtLife",
+          "Silhouette Lifetime (s)##gtLife",
+          "Сколько секунд каждый силуэт остывает и растворяется.",
+          "Duration over which each silhouette cools and fades out.",
+          g.lifetime,
+          0.05f,
+          3.0f,
+          "%.2f s",
+          changed,
+          commitSave);
+      }
 
       const int maxPoolSlots = std::max(1, static_cast<int>(g_menu.draft.limits.slotsPerProjectile));
       DrawSliderUint(
@@ -1110,13 +1239,20 @@ export namespace Firebird::SettingsMenu
           defaults.fireTrail.spell = active->config.fireTrail.spell;
           defaults.fireTrail.enabled = active->hasValidFireTrailSpell;
           defaults.ghostTrail.enabled = true;
+          defaults.ghostTrail.mode = active->config.ghostTrail.mode;
           defaults.ghostTrail.interval = 0.055f;
           defaults.ghostTrail.lifetime = 0.45f;
           defaults.ghostTrail.poolSlots = std::min(16u, g_menu.draft.limits.slotsPerProjectile);
+          defaults.ghostTrail.gradient = active->config.ghostTrail.gradient;
           defaults.wingAnimation.params.enabled = true;
           defaults.wingAnimation.params.frequencyHz = 1.96f;
           defaults.wingAnimation.params.innerAmplitudeDeg = 50.0f;
           defaults.wingAnimation.params.outerAmplitudeDeg = 32.0f;
+          defaults.wingAnimation.bodyNode = active->config.wingAnimation.bodyNode;
+          defaults.wingAnimation.leftInnerNode = active->config.wingAnimation.leftInnerNode;
+          defaults.wingAnimation.leftOuterNode = active->config.wingAnimation.leftOuterNode;
+          defaults.wingAnimation.rightInnerNode = active->config.wingAnimation.rightInnerNode;
+          defaults.wingAnimation.rightOuterNode = active->config.wingAnimation.rightOuterNode;
           defaults.avoidance.enabled = true;
           active->config = std::move(defaults);
           PushProfileChange(*active, true);

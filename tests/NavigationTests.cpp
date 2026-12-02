@@ -344,6 +344,99 @@ namespace
     const auto done = Nav::AdvanceWaypoint({ 580.0f, 0.0f, 100.0f }, state, 80.0f);
     Check(!done.has_value(), "returns nullopt once all waypoints reached");
   }
+
+  void TestVerticalVaultSoarsOverObstacleWhenCeilingOpen()
+  {
+    const Flight::Vec3 pos{ 0.0f, 0.0f, 120.0f };
+    const Flight::Vec3 fwd{ 0.0f, 1.0f, 0.0f };
+    const Flight::Vec3 goal{ 0.0f, 900.0f, 120.0f };
+    const Flight::Vec3 goalDir{ 0.0f, 1.0f, 0.0f };
+
+    Nav::AvoidanceParams params{};
+    params.verticalVaultEnabled = true;
+    params.vaultMinCeiling = 170.0f;
+
+    // Obstacle straight ahead blocking LOS, but sky/ceiling is wide open above it
+    auto samples = MakeOpenSamples(fwd, goalDir);
+    samples[0].hit = true;
+    samples[0].hitFraction = 0.28f;
+    samples[0].hitNormal = { 0.0f, -1.0f, 0.0f };
+    samples[Nav::kProbeCount - 1].hit = true;
+    samples[Nav::kProbeCount - 1].hitFraction = 0.28f;
+
+    Nav::VerticalVaultProbe openSky{
+      .ceilingClearance = 500.0f,
+      .vaultArcHitFraction = 1.0f,
+      .overTopHitFraction = 0.95f,
+      .hasVaultSample = true
+    };
+
+    Nav::AvoidanceState state{};
+    const auto out = Nav::EvaluateContextSteering(
+      pos, fwd, goal, false, 450.0f, samples, params, state, 0.05f,
+      120.0f, 900.0f, false, 1200.0f, 240.0f, openSky);
+    Check(out.avoiding && out.maneuver == Nav::AvoidanceManeuver::VerticalVault,
+      "open sky above obstacle engages VerticalVault maneuver");
+    Check(out.direction.z >= 0.40f, "VerticalVault pitches cleanly upward over obstacle");
+
+    // Same obstacle under a low cave ceiling -> must NOT vault into ceiling; steers around horizontally
+    Nav::VerticalVaultProbe lowCeiling{
+      .ceilingClearance = 95.0f,
+      .vaultArcHitFraction = 1.0f,
+      .overTopHitFraction = 0.95f,
+      .hasVaultSample = true
+    };
+    Nav::AvoidanceState caveState{};
+    const auto caveOut = Nav::EvaluateContextSteering(
+      pos, fwd, goal, false, 450.0f, samples, params, caveState, 0.05f,
+      120.0f, 900.0f, false, 1200.0f, 240.0f, lowCeiling);
+    Check(caveOut.maneuver != Nav::AvoidanceManeuver::VerticalVault,
+      "low ceiling suppresses VerticalVault and keeps bird beneath roof");
+  }
+
+  void TestDubinsTurnCircleOvershootAndReentry()
+  {
+    const float rMin = Nav::ComputeTurnRadius(1400.0f, 240.0f);
+    Check(rMin > 300.0f && rMin < 360.0f, "ComputeTurnRadius matches v / omega_max (~334 u)");
+
+    const Flight::Vec3 pos{ 0.0f, 0.0f, 150.0f };
+    const Flight::Vec3 fwd{ 0.0f, 1.0f, 0.0f };
+    // Right turning circle center is at (+334, 0); a goal at (+300, 30) sits strictly inside it!
+    const Flight::Vec3 insideGoal{ 300.0f, 30.0f, 150.0f };
+    const Flight::Vec3 outsideGoal{ 300.0f, 520.0f, 150.0f };
+    Check(Nav::IsInsideTurningCircle(pos, fwd, insideGoal, rMin),
+      "target sharply off-axis at ~1*R_min is detected inside minimum turning circle");
+    Check(!Nav::IsInsideTurningCircle(pos, fwd, outsideGoal, rMin),
+      "target well ahead of turning circle is kinematically reachable");
+
+    Nav::AvoidanceParams params{};
+    params.dubinsOvershootEnabled = true;
+    params.dubinsTurnMargin = 1.05f;
+    params.diveDistance = 260.0f;
+
+    const Flight::Vec3 goalDir = (insideGoal - pos).Normalized().value();
+    const auto openSamples = MakeOpenSamples(fwd, goalDir);
+    Nav::AvoidanceState state{};
+
+    // Given target inside turning circle beyond diveDistance -> bird extends forward cleanly
+    const auto ext = Nav::EvaluateContextSteering(
+      pos, fwd, insideGoal, true, 450.0f, openSamples, params, state, 0.05f,
+      150.0f, 301.5f, true, 1400.0f, 240.0f);
+    Check(ext.avoiding && ext.maneuver == Nav::AvoidanceManeuver::DubinsExtend,
+      "off-axis target inside turning circle triggers DubinsExtend overshoot");
+    Check(ext.direction.Dot(fwd) > 0.85f,
+      "DubinsExtend flies straight forward along clear tangent to open turning room");
+
+    // After extending forward (+400 in Y), target exits turning circle -> releases into clean turn onto target
+    const Flight::Vec3 extendedPos{ 0.0f, 420.0f, 150.0f };
+    const Flight::Vec3 reentryGoalDir = (insideGoal - extendedPos).Normalized().value();
+    const auto reentrySamples = MakeOpenSamples(fwd, reentryGoalDir);
+    const auto reentry = Nav::EvaluateContextSteering(
+      extendedPos, fwd, insideGoal, true, 450.0f, reentrySamples, params, state, 0.05f,
+      150.0f, Flight::Distance(extendedPos, insideGoal), true, 1400.0f, 240.0f);
+    Check(reentry.maneuver == Nav::AvoidanceManeuver::None,
+      "once target exits turning circle, DubinsExtend releases for crisp re-entry turn");
+  }
 }
 
 int main()
@@ -357,6 +450,8 @@ int main()
   TestNavMeshCrossMeshPortal();
   TestNavMeshUnreachableBoundedAndPartialProgress();
   TestAdvanceWaypointProgressesAndSkips();
+  TestVerticalVaultSoarsOverObstacleWhenCeilingOpen();
+  TestDubinsTurnCircleOvershootAndReentry();
 
   if (failures != 0) {
     std::fprintf(stderr, "NavigationTests: %d failure(s)\n", failures);

@@ -26,6 +26,16 @@ Frost Owl (Ice Owl, 0x01000820..0x01000834):
   0x01000833 EXPL FrostOwlTrailExpl    - Silent invisible explosion placing FrostOwlTrailHazard on contact
   0x01000834 HAZD FrostOwlTrailHazard  - Pure frost mist ground patch (Magic\\IceHazard01.nif, 5s, DropToGround)
 
+Firebird Smooth Variant (Dreamsleeve-style continuous phantom echoes, 0x01000840..0x01000843):
+  0x01000840 PROJ FirebirdSmoothProj   - Homing hawk missile configured for SmoothPhantom mode (shares FirebirdExplosion)
+  0x01000842 MGEF FirebirdSmoothEffect - Destruction Fire & Forget Aimed AoE fire damage linked to FirebirdSmoothProj
+  0x01000843 SPEL FirebirdSmoothSpell  - Playable "Firebird (Smooth)" spell (EitherHand, 25 magicka, 60 fire damage, 15ft AoE)
+
+Frost Owl Smooth Variant (Dreamsleeve-style continuous phantom echoes, 0x01000850..0x01000853):
+  0x01000850 PROJ FrostOwlSmoothProj   - Homing ice owl missile configured for SmoothPhantom mode (shares FrostOwlExplosion)
+  0x01000852 MGEF FrostOwlSmoothEffect - Destruction Fire & Forget Aimed AoE frost damage linked to FrostOwlSmoothProj
+  0x01000853 SPEL FrostOwlSmoothSpell  - Playable "Frost Owl (Smooth)" spell (EitherHand, 25 magicka, 60 frost damage, 15ft AoE)
+
 Every vanilla Skyrim.esm FormID, NIF path, and binary subrecord layout was audited directly against Skyrim.esm.
 """
 
@@ -60,7 +70,15 @@ FID_PROJ_FROST_TRAIL   = 0x01000832
 FID_EXPL_FROST_TRAIL   = 0x01000833
 FID_HAZD_FROST_TRAIL   = 0x01000834
 
-NEXT_OBJECT_ID         = 0x00000835
+FID_PROJ_FIREBIRD_SMOOTH = 0x01000840
+FID_MGEF_FIREBIRD_SMOOTH = 0x01000842
+FID_SPEL_FIREBIRD_SMOOTH = 0x01000843
+
+FID_PROJ_FROSTOWL_SMOOTH = 0x01000850
+FID_MGEF_FROSTOWL_SMOOTH = 0x01000852
+FID_SPEL_FROSTOWL_SMOOTH = 0x01000853
+
+NEXT_OBJECT_ID         = 0x00000854
 
 # Exported FormID map consumed by tools/CheckInvariants.py for JSON <-> ESP sync verification.
 EXPORTED_FORMS: dict[str, tuple[str, int]] = {
@@ -82,6 +100,12 @@ EXPORTED_FORMS: dict[str, tuple[str, int]] = {
     "FrostOwlTrailProj": ("PROJ", FID_PROJ_FROST_TRAIL & 0x00FFFFFF),
     "FrostOwlTrailExpl": ("EXPL", FID_EXPL_FROST_TRAIL & 0x00FFFFFF),
     "FrostOwlTrailHazard": ("HAZD", FID_HAZD_FROST_TRAIL & 0x00FFFFFF),
+    "FirebirdSmoothProj": ("PROJ", FID_PROJ_FIREBIRD_SMOOTH & 0x00FFFFFF),
+    "FirebirdSmoothEffect": ("MGEF", FID_MGEF_FIREBIRD_SMOOTH & 0x00FFFFFF),
+    "FirebirdSmoothSpell": ("SPEL", FID_SPEL_FIREBIRD_SMOOTH & 0x00FFFFFF),
+    "FrostOwlSmoothProj": ("PROJ", FID_PROJ_FROSTOWL_SMOOTH & 0x00FFFFFF),
+    "FrostOwlSmoothEffect": ("MGEF", FID_MGEF_FROSTOWL_SMOOTH & 0x00FFFFFF),
+    "FrostOwlSmoothSpell": ("SPEL", FID_SPEL_FROSTOWL_SMOOTH & 0x00FFFFFF),
 }
 
 # Verified vanilla Skyrim.esm FormIDs (master index 0x00) — Fire
@@ -560,6 +584,62 @@ def build_firebird_esp() -> bytes:
         + sub("VNAM", struct.pack("<I", 0)),
     )
 
+    proj_firebird_smooth = rec(
+        "PROJ",
+        FID_PROJ_FIREBIRD_SMOOTH,
+        sub("EDID", zstr("FirebirdSmoothProj"))
+        + obnd(-66, -51, -10, 66, 27, 8)
+        + sub("FULL", zstr("Firebird (Smooth)"))
+        + sub("MODL", zstr("Firebird\\FirebirdHawk.nif"))
+        + sub(
+            "DATA",
+            build_proj_data(
+                flags=0x0002,
+                proj_type=0x0001,
+                gravity=0.0,
+                speed=900.0,
+                proj_range=12000.0,
+                light=VANILLA_LIGHT_FIREBALL,
+                explosion=FID_EXPL_FIREBIRD,
+                sound_loop=VANILLA_SND_PROJ_LOOP,
+                fade_out=0.5,
+                force=1.5,
+                collision_radius=18.0,
+                relaunch_interval=0.25,
+            ),
+        )
+        + sub("NAM1", b"\x00")
+        + sub("VNAM", struct.pack("<I", 1)),
+    )
+
+    proj_frostowl_smooth = rec(
+        "PROJ",
+        FID_PROJ_FROSTOWL_SMOOTH,
+        sub("EDID", zstr("FrostOwlSmoothProj"))
+        + obnd(-62, -45, -13, 62, 23, 12)
+        + sub("FULL", zstr("Frost Owl (Smooth)"))
+        + sub("MODL", zstr("Firebird\\FrostOwl.nif"))
+        + sub(
+            "DATA",
+            build_proj_data(
+                flags=0x0002,
+                proj_type=0x0001,
+                gravity=0.0,
+                speed=900.0,
+                proj_range=12000.0,
+                light=VANILLA_LIGHT_FROST_PROJ,
+                explosion=FID_EXPL_FROSTOWL,
+                sound_loop=VANILLA_SND_FROST_LOOP,
+                fade_out=0.5,
+                force=1.5,
+                collision_radius=18.0,
+                relaunch_interval=0.25,
+            ),
+        )
+        + sub("NAM1", b"\x00")
+        + sub("VNAM", struct.pack("<I", 1)),
+    )
+
     # 4. MGEF records
     sndd_firebird = struct.pack(
         "<IIIIIIII",
@@ -733,6 +813,96 @@ def build_firebird_esp() -> bytes:
         ),
     )
 
+    mgef_firebird_smooth = rec(
+        "MGEF",
+        FID_MGEF_FIREBIRD_SMOOTH,
+        sub("EDID", zstr("FirebirdSmoothEffect"))
+        + sub("FULL", zstr("Firebird (Smooth)"))
+        + sub("MDOB", struct.pack("<I", VANILLA_STAT_FIRE_MGEF))
+        + sub("KSIZ", struct.pack("<I", 1))
+        + sub("KWDA", struct.pack("<I", VANILLA_KW_MAGIC_FIRE))
+        + sub(
+            "DATA",
+            build_mgef_data(
+                flags=0x10221005,
+                base_cost=2.3,
+                skill=20,
+                resist=41,
+                light=VANILLA_LIGHT_HAND_FIRE,
+                taper_weight=0.3,
+                hit_shader=VANILLA_SHADER_FIRE_HIT,
+                min_skill=0,
+                spellmaking_area=15,
+                cast_time=0.35,
+                taper_curve=2.0,
+                taper_duration=1.0,
+                archetype=0,
+                primary_av=24,
+                projectile=FID_PROJ_FIREBIRD_SMOOTH,
+                explosion=FID_EXPL_FIREBIRD,
+                cast_type=1,
+                delivery=2,
+                casting_art=VANILLA_ART_FIREBALL_HAND,
+                impact_set=VANILLA_IMPACT_FIREBOLT,
+                sound_level=1,
+            ),
+        )
+        + sub("SNDD", sndd_firebird)
+        + sub(
+            "DNAM",
+            zstr(
+                "Releases a homing fiery bird with smooth phantom echoes that leaves a burning trail "
+                "and explodes on impact for <mag> points of fire damage."
+            ),
+        ),
+    )
+
+    mgef_frostowl_smooth = rec(
+        "MGEF",
+        FID_MGEF_FROSTOWL_SMOOTH,
+        sub("EDID", zstr("FrostOwlSmoothEffect"))
+        + sub("FULL", zstr("Frost Owl (Smooth)"))
+        + sub("MDOB", struct.pack("<I", VANILLA_STAT_FROST_INV))
+        + sub("KSIZ", struct.pack("<I", 1))
+        + sub("KWDA", struct.pack("<I", VANILLA_KW_MAGIC_FROST))
+        + sub(
+            "DATA",
+            build_mgef_data(
+                flags=0x10221005,
+                base_cost=2.3,
+                skill=20,
+                resist=43,
+                light=VANILLA_LIGHT_HAND_FROST,
+                taper_weight=0.0,
+                hit_shader=VANILLA_SHADER_FROST_HIT,
+                min_skill=0,
+                spellmaking_area=15,
+                cast_time=0.35,
+                taper_curve=0.0,
+                taper_duration=0.0,
+                archetype=5,
+                primary_av=24,
+                secondary_av=26,
+                second_av_weight=1.0,
+                projectile=FID_PROJ_FROSTOWL_SMOOTH,
+                explosion=FID_EXPL_FROSTOWL,
+                cast_type=1,
+                delivery=2,
+                casting_art=VANILLA_ART_FROST_HAND,
+                impact_set=VANILLA_IMPACT_FROST_STORM,
+                sound_level=1,
+            ),
+        )
+        + sub("SNDD", sndd_frostowl)
+        + sub(
+            "DNAM",
+            zstr(
+                "Releases a homing frost owl with smooth phantom echoes that leaves a frosty mist trail "
+                "and explodes on impact for <mag> points of frost damage to Health and Stamina."
+            ),
+        ),
+    )
+
     # 5. SPEL records
     spel_firebird = rec(
         "SPEL",
@@ -828,16 +998,88 @@ def build_firebird_esp() -> bytes:
         + sub("EFIT", struct.pack("<fII", 0.0, 0, 0)),
     )
 
+    spel_firebird_smooth = rec(
+        "SPEL",
+        FID_SPEL_FIREBIRD_SMOOTH,
+        sub("EDID", zstr("FirebirdSmoothSpell"))
+        + obnd()
+        + sub("FULL", zstr("Firebird (Smooth)"))
+        + sub("MDOB", struct.pack("<I", VANILLA_STAT_FIREBALL_INV))
+        + sub("ETYP", struct.pack("<I", VANILLA_EQUIP_EITHER))
+        + sub("DESC", b"\x00")
+        + sub(
+            "SPIT",
+            build_spel_spit(
+                cost=25,
+                flags=0x00000001,
+                charge_time=0.35,
+                cast_type=1,
+                delivery=2,
+                half_cost_perk=VANILLA_PERK_DESTR_APPR,
+            ),
+        )
+        + sub("EFID", struct.pack("<I", FID_MGEF_FIREBIRD_SMOOTH))
+        + sub("EFIT", struct.pack("<fII", 60.0, 15, 0)),
+    )
+
+    spel_frostowl_smooth = rec(
+        "SPEL",
+        FID_SPEL_FROSTOWL_SMOOTH,
+        sub("EDID", zstr("FrostOwlSmoothSpell"))
+        + obnd()
+        + sub("FULL", zstr("Frost Owl (Smooth)"))
+        + sub("MDOB", struct.pack("<I", VANILLA_STAT_FROST_INV))
+        + sub("ETYP", struct.pack("<I", VANILLA_EQUIP_EITHER))
+        + sub("DESC", b"\x00")
+        + sub(
+            "SPIT",
+            build_spel_spit(
+                cost=25,
+                flags=0x00000001,
+                charge_time=0.35,
+                cast_type=1,
+                delivery=2,
+                half_cost_perk=VANILLA_PERK_DESTR_APPR,
+            ),
+        )
+        + sub("EFID", struct.pack("<I", FID_MGEF_FROSTOWL_SMOOTH))
+        + sub("EFIT", struct.pack("<fII", 60.0, 15, 0)),
+    )
+
     body = (
-        grup_top("MGEF", mgef_firebird + mgef_trail + mgef_frostowl + mgef_frost_trail)
-        + grup_top("SPEL", spel_firebird + spel_trail + spel_frostowl + spel_frost_trail)
-        + grup_top("PROJ", proj_firebird + proj_trail + proj_frostowl + proj_frost_trail)
+        grup_top(
+            "MGEF",
+            mgef_firebird
+            + mgef_trail
+            + mgef_frostowl
+            + mgef_frost_trail
+            + mgef_firebird_smooth
+            + mgef_frostowl_smooth,
+        )
+        + grup_top(
+            "SPEL",
+            spel_firebird
+            + spel_trail
+            + spel_frostowl
+            + spel_frost_trail
+            + spel_firebird_smooth
+            + spel_frostowl_smooth,
+        )
+        + grup_top(
+            "PROJ",
+            proj_firebird
+            + proj_trail
+            + proj_frostowl
+            + proj_frost_trail
+            + proj_firebird_smooth
+            + proj_frostowl_smooth,
+        )
         + grup_top("EXPL", expl_firebird + expl_trail + expl_frostowl + expl_frost_trail)
         + grup_top("HAZD", hazd_trail + hazd_frost_trail)
     )
 
-    # 18 non-TES4 records + 5 top-level GRUP headers = 23
-    num_records_and_grups = 18 + 5
+    # 24 non-TES4 records + 5 top-level GRUP headers = 29
+    num_records_and_grups = 24 + 5
     tes4_payload = (
         sub("HEDR", struct.pack("<fII", 1.70, num_records_and_grups, NEXT_OBJECT_ID))
         + sub("CNAM", zstr("Sequoia"))

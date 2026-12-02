@@ -63,9 +63,14 @@ export namespace Firebird::Config
   struct GhostTrailConfig
   {
     bool                      enabled{ false };
+    Coverage::GhostTrailMode  mode{ Coverage::GhostTrailMode::Stepped };
     float                     interval{ 0.07f };
     float                     lifetime{ 0.45f };
     std::uint32_t             poolSlots{ 16 };
+    std::uint32_t             phantomCount{ 3 };
+    float                     phantomBaseDelay{ 0.045f };
+    float                     phantomDelayStep{ 0.050f };
+    float                     phantomFadeOut{ 0.30f };
     Coverage::CoolingGradient gradient{};
   };
 
@@ -642,6 +647,17 @@ export namespace Firebird::Config
       }
     }
 
+    inline std::string_view GhostTrailModeToString(Coverage::GhostTrailMode mode) noexcept
+    {
+      switch (mode) {
+        case Coverage::GhostTrailMode::SmoothPhantom:
+          return "SmoothPhantom";
+        case Coverage::GhostTrailMode::Stepped:
+        default:
+          return "Stepped";
+      }
+    }
+
     inline std::string_view RotationAxisToString(Flight::RotationAxis axis) noexcept
     {
       switch (axis) {
@@ -847,12 +863,33 @@ export namespace Firebird::Config
         }
         auto enabled = detail::ReadBool(*ghostObj, "enabled", false);
         if (!enabled) return std::unexpected(enabled.error());
+        if (const auto modeIt = ghostObj->find("mode"); modeIt != ghostObj->end()) {
+          const auto* modeStr = modeIt->second.AsString();
+          if (!modeStr) {
+            return std::unexpected(ConfigError{ "'ghostTrail.mode' must be a string" });
+          }
+          if (*modeStr == "Stepped") {
+            profile.ghostTrail.mode = Coverage::GhostTrailMode::Stepped;
+          } else if (*modeStr == "SmoothPhantom") {
+            profile.ghostTrail.mode = Coverage::GhostTrailMode::SmoothPhantom;
+          } else {
+            return std::unexpected(ConfigError{ "unknown 'ghostTrail.mode' value: " + *modeStr });
+          }
+        }
         auto interval = detail::ReadFloat(*ghostObj, "interval", profile.ghostTrail.interval, 0.01f, 5.0f);
         if (!interval) return std::unexpected(interval.error());
         auto lifetime = detail::ReadFloat(*ghostObj, "lifetime", profile.ghostTrail.lifetime, 0.05f, 10.0f);
         if (!lifetime) return std::unexpected(lifetime.error());
         auto poolSlots = detail::ReadUint(*ghostObj, "poolSlots", profile.ghostTrail.poolSlots, 1u, 128u);
         if (!poolSlots) return std::unexpected(poolSlots.error());
+        auto phantomCount = detail::ReadUint(*ghostObj, "phantomCount", profile.ghostTrail.phantomCount, 1u, 6u);
+        if (!phantomCount) return std::unexpected(phantomCount.error());
+        auto phantomBaseDelay = detail::ReadFloat(*ghostObj, "phantomBaseDelay", profile.ghostTrail.phantomBaseDelay, 0.01f, 0.50f);
+        if (!phantomBaseDelay) return std::unexpected(phantomBaseDelay.error());
+        auto phantomDelayStep = detail::ReadFloat(*ghostObj, "phantomDelayStep", profile.ghostTrail.phantomDelayStep, 0.01f, 0.50f);
+        if (!phantomDelayStep) return std::unexpected(phantomDelayStep.error());
+        auto phantomFadeOut = detail::ReadFloat(*ghostObj, "phantomFadeOut", profile.ghostTrail.phantomFadeOut, 0.02f, 2.0f);
+        if (!phantomFadeOut) return std::unexpected(phantomFadeOut.error());
         auto startColor = detail::ReadColor(*ghostObj, "startColor", profile.ghostTrail.gradient.startColor);
         if (!startColor) return std::unexpected(startColor.error());
         auto endColor = detail::ReadColor(*ghostObj, "endColor", profile.ghostTrail.gradient.endColor);
@@ -868,6 +905,10 @@ export namespace Firebird::Config
         profile.ghostTrail.interval = *interval;
         profile.ghostTrail.lifetime = *lifetime;
         profile.ghostTrail.poolSlots = *poolSlots;
+        profile.ghostTrail.phantomCount = *phantomCount;
+        profile.ghostTrail.phantomBaseDelay = *phantomBaseDelay;
+        profile.ghostTrail.phantomDelayStep = *phantomDelayStep;
+        profile.ghostTrail.phantomFadeOut = *phantomFadeOut;
         profile.ghostTrail.gradient.startColor = *startColor;
         profile.ghostTrail.gradient.endColor = *endColor;
         profile.ghostTrail.gradient.startIntensity = *startIntensity;
@@ -971,6 +1012,14 @@ export namespace Firebird::Config
         if (!navRepath) return std::unexpected(navRepath.error());
         auto navMaxNodes = detail::ReadUint(*avoidObj, "navmeshMaxNodes", a.navmeshMaxNodes, 16u, 4096u);
         if (!navMaxNodes) return std::unexpected(navMaxNodes.error());
+        auto verticalVault = detail::ReadBool(*avoidObj, "verticalVaultEnabled", a.verticalVaultEnabled);
+        if (!verticalVault) return std::unexpected(verticalVault.error());
+        auto vaultCeiling = detail::ReadFloat(*avoidObj, "vaultMinCeiling", a.vaultMinCeiling, 64.0f, 800.0f);
+        if (!vaultCeiling) return std::unexpected(vaultCeiling.error());
+        auto dubinsOvershoot = detail::ReadBool(*avoidObj, "dubinsOvershootEnabled", a.dubinsOvershootEnabled);
+        if (!dubinsOvershoot) return std::unexpected(dubinsOvershoot.error());
+        auto dubinsMargin = detail::ReadFloat(*avoidObj, "dubinsTurnMargin", a.dubinsTurnMargin, 0.70f, 2.0f);
+        if (!dubinsMargin) return std::unexpected(dubinsMargin.error());
 
         a.enabled = *enabled;
         a.probeDistance = *probeDist;
@@ -983,6 +1032,10 @@ export namespace Firebird::Config
         a.navmeshFlightHeight = *navHeight;
         a.navmeshRepathInterval = *navRepath;
         a.navmeshMaxNodes = *navMaxNodes;
+        a.verticalVaultEnabled = *verticalVault;
+        a.vaultMinCeiling = *vaultCeiling;
+        a.dubinsOvershootEnabled = *dubinsOvershoot;
+        a.dubinsTurnMargin = *dubinsMargin;
       }
 
       profiles.push_back(std::move(profile));
@@ -1036,9 +1089,14 @@ export namespace Firebird::Config
 
       out += "      \"ghostTrail\": {\n";
       out += std::string("        \"enabled\": ") + (p.ghostTrail.enabled ? "true" : "false") + ",\n";
+      out += "        \"mode\": " + detail::EscapeJsonString(detail::GhostTrailModeToString(p.ghostTrail.mode)) + ",\n";
       out += "        \"interval\": " + detail::FormatFloat(p.ghostTrail.interval) + ",\n";
       out += "        \"lifetime\": " + detail::FormatFloat(p.ghostTrail.lifetime) + ",\n";
       out += "        \"poolSlots\": " + detail::FormatUint(p.ghostTrail.poolSlots) + ",\n";
+      out += "        \"phantomCount\": " + detail::FormatUint(p.ghostTrail.phantomCount) + ",\n";
+      out += "        \"phantomBaseDelay\": " + detail::FormatFloat(p.ghostTrail.phantomBaseDelay) + ",\n";
+      out += "        \"phantomDelayStep\": " + detail::FormatFloat(p.ghostTrail.phantomDelayStep) + ",\n";
+      out += "        \"phantomFadeOut\": " + detail::FormatFloat(p.ghostTrail.phantomFadeOut) + ",\n";
       out += "        \"startColor\": " + formatColor(p.ghostTrail.gradient.startColor) + ",\n";
       out += "        \"endColor\": " + formatColor(p.ghostTrail.gradient.endColor) + ",\n";
       out += "        \"startIntensity\": " + detail::FormatFloat(p.ghostTrail.gradient.startIntensity) + ",\n";
@@ -1075,7 +1133,11 @@ export namespace Firebird::Config
       out += std::string("        \"navmeshEnabled\": ") + (p.avoidance.navmeshEnabled ? "true" : "false") + ",\n";
       out += "        \"navmeshFlightHeight\": " + detail::FormatFloat(p.avoidance.navmeshFlightHeight) + ",\n";
       out += "        \"navmeshRepathInterval\": " + detail::FormatFloat(p.avoidance.navmeshRepathInterval) + ",\n";
-      out += "        \"navmeshMaxNodes\": " + detail::FormatUint(p.avoidance.navmeshMaxNodes) + "\n";
+      out += "        \"navmeshMaxNodes\": " + detail::FormatUint(p.avoidance.navmeshMaxNodes) + ",\n";
+      out += std::string("        \"verticalVaultEnabled\": ") + (p.avoidance.verticalVaultEnabled ? "true" : "false") + ",\n";
+      out += "        \"vaultMinCeiling\": " + detail::FormatFloat(p.avoidance.vaultMinCeiling) + ",\n";
+      out += std::string("        \"dubinsOvershootEnabled\": ") + (p.avoidance.dubinsOvershootEnabled ? "true" : "false") + ",\n";
+      out += "        \"dubinsTurnMargin\": " + detail::FormatFloat(p.avoidance.dubinsTurnMargin) + "\n";
       out += "      }\n";
 
       out += idx + 1 < profiles.size() ? "    },\n" : "    }\n";

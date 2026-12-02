@@ -221,3 +221,25 @@
 - `tools/BuildOwlNif.py` + `content/meshes/Firebird/FrostOwl.nif` (563,000 Б): добавлена функция `pack_bs_value_node` (точный 85-байтовый SSE-формат из `iceprojectile01.nif`), `BSXFlags = 0x11`, дочерние `AddOnNode15` и `AddOnNode18`, проверка в `--check`.
 - `src/SilhouettePool.ixx`: отсоединение и сокрытие клонированных `RE::BSValueNode` в `ProjectilePool::Grow`.
 - Обновлены `docs/PLAN.md`, `docs/STATUS.md`, `docs/ARCHITECTURE.md`, `docs/JOURNAL.md`, `README.md`.
+
+## 2026-12-02 — Этап 7.5b: Плавные фантомы-эхо (Dreamsleeve), 2-е варианты заклинаний и Vertical Vault + Dubins Overshoot
+
+### Контекст и принятые решения
+- Пользователь выбрал оба направления для полировки:
+  1. **Плавные живые фантомы-эхо (`SmoothPhantom`)** по мотивам `Dreamsleeve` (1–6 фантомов с задержкой по кольцевому буферу поз, без дискретных гост-трейлов) + отдельные 2-е заклинания **`Firebird (Smooth)`** и **`Frost Owl (Smooth)`**;
+  2. **Вариант 1 математического облёта препятствий:** потолочный перелёт (**Vertical Vault**) при свободном потолке + кинематический **Dubins Overshoot & Re-Entry** ($R_{\min} = v / \omega_{\max}$) с пролётом вперёд и широким доворотом в цель.
+- Ключевая деталь переноса техники `Dreamsleeve` в `SilhouettePool`: перед записью интерполированной матрицы `world` на каждый узел пишется `target.previousWorld = firstPose ? nextWorld : target.world;` (что устраняет строб/шлейф векторов движения TAA), консервативные сферы отсечения (`CoverBound`), `ReconcileLocals()`, сброс `skin->frameID = UINT32_MAX` и плавное пост-ударное долетание и растворение в `SilhouettePoolManager::Tick`.
+
+### Внесённые изменения
+- **Чистый домен (`src/domain/`):**
+  - `Coverage.ixx`: `GhostTrailMode`, `PoseQuat` (`Mat3ToQuat` по Шепперду, `QuatToMat3`, shortest-arc `SlerpQuat`), `CoverBound`, `PoseSample`, `InterpolatePose`, кольцевой буфер `PoseHistory`, `EchoBirthRamp`, `SampleSmoothPhantomLook`.
+  - `Navigation.ixx`: `AvoidanceManeuver`, `VerticalVaultProbe`, `ComputeTurnRadius`, `IsInsideTurningCircle`, `EvaluateVerticalVault`, `EvaluateDubinsOvershoot` и интеграция в `EvaluateContextSteering` с turn-radius padding углов.
+  - `Config.ixx`: парсинг, валидация и сериализация новых полей `ghostTrail` (`mode`, `phantomCount`, `phantomBaseDelay`, `phantomDelayStep`, `phantomFadeOut`) и `avoidance` (`verticalVaultEnabled`, `vaultMinCeiling`, `dubinsOvershootEnabled`, `dubinsTurnMargin`).
+- **SKSE-интеграция (`src/`):**
+  - `SilhouettePool.ixx`: `PhantomOwner`, `GhostSlot::ApplyInterpolatedPose`, `PhantomTrailRecord`, `UpdateSmoothPhantom` и пост-ударное долетание/затухание в `Tick`.
+  - `ObstacleAvoidance.ixx` и `BirdRuntime.ixx`: 3 лёгких Havok-луча Vertical Vault под единым `BSReadLockGuard`, передача `turnRateDegPerSec`, покадровое обновление `SmoothPhantom` без `GhostCadence`.
+  - `SettingsMenu.ixx`: новые элементы управления для Vertical Vault, Dubins Overshoot и режима `Stepped` / `SmoothPhantom` (с сохранением режимов и имён костей крыльев при сбросе профиля).
+- **Контент и конфиги:**
+  - `tools/BuildEsp.py` + `content/FirebirdSpell.esp` (6,036 Б, ESL `0x0200`, 24 записи): добавлены `0x01000840..0x01000843` (`Firebird (Smooth)`) и `0x01000850..0x01000853` (`Frost Owl (Smooth)`), все старые FormID `0x800..0x834` не изменены.
+  - `config/Firebird/FirebirdSpell.json`: 4 боевых профиля (`0x800`/`0x820` `Stepped`, `0x840`/`0x850` `SmoothPhantom`).
+- **Тесты и доки:** расширены `CoverageTests`, `NavigationTests`, `ConfigTests` (включая проверку боевого `FirebirdSpell.json`), синхронизированы `PLAN.md`, `STATUS.md`, `ARCHITECTURE.md`, `TESTING.md`, `README.md`.

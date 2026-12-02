@@ -6,7 +6,7 @@ SKSE-плагин для **Skyrim SE 1.5.97 / AE 1.6.1170 / VR 1.4.15** (еди�
 
 ## Статус проекта
 
-MVP (этапы 1–5) и этап 7 (`7.1` анимация крыльев `FirebirdHawk.nif`, `7.2` двухслойный облёт препятствий, `7.3` полировка навигации, ближний бой, таймаут 3 с без цели, высота `>= 1 м`, замедление крыльев на 30% и меню SKSE Menu Framework, `7.4`–`7.5a` ледяное заклинание **Frost Owl** на базе скиновой SSE-совы `FrostOwl.nif` с ванильным морозным шлейфом и чистым морозным следом без сосулек) полностью реализованы и покрыты 4 наборами unit-тестов + авто-инвариантами. Базовый MVP подтверждён в Skyrim SE 1.5.97; обновлённый билд готов к ручной проверке `TEST-07` .. `TEST-12`. Подробности см. в [`docs/STATUS.md`](docs/STATUS.md), дорожная карта — в [`docs/PLAN.md`](docs/PLAN.md).
+MVP (этапы 1–5) и этап 7 (`7.1` анимация крыльев `FirebirdHawk.nif`, `7.2` двухслойный облёт препятствий, `7.3` полировка навигации, ближний бой, таймаут 3 с без цели, высота `>= 1 м`, замедление крыльев на 30% и меню SKSE Menu Framework, `7.4`–`7.5a` ледяное заклинание **Frost Owl** на базе скиновой SSE-совы `FrostOwl.nif` с ванильным морозным шлейфом и чистым морозным следом без сосулек, `7.5b` плавные фантомы-эхо **SmoothPhantom** в духе `Dreamsleeve` + 2-е варианты заклинаний **`Firebird (Smooth)`** / **`Frost Owl (Smooth)`** + математический облёт **Vertical Vault & Dubins Overshoot**) полностью реализованы и покрыты 4 наборами unit-тестов + авто-инвариантами. Базовый MVP подтверждён в Skyrim SE 1.5.97; обновлённый билд готов к ручной проверке `TEST-07` .. `TEST-14`. Подробности см. в [`docs/STATUS.md`](docs/STATUS.md), дорожная карта — в [`docs/PLAN.md`](docs/PLAN.md).
 
 ## Установка и тест в Skyrim (MO2)
 
@@ -23,8 +23,14 @@ MVP (этапы 1–5) и этап 7 (`7.1` анимация крыльев `Fir
 
    help "Frost Owl" 4
    player.addspell <FormID_FrostOwlSpell>
+
+   help "Firebird (Smooth)" 4
+   player.addspell <FormID_FirebirdSmoothSpell>
+
+   help "Frost Owl (Smooth)" 4
+   player.addspell <FormID_FrostOwlSmoothSpell>
    ```
-4. При установленном **SKSE Menu Framework** нажмите `F1` в игре -> раздел **Firebird** (4 вкладки с выбором профиля `Firebird` / `Frost Owl`, живым применением и сохранением в `FirebirdSpell.json` / `Firebird.ini`).
+4. При установленном **SKSE Menu Framework** нажмите `F1` в игре -> раздел **Firebird** (4 вкладки с выбором из 4 профилей: `Firebird`, `Frost Owl`, `Firebird (Smooth)`, `Frost Owl (Smooth)`, живым применением и сохранением в `FirebirdSpell.json` / `Firebird.ini`).
 5. Лог плагина: `%USERPROFILE%\Documents\My Games\Skyrim Special Edition\SKSE\Firebird.log`.
 
 ## Быстрый старт (разработка)

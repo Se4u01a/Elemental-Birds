@@ -31,6 +31,26 @@ export namespace Firebird::Navigation
     float         navmeshFlightHeight{ 105.0f };
     float         navmeshRepathInterval{ 0.30f };
     std::uint32_t navmeshMaxNodes{ 1536 };
+    bool          verticalVaultEnabled{ true };
+    float         vaultMinCeiling{ 170.0f };
+    bool          dubinsOvershootEnabled{ true };
+    float         dubinsTurnMargin{ 1.05f };
+  };
+
+  enum class AvoidanceManeuver : std::uint8_t
+  {
+    None = 0,
+    VerticalVault,
+    DubinsExtend,
+    ContextSteer
+  };
+
+  struct VerticalVaultProbe
+  {
+    float ceilingClearance{ std::numeric_limits<float>::infinity() };
+    float vaultArcHitFraction{ 1.0f };
+    float overTopHitFraction{ 1.0f };
+    bool  hasVaultSample{ false };
   };
 
   struct ProbeSample
@@ -50,6 +70,10 @@ export namespace Firebird::Navigation
     float                     repathCooldown{ 0.0f };
     float                     commitTimer{ 0.0f };
     std::int8_t               committedSide{ 0 };  // -1 = left, +1 = right, 0 = none
+    float                     vaultTimer{ 0.0f };
+    float                     dubinsExtendTimer{ 0.0f };
+    Flight::Vec3              dubinsExtendDir{};
+    AvoidanceManeuver         activeManeuver{ AvoidanceManeuver::None };
     bool                      hasCachedSteer{ false };
     bool                      activelyAvoiding{ false };
 
@@ -62,6 +86,10 @@ export namespace Firebird::Navigation
       repathCooldown = 0.0f;
       commitTimer = 0.0f;
       committedSide = 0;
+      vaultTimer = 0.0f;
+      dubinsExtendTimer = 0.0f;
+      dubinsExtendDir = {};
+      activeManeuver = AvoidanceManeuver::None;
       hasCachedSteer = false;
       activelyAvoiding = false;
     }
@@ -228,12 +256,210 @@ export namespace Firebird::Navigation
 
   struct SteeringOutput
   {
-    Flight::Vec3 direction{};
-    bool         avoiding{ false };
+    Flight::Vec3      direction{};
+    bool              avoiding{ false };
+    AvoidanceManeuver maneuver{ AvoidanceManeuver::None };
   };
 
-  // Evaluates 3D Context Steering from probed ray clearances, doorway gaps, wall normals,
-  // ground clearance priority, and side-commitment hysteresis to produce an obstacle-free direction.
+  // Physical minimum turning radius R_min = v / omega_max for horizontal Dubins kinematics.
+  inline float ComputeTurnRadius(float speed, float turnRateDegPerSec) noexcept
+  {
+    const float safeSpeed = std::isfinite(speed) ? std::clamp(speed, 250.0f, 3000.0f) : 900.0f;
+    const float safeTurnDeg = std::isfinite(turnRateDegPerSec) ? std::clamp(turnRateDegPerSec, 15.0f, 1440.0f) : 240.0f;
+    return safeSpeed / (safeTurnDeg * Flight::kDegToRad);
+  }
+
+  // Dubins kinematic reachability test in XY: returns true if `goalPoint` lies strictly inside
+  // the minimum turning circle of radius `turnRadius` tangent to `currentDirUnit` on its side.
+  inline bool IsInsideTurningCircle(
+    const Flight::Vec3& currentPos,
+    const Flight::Vec3& currentDirUnit,
+    const Flight::Vec3& goalPoint,
+    float               turnRadius) noexcept
+  {
+    if (!std::isfinite(turnRadius) || turnRadius <= 8.0f) {
+      return false;
+    }
+    const Flight::Vec3 fwdXY{ currentDirUnit.x, currentDirUnit.y, 0.0f };
+    const float fwdLen = fwdXY.Length();
+    if (fwdLen < 0.15f) {
+      return false;
+    }
+    const Flight::Vec3 f = fwdXY / fwdLen;
+    // Right-handed Skyrim XY frame: forward x +Z = (f.y, -f.x, 0).
+    const Flight::Vec3 r{ f.y, -f.x, 0.0f };
+    const Flight::Vec3 delta{ goalPoint.x - currentPos.x, goalPoint.y - currentPos.y, 0.0f };
+    if (delta.LengthSq() < 16.0f * 16.0f) {
+      return false;
+    }
+    const float side = delta.Dot(r) >= 0.0f ? 1.0f : -1.0f;
+    const Flight::Vec3 center{
+      currentPos.x + r.x * (side * turnRadius),
+      currentPos.y + r.y * (side * turnRadius),
+      0.0f
+    };
+    const float dx = goalPoint.x - center.x;
+    const float dy = goalPoint.y - center.y;
+    const float distToCenter = std::sqrt(dx * dx + dy * dy);
+    return distToCenter < turnRadius * 0.96f;
+  }
+
+  // Evaluates whether the bird should gracefully soar upward over an obstacle when overhead ceiling permits.
+  inline std::optional<Flight::Vec3> EvaluateVerticalVault(
+    const Flight::Vec3&                         currentPos,
+    const Flight::Vec3&                         currentDirUnit,
+    const Flight::Vec3&                         goalPoint,
+    bool                                        hasLosToGoal,
+    float                                       probeDistance,
+    const std::array<ProbeSample, kProbeCount>& samples,
+    const VerticalVaultProbe&                   vaultProbe,
+    float                                       turnRadius,
+    const AvoidanceParams&                      params,
+    AvoidanceState&                             state,
+    bool                                        allowDive) noexcept
+  {
+    if (!params.verticalVaultEnabled || !vaultProbe.hasVaultSample || allowDive) {
+      return std::nullopt;
+    }
+    if (!std::isfinite(params.vaultMinCeiling) || vaultProbe.ceilingClearance < params.vaultMinCeiling) {
+      return std::nullopt;
+    }
+
+    const ProbeSample& fwdSample = samples[0];
+    const float safeProbeDist = std::max(64.0f, probeDistance);
+    const float fwdClearDist = fwdSample.hit ? (fwdSample.hitFraction * safeProbeDist) : safeProbeDist;
+    const float safeMargin = std::max(24.0f, params.clearanceRadius);
+    const float vaultTriggerDist = std::min(safeProbeDist, std::max(safeMargin * 3.0f, turnRadius * 0.85f));
+    const bool obstacleAhead = !hasLosToGoal || (fwdSample.hit && fwdClearDist < vaultTriggerDist);
+    if (!obstacleAhead) {
+      return std::nullopt;
+    }
+
+    const bool upperCorridorOpen =
+      vaultProbe.vaultArcHitFraction >= 0.65f &&
+      vaultProbe.overTopHitFraction >= 0.55f;
+    const bool canContinueVault =
+      state.vaultTimer > 0.0f &&
+      !hasLosToGoal &&
+      vaultProbe.vaultArcHitFraction >= 0.55f;
+
+    if (!upperCorridorOpen && !canContinueVault) {
+      return std::nullopt;
+    }
+
+    const Flight::Vec3 toGoal = (goalPoint - currentPos).Normalized().value_or(currentDirUnit);
+    Flight::Vec3 horiz{ toGoal.x, toGoal.y, 0.0f };
+    if (horiz.LengthSq() < 1.0e-4f) {
+      horiz = Flight::Vec3{ currentDirUnit.x, currentDirUnit.y, 0.0f };
+    }
+    const Flight::Vec3 unitHoriz = horiz.Normalized().value_or(Flight::Vec3{ 0.0f, 1.0f, 0.0f });
+
+    const float urgency = fwdSample.hit
+      ? std::clamp(1.0f - (fwdClearDist / std::max(64.0f, vaultTriggerDist)), 0.0f, 1.0f)
+      : 0.45f;
+    const float headroomFactor = std::isfinite(vaultProbe.ceilingClearance)
+      ? std::clamp((vaultProbe.ceilingClearance - params.vaultMinCeiling) / 220.0f, 0.25f, 1.0f)
+      : 1.0f;
+    const float pitchDeg = std::clamp(28.0f + 22.0f * urgency * headroomFactor, 26.0f, 50.0f);
+    const float pitchRad = pitchDeg * Flight::kDegToRad;
+    const float cp = std::cos(pitchRad);
+
+    state.vaultTimer = 0.45f;
+    state.dubinsExtendTimer = 0.0f;
+    return Flight::Vec3{
+      unitHoriz.x * cp,
+      unitHoriz.y * cp,
+      std::sin(pitchRad)
+    }.Normalized().value_or(currentDirUnit);
+  }
+
+  // Evaluates Dubins Overshoot / Extension: when the goal is off-axis inside the bird's minimum turning circle,
+  // extends along the clearest forward tangent until the goal exits the turning circle so the bird can execute
+  // a single wide, obstacle-free re-entry turn onto the target.
+  inline std::optional<Flight::Vec3> EvaluateDubinsOvershoot(
+    const Flight::Vec3&                         currentPos,
+    const Flight::Vec3&                         currentDirUnit,
+    const Flight::Vec3&                         goalPoint,
+    bool                                        hasLosToGoal,
+    float                                       probeDistance,
+    const std::array<ProbeSample, kProbeCount>& samples,
+    float                                       turnRadius,
+    const AvoidanceParams&                      params,
+    AvoidanceState&                             state,
+    bool                                        allowDive) noexcept
+  {
+    if (!params.dubinsOvershootEnabled || allowDive || !(turnRadius > 32.0f)) {
+      return std::nullopt;
+    }
+
+    const float effectiveRadius = turnRadius * std::clamp(params.dubinsTurnMargin, 0.7f, 2.0f);
+    const bool insideDeadCircle = IsInsideTurningCircle(currentPos, currentDirUnit, goalPoint, effectiveRadius);
+    const Flight::Vec3 toGoal = (goalPoint - currentPos).Normalized().value_or(currentDirUnit);
+    const float goalAlign = currentDirUnit.Dot(toGoal);
+    const float distToGoal = Flight::Distance(currentPos, goalPoint);
+
+    const ProbeSample& fwdSample = samples[0];
+    const float safeProbeDist = std::max(64.0f, probeDistance);
+    const float fwdClearDist = fwdSample.hit ? (fwdSample.hitFraction * safeProbeDist) : safeProbeDist;
+    const float safeMargin = std::max(24.0f, params.clearanceRadius);
+
+    if (!insideDeadCircle && hasLosToGoal) {
+      state.dubinsExtendTimer = 0.0f;
+      return std::nullopt;
+    }
+
+    const bool forwardBlocked = fwdSample.hit && fwdClearDist < safeMargin * 2.5f;
+    const bool shouldStartExtend =
+      insideDeadCircle &&
+      goalAlign < 0.35f &&
+      (!hasLosToGoal || forwardBlocked || distToGoal > params.diveDistance * 0.85f);
+    const bool shouldContinueExtend =
+      state.dubinsExtendTimer > 0.0f &&
+      insideDeadCircle;
+
+    if (!shouldStartExtend && !shouldContinueExtend) {
+      return std::nullopt;
+    }
+
+    static constexpr std::array<std::size_t, 5> kExtendIndices{ 0, 1, 2, 3, 4 };
+    float bestScore = -std::numeric_limits<float>::infinity();
+    std::optional<Flight::Vec3> bestDir;
+
+    for (const std::size_t idx : kExtendIndices) {
+      const auto& s = samples[idx];
+      const float clearance = s.hit ? std::clamp(s.hitFraction, 0.0f, 1.0f) : 1.0f;
+      const float clearDist = clearance * safeProbeDist;
+      if (s.hit && clearDist < std::max(safeMargin * 2.4f, 110.0f)) {
+        continue;
+      }
+      const Flight::Vec3 dir = s.direction.Normalized().value_or(currentDirUnit);
+      float score = clearance * 1.6f + dir.Dot(currentDirUnit) * 0.55f;
+      if (state.dubinsExtendTimer > 0.0f && state.dubinsExtendDir.LengthSq() > 0.5f) {
+        score += dir.Dot(state.dubinsExtendDir) * 0.45f;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestDir = dir;
+      }
+    }
+
+    if (!bestDir) {
+      state.dubinsExtendTimer = 0.0f;
+      return std::nullopt;
+    }
+
+    state.dubinsExtendDir = *bestDir;
+    if (shouldStartExtend && state.dubinsExtendTimer <= 0.0f) {
+      state.dubinsExtendTimer = 0.55f;
+    }
+    return *bestDir;
+  }
+
+  // Evaluates hybrid mathematical obstacle avoidance:
+  //   1. Ceiling-Aware Vertical Vault (soar over obstacles when sky/ceiling permits)
+  //   2. Dubins Turning-Circle Overshoot & Re-entry (extend cleanly past tight corners/dead-circles)
+  //   3. 15-ray 3D Context Steering with turn-radius corner padding, wall-slide repulsion,
+  //      ground clearance priority, and side-commitment hysteresis.
   inline SteeringOutput EvaluateContextSteering(
     const Flight::Vec3&                         currentPos,
     const Flight::Vec3&                         currentDirUnit,
@@ -246,7 +472,10 @@ export namespace Firebird::Navigation
     float                                       deltaSeconds,
     float                                       groundAltitude = std::numeric_limits<float>::infinity(),
     float                                       distToTarget = std::numeric_limits<float>::infinity(),
-    bool                                        hasDirectLosToTarget = false) noexcept
+    bool                                        hasDirectLosToTarget = false,
+    float                                       birdSpeed = 900.0f,
+    float                                       turnRateDegPerSec = 240.0f,
+    const VerticalVaultProbe&                   vaultProbe = {}) noexcept
   {
     const auto basis = BuildSteeringBasis(currentDirUnit);
     const Flight::Vec3 toGoalRaw = goalPoint - currentPos;
@@ -255,12 +484,23 @@ export namespace Firebird::Navigation
     const float safeProbeDist = std::max(64.0f, probeDistance);
     const bool allowDive = hasDirectLosToTarget && std::isfinite(distToTarget) && distToTarget <= params.diveDistance;
 
-    if (state.commitTimer > 0.0f && deltaSeconds > 0.0f) {
-      state.commitTimer = std::max(0.0f, state.commitTimer - deltaSeconds);
-      if (state.commitTimer <= 0.0f) {
-        state.committedSide = 0;
+    if (deltaSeconds > 0.0f) {
+      if (state.commitTimer > 0.0f) {
+        state.commitTimer = std::max(0.0f, state.commitTimer - deltaSeconds);
+        if (state.commitTimer <= 0.0f) {
+          state.committedSide = 0;
+        }
+      }
+      if (state.vaultTimer > 0.0f) {
+        state.vaultTimer = std::max(0.0f, state.vaultTimer - deltaSeconds);
+      }
+      if (state.dubinsExtendTimer > 0.0f) {
+        state.dubinsExtendTimer = std::max(0.0f, state.dubinsExtendTimer - deltaSeconds);
       }
     }
+
+    const float baseTurnRadius = ComputeTurnRadius(birdSpeed, turnRateDegPerSec);
+    const float avoidTurnRadius = ComputeTurnRadius(birdSpeed, turnRateDegPerSec * std::max(1.0f, params.avoidanceTurnBoost));
 
     const ProbeSample& fwdSample = samples[0];
     const ProbeSample& goalSample = samples[kProbeCount - 1];
@@ -268,27 +508,80 @@ export namespace Firebird::Navigation
     const float goalClearDist = goalSample.hit ? (goalSample.hitFraction * safeProbeDist) : safeProbeDist;
     const float safeMargin = std::max(24.0f, params.clearanceRadius);
 
-    // If line of sight to the active goal/waypoint is clear and neither the forward path nor direct goal ray
-    // is about to clip a close wall, fly directly at the goal (while still respecting ground clearance).
     const float neededClearance = std::min(std::max(0.0f, distToGoal - 32.0f), safeMargin * 2.5f);
     const bool forwardSafe = !fwdSample.hit || fwdClearDist >= neededClearance;
     const bool goalRaySafe = !goalSample.hit || goalClearDist >= std::min(distToGoal, safeMargin * 2.2f);
+    const bool dubinsNeedsExtend =
+      params.dubinsOvershootEnabled &&
+      !allowDive &&
+      distToGoal > params.diveDistance * 0.85f &&
+      basis.forward.Dot(toGoal) < 0.35f &&
+      IsInsideTurningCircle(currentPos, basis.forward, goalPoint, baseTurnRadius * params.dubinsTurnMargin);
 
-    if (hasLosToGoal && forwardSafe && goalRaySafe) {
+    if (hasLosToGoal && forwardSafe && goalRaySafe && !dubinsNeedsExtend) {
       bool floorEnforced = false;
       const Flight::Vec3 safeDir =
         ApplyGroundClearance(toGoal, groundAltitude, distToTarget, hasDirectLosToTarget, params, floorEnforced);
+      state.vaultTimer = 0.0f;
+      state.dubinsExtendTimer = 0.0f;
+      state.activeManeuver = AvoidanceManeuver::None;
       state.activelyAvoiding = floorEnforced;
       state.cachedSteerDir = safeDir;
       state.hasCachedSteer = true;
-      return { safeDir, floorEnforced };
+      return { safeDir, floorEnforced, AvoidanceManeuver::None };
     }
 
-    // Obstacle detected or LOS blocked: score all 15 candidate rays for clearance, openings, and goal alignment.
+    // Layer A: Ceiling-Aware Vertical Vault (soar over obstacle when overhead space permits).
+    if (const auto vaultDir = EvaluateVerticalVault(
+          currentPos,
+          basis.forward,
+          goalPoint,
+          hasLosToGoal,
+          safeProbeDist,
+          samples,
+          vaultProbe,
+          avoidTurnRadius,
+          params,
+          state,
+          allowDive)) {
+      bool floorEnforced = false;
+      const Flight::Vec3 safeVault =
+        ApplyGroundClearance(*vaultDir, groundAltitude, distToTarget, hasDirectLosToTarget, params, floorEnforced);
+      state.activeManeuver = AvoidanceManeuver::VerticalVault;
+      state.activelyAvoiding = true;
+      state.cachedSteerDir = safeVault;
+      state.hasCachedSteer = true;
+      return { safeVault, true, AvoidanceManeuver::VerticalVault };
+    }
+
+    // Layer B: Dubins Turning-Circle Overshoot & Re-entry (extend past tight turn/corner before banking in).
+    if (const auto extendDir = EvaluateDubinsOvershoot(
+          currentPos,
+          basis.forward,
+          goalPoint,
+          hasLosToGoal,
+          safeProbeDist,
+          samples,
+          baseTurnRadius,
+          params,
+          state,
+          allowDive)) {
+      bool floorEnforced = false;
+      const Flight::Vec3 safeExtend =
+        ApplyGroundClearance(*extendDir, groundAltitude, distToTarget, hasDirectLosToTarget, params, floorEnforced);
+      state.activeManeuver = AvoidanceManeuver::DubinsExtend;
+      state.activelyAvoiding = true;
+      state.cachedSteerDir = safeExtend;
+      state.hasCachedSteer = true;
+      return { safeExtend, true, AvoidanceManeuver::DubinsExtend };
+    }
+
+    // Layer C: 15-ray 3D Context Steering with turn-radius corner padding and side commitment.
     const bool forwardBlocked = fwdSample.hit && fwdSample.hitFraction < 0.80f;
     const bool lowToGround = !allowDive && std::isfinite(groundAltitude) &&
                              params.minGroundClearance > 0.0f &&
                              groundAltitude < params.minGroundClearance * 1.8f;
+    const float cornerDangerBand = safeMargin * 2.3f + std::clamp(avoidTurnRadius * 0.16f, 0.0f, 64.0f);
 
     float bestScore = -std::numeric_limits<float>::infinity();
     std::size_t bestIndex = 0;
@@ -302,33 +595,28 @@ export namespace Firebird::Navigation
       const float goalAlign = dir.Dot(toGoal);
       const float fwdAlign = dir.Dot(basis.forward);
 
-      // Strong bonus for deep clear openings (doorways/arches/corners) when forward is blocked.
       float openingBonus = 0.0f;
       if (forwardBlocked && clearance > 0.85f) {
         openingBonus = 0.55f;
       }
 
-      // Strong penalty for directions that immediately hit a wall within clearanceRadius.
       float dangerPenalty = 0.0f;
-      if (s.hit && clearDist < safeMargin * 2.3f) {
-        const float closeness = 1.0f - (clearDist / (safeMargin * 2.3f));
+      if (s.hit && clearDist < cornerDangerBand) {
+        const float closeness = 1.0f - (clearDist / cornerDangerBand);
         dangerPenalty = 2.6f * closeness;
       }
 
-      // Slight vertical restraint so the bird prefers flying through doorways/around pillars
-      // rather than skyrocketing vertically, plus strong downward penalty when close to ground.
       float verticalPenalty = std::abs(dir.Dot(basis.up)) * 0.14f;
       if (lowToGround && dir.z < -0.05f) {
         verticalPenalty += 1.25f * (-dir.z);
       }
 
-      // Side-commitment hysteresis prevents left-right oscillation in front of symmetric obstacles.
       float sideBonus = 0.0f;
       const float sideProj = dir.Dot(basis.right);
       if (state.commitTimer > 0.0f && state.committedSide != 0) {
         const std::int8_t dirSide = sideProj > 0.12f ? 1 : (sideProj < -0.12f ? -1 : 0);
         if (dirSide == state.committedSide) {
-          sideBonus = 0.28f;
+          sideBonus = 0.30f;
         }
       }
 
@@ -349,7 +637,6 @@ export namespace Firebird::Navigation
 
     Flight::Vec3 chosenDir = samples[bestIndex].direction.Normalized().value_or(toGoal);
 
-    // Wall-slide repulsion when very close to a surface right ahead so wingtips clear doorframes/corners.
     if (fwdSample.hit && fwdClearDist < safeMargin * 2.5f) {
       if (const auto normal = fwdSample.hitNormal.Normalized()) {
         const float urgency = std::clamp(1.0f - (fwdClearDist / (safeMargin * 2.5f)), 0.0f, 1.0f);
@@ -364,13 +651,14 @@ export namespace Firebird::Navigation
     const float chosenSideProj = chosenDir.Dot(basis.right);
     if (std::abs(chosenSideProj) > 0.22f) {
       state.committedSide = chosenSideProj > 0.0f ? 1 : -1;
-      state.commitTimer = 0.55f;
+      state.commitTimer = 0.60f;
     }
 
+    state.activeManeuver = AvoidanceManeuver::ContextSteer;
     state.activelyAvoiding = true;
     state.cachedSteerDir = chosenDir;
     state.hasCachedSteer = true;
-    return { chosenDir, true };
+    return { chosenDir, true, AvoidanceManeuver::ContextSteer };
   }
 
   // ---- Pure-Domain NavMesh A* Pathfinder ----

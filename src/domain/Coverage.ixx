@@ -1,11 +1,14 @@
 module;
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 export module Firebird.Coverage;
 
@@ -251,5 +254,306 @@ export namespace Firebird::Coverage
       return false;
     }
     return (now - lastActivityTime) >= static_cast<double>(idlePoolSeconds);
+  }
+
+  // ---- Dreamsleeve-style Smooth Phantom Echoes (pure-domain pose interpolation) ----
+
+  enum class GhostTrailMode : std::uint8_t
+  {
+    Stepped = 0,       // Classic discrete frozen ghost snapshots
+    SmoothPhantom = 1  // Continuous Dreamsleeve-style interpolated trailing phantom echoes
+  };
+
+  struct PoseVec3
+  {
+    float x{ 0.0f };
+    float y{ 0.0f };
+    float z{ 0.0f };
+  };
+
+  inline constexpr PoseVec3 MixVec3(const PoseVec3& a, const PoseVec3& b, float t) noexcept
+  {
+    return {
+      a.x + (b.x - a.x) * t,
+      a.y + (b.y - a.y) * t,
+      a.z + (b.z - a.z) * t
+    };
+  }
+
+  inline float DistanceVec3(const PoseVec3& a, const PoseVec3& b) noexcept
+  {
+    const float dx = b.x - a.x;
+    const float dy = b.y - a.y;
+    const float dz = b.z - a.z;
+    return std::sqrt(dx * dx + dy * dy + dz * dz);
+  }
+
+  struct PoseQuat
+  {
+    float w{ 1.0f };
+    float x{ 0.0f };
+    float y{ 0.0f };
+    float z{ 0.0f };
+  };
+
+  inline PoseQuat NormalizeQuat(const PoseQuat& q) noexcept
+  {
+    const float lenSq = q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z;
+    if (!std::isfinite(lenSq) || lenSq <= 1.0e-12f) {
+      return { 1.0f, 0.0f, 0.0f, 0.0f };
+    }
+    const float inv = 1.0f / std::sqrt(lenSq);
+    return { q.w * inv, q.x * inv, q.y * inv, q.z * inv };
+  }
+
+  // Converts a row-major 3x3 right-handed rotation matrix (Skyrim NiMatrix3 convention: v' = M * v)
+  // into a unit quaternion using Shepperd's numerically stable branch selection.
+  inline PoseQuat Mat3ToQuat(const std::array<float, 9>& m) noexcept
+  {
+    const float trace = m[0] + m[4] + m[8];
+    PoseQuat q{};
+    if (trace > 0.0f) {
+      const float s = std::sqrt(trace + 1.0f) * 2.0f;
+      q.w = 0.25f * s;
+      q.x = (m[7] - m[5]) / s;
+      q.y = (m[2] - m[6]) / s;
+      q.z = (m[3] - m[1]) / s;
+    } else if (m[0] > m[4] && m[0] > m[8]) {
+      const float s = std::sqrt(std::max(1.0e-12f, 1.0f + m[0] - m[4] - m[8])) * 2.0f;
+      q.w = (m[7] - m[5]) / s;
+      q.x = 0.25f * s;
+      q.y = (m[1] + m[3]) / s;
+      q.z = (m[2] + m[6]) / s;
+    } else if (m[4] > m[8]) {
+      const float s = std::sqrt(std::max(1.0e-12f, 1.0f + m[4] - m[0] - m[8])) * 2.0f;
+      q.w = (m[2] - m[6]) / s;
+      q.x = (m[1] + m[3]) / s;
+      q.y = 0.25f * s;
+      q.z = (m[5] + m[7]) / s;
+    } else {
+      const float s = std::sqrt(std::max(1.0e-12f, 1.0f + m[8] - m[0] - m[4])) * 2.0f;
+      q.w = (m[3] - m[1]) / s;
+      q.x = (m[2] + m[6]) / s;
+      q.y = (m[5] + m[7]) / s;
+      q.z = 0.25f * s;
+    }
+    return NormalizeQuat(q);
+  }
+
+  // Converts a unit quaternion back to a row-major 3x3 rotation matrix (Skyrim NiMatrix3 convention).
+  inline std::array<float, 9> QuatToMat3(const PoseQuat& rawQ) noexcept
+  {
+    const PoseQuat q = NormalizeQuat(rawQ);
+    const float xx = q.x * q.x;
+    const float yy = q.y * q.y;
+    const float zz = q.z * q.z;
+    const float xy = q.x * q.y;
+    const float xz = q.x * q.z;
+    const float yz = q.y * q.z;
+    const float wx = q.w * q.x;
+    const float wy = q.w * q.y;
+    const float wz = q.w * q.z;
+    return {
+      1.0f - 2.0f * (yy + zz), 2.0f * (xy - wz),        2.0f * (xz + wy),
+      2.0f * (xy + wz),        1.0f - 2.0f * (xx + zz), 2.0f * (yz - wx),
+      2.0f * (xz - wy),        2.0f * (yz + wx),        1.0f - 2.0f * (xx + yy)
+    };
+  }
+
+  // Shortest-arc spherical linear interpolation (handles antipodal hemisphere flip cleanly).
+  inline PoseQuat SlerpQuat(const PoseQuat& rawA, const PoseQuat& rawB, float t) noexcept
+  {
+    const float clamped = std::clamp(t, 0.0f, 1.0f);
+    const PoseQuat a = NormalizeQuat(rawA);
+    PoseQuat b = NormalizeQuat(rawB);
+
+    float dot = a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z;
+    if (dot < 0.0f) {
+      b = { -b.w, -b.x, -b.y, -b.z };
+      dot = -dot;
+    }
+
+    if (dot > 0.9995f) {
+      return NormalizeQuat({
+        a.w + (b.w - a.w) * clamped,
+        a.x + (b.x - a.x) * clamped,
+        a.y + (b.y - a.y) * clamped,
+        a.z + (b.z - a.z) * clamped
+      });
+    }
+
+    const float theta0 = std::acos(std::clamp(dot, -1.0f, 1.0f));
+    const float sinTheta0 = std::sin(theta0);
+    if (std::abs(sinTheta0) < 1.0e-6f) {
+      return a;
+    }
+    const float theta = theta0 * clamped;
+    const float s0 = std::sin(theta0 - theta) / sinTheta0;
+    const float s1 = std::sin(theta) / sinTheta0;
+    return NormalizeQuat({
+      a.w * s0 + b.w * s1,
+      a.x * s0 + b.x * s1,
+      a.y * s0 + b.y * s1,
+      a.z * s0 + b.z * s1
+    });
+  }
+
+  struct PoseTransform
+  {
+    PoseVec3 position{};
+    PoseQuat rotation{};
+    float    scale{ 1.0f };
+    bool     hidden{ false };
+  };
+
+  struct PoseBound
+  {
+    PoseVec3 center{};
+    float    radius{ 0.0f };
+  };
+
+  // Conservative culling sphere enclosing both bounding spheres (Dreamsleeve Playback::Motion::Cover).
+  inline PoseBound CoverBound(const PoseBound& a, const PoseBound& b) noexcept
+  {
+    const PoseVec3 center = MixVec3(a.center, b.center, 0.5f);
+    const float radius = std::max(a.radius, b.radius) + DistanceVec3(a.center, b.center) * 0.5f;
+    return { center, radius };
+  }
+
+  struct PoseSample
+  {
+    double                     timestamp{ 0.0 };
+    std::vector<PoseTransform> nodes;
+    std::vector<PoseBound>     bounds;
+  };
+
+  inline PoseSample InterpolatePose(const PoseSample& a, const PoseSample& b, float t)
+  {
+    const float u = std::clamp(t, 0.0f, 1.0f);
+    PoseSample out;
+    out.timestamp = a.timestamp + (b.timestamp - a.timestamp) * static_cast<double>(u);
+
+    const std::size_t nodeCount = std::min(a.nodes.size(), b.nodes.size());
+    out.nodes.resize(nodeCount);
+    for (std::size_t i = 0; i < nodeCount; ++i) {
+      const auto& lhs = a.nodes[i];
+      const auto& rhs = b.nodes[i];
+      out.nodes[i] = PoseTransform{
+        .position = MixVec3(lhs.position, rhs.position, u),
+        .rotation = SlerpQuat(lhs.rotation, rhs.rotation, u),
+        .scale = lhs.scale + (rhs.scale - lhs.scale) * u,
+        .hidden = u < 1.0f ? lhs.hidden : rhs.hidden
+      };
+    }
+
+    const std::size_t boundCount = std::min(a.bounds.size(), b.bounds.size());
+    out.bounds.resize(boundCount);
+    for (std::size_t i = 0; i < boundCount; ++i) {
+      out.bounds[i] = CoverBound(a.bounds[i], b.bounds[i]);
+    }
+    return out;
+  }
+
+  // Ring buffer of live bird node poses sampled at arbitrary trailing delays for smooth phantom echoes.
+  class PoseHistory
+  {
+  public:
+    static constexpr std::size_t kDefaultMaxSamples = 96;
+
+    explicit PoseHistory(std::size_t maxSamples = kDefaultMaxSamples, double retentionSeconds = 1.5) noexcept
+      : maxSamples_(std::max<std::size_t>(2, maxSamples))
+      , retentionSeconds_(std::max(0.1, retentionSeconds))
+    {}
+
+    void Clear() noexcept
+    {
+      samples_.clear();
+    }
+
+    [[nodiscard]] bool Empty() const noexcept { return samples_.empty(); }
+    [[nodiscard]] std::size_t Size() const noexcept { return samples_.size(); }
+    [[nodiscard]] double FirstTimestamp() const noexcept { return samples_.empty() ? 0.0 : samples_.front().timestamp; }
+    [[nodiscard]] double LastTimestamp() const noexcept { return samples_.empty() ? 0.0 : samples_.back().timestamp; }
+
+    void Push(PoseSample sample)
+    {
+      if (!std::isfinite(sample.timestamp)) {
+        return;
+      }
+      if (!samples_.empty()) {
+        // Guard against non-monotonic timestamps or topology changes.
+        if (sample.timestamp < samples_.back().timestamp ||
+            sample.nodes.size() != samples_.back().nodes.size()) {
+          samples_.clear();
+        } else if (sample.timestamp <= samples_.back().timestamp + 1.0e-6) {
+          samples_.back() = std::move(sample);
+          return;
+        }
+      }
+      samples_.push_back(std::move(sample));
+      const double cutoff = samples_.back().timestamp - retentionSeconds_;
+      while (samples_.size() > 2 && samples_[1].timestamp < cutoff) {
+        samples_.pop_front();
+      }
+      while (samples_.size() > maxSamples_) {
+        samples_.pop_front();
+      }
+    }
+
+    [[nodiscard]] std::optional<PoseSample> SampleAt(double targetTime) const
+    {
+      if (samples_.empty() || !std::isfinite(targetTime)) {
+        return std::nullopt;
+      }
+      if (samples_.size() == 1 || targetTime <= samples_.front().timestamp) {
+        return samples_.front();
+      }
+      if (targetTime >= samples_.back().timestamp) {
+        return samples_.back();
+      }
+      for (std::size_t i = 1; i < samples_.size(); ++i) {
+        const auto& a = samples_[i - 1];
+        const auto& b = samples_[i];
+        if (targetTime <= b.timestamp) {
+          const double span = b.timestamp - a.timestamp;
+          const float t = span > 1.0e-7 ? static_cast<float>((targetTime - a.timestamp) / span) : 1.0f;
+          return InterpolatePose(a, b, t);
+        }
+      }
+      return samples_.back();
+    }
+
+  private:
+    std::size_t            maxSamples_;
+    double                 retentionSeconds_;
+    std::deque<PoseSample> samples_;
+  };
+
+  // Smooth birth ramp so trailing phantom echoes emerge softly out of the bird instead of popping in.
+  inline float EchoBirthRamp(double birdAgeSeconds, float delaySeconds) noexcept
+  {
+    if (delaySeconds <= 1.0e-4f) {
+      return 1.0f;
+    }
+    if (birdAgeSeconds <= 0.0) {
+      return 0.0f;
+    }
+    return std::clamp(static_cast<float>(birdAgeSeconds / static_cast<double>(delaySeconds)), 0.0f, 1.0f);
+  }
+
+  // Samples visual appearance for smooth trailing echo index `echoIndex` out of `echoCount`
+  // with optional alpha multiplier (birth ramp * coast-out fade).
+  inline SampledLook SampleSmoothPhantomLook(
+    const CoolingGradient& gradient,
+    std::uint32_t          echoIndex,
+    std::uint32_t          echoCount,
+    float                  alphaScale) noexcept
+  {
+    const float denom = static_cast<float>(std::max<std::uint32_t>(1u, echoCount) + 1u);
+    const float progress = std::clamp(static_cast<float>(echoIndex + 1u) / denom, 0.0f, 1.0f);
+    auto look = SampleCoolingGradient(gradient, progress);
+    const float clampedScale = std::isfinite(alphaScale) ? std::clamp(alphaScale, 0.0f, 1.0f) : 0.0f;
+    look.opacity = ObjectFadeOpacity(look.opacity * clampedScale);
+    return look;
   }
 }

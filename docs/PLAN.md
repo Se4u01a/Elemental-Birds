@@ -152,7 +152,20 @@
   - `FirebirdSpell.esp` содержит `MODL = Magic\IceHazard01.nif` в `0x01000834`, проходит `BuildEsp.py --check` и `espscan.py`;
   - `.\tools\Dev.ps1 check` проходит с кодом 0 (нуль предупреждений `/W4 /WX`, все авто-инварианты и 4 набора тестов).
 
-### 7.5b. Второй вариант плавного полёта (в духе `Dreamsleeve`) и математическая полировка облёта препятствий
-- **Статус:** `TODO`
+### 7.5b. Плавные фантомы-эхо (в духе `Dreamsleeve`), 2-е варианты заклинаний и математический облёт (Vertical Vault + Dubins Overshoot)
+- **Статус:** `DONE`
 - **Зависимости:** `7.5a`
-- **Цель:** после согласования с пользователем дизайна (плавный интерполируемый фантом/полёт без дискретных «ступенек» по мотивам `Dreamsleeve` + выбранный алгоритм математического облёта препятствий — вертикальный перелёт при свободном потолке и/или Dubins-облёт с перелётом и чистым доворотом) спроектировать, реализовать, покрыть unit-тестами и задеплоить.
+- **Цель:** реализовать второй режим 3D-шлейфа — непрерывные плавные фантомы-эхо с кольцевым буфером поз и покадровой интерполяцией (`lerp`/`slerp`, консервативные bounds, `previousWorld` без строба TAA, мягкое рождение и пост-ударное растворение), добавить 2-е игровые заклинания (`Firebird (Smooth)` и `Frost Owl (Smooth)`) и усилить математику облёта препятствий двумя слоями: потолочным перелётом (**Vertical Vault**) при свободном потолке и кинематическим **Dubins Overshoot & Re-Entry** по радиусу разворота $R_{\min} = v / \omega_{\max}$.
+- **Изменения:**
+  - `src/domain/Coverage.ixx`: `GhostTrailMode` (`Stepped` / `SmoothPhantom`), `PoseQuat` (`Mat3ToQuat` по Шепперду, `QuatToMat3`, shortest-arc `SlerpQuat`), `CoverBound`, `PoseSample`, `InterpolatePose`, кольцевой буфер `PoseHistory`, `EchoBirthRamp`, `SampleSmoothPhantomLook`;
+  - `src/domain/Navigation.ixx`: `AvoidanceManeuver`, `VerticalVaultProbe`, `ComputeTurnRadius`, `IsInsideTurningCircle`, `EvaluateVerticalVault`, `EvaluateDubinsOvershoot`, интеграция в `EvaluateContextSteering` + turn-radius padding углов;
+  - `src/domain/Config.ixx`: поля `ghostTrail.{mode,phantomCount,phantomBaseDelay,phantomDelayStep,phantomFadeOut}` и `avoidance.{verticalVaultEnabled,vaultMinCeiling,dubinsOvershootEnabled,dubinsTurnMargin}` с парсингом, валидацией и сериализацией;
+  - `src/SilhouettePool.ixx`: `PhantomOwner`, `GhostSlot::ApplyInterpolatedPose`, `PhantomTrailRecord`, `UpdateSmoothPhantom` и пост-ударное долетание/затухание в `Tick`;
+  - `src/ObstacleAvoidance.ixx` и `src/BirdRuntime.ixx`: 3 лёгких луча Vertical Vault под единым `BSReadLockGuard`, передача `turnRateDegPerSec`, ветвление `SmoothPhantom` (каждый кадр без `GhostCadence`) vs `Stepped`;
+  - `src/SettingsMenu.ixx`: секция `Vertical Vault & Dubins Overshoot` и переключатель `Stepped` / `SmoothPhantom` с ползунками фантомов в SKSE Menu Framework;
+  - `tools/BuildEsp.py` + `content/FirebirdSpell.esp` (24 записи, ESL `0x0200`): добавлены `FirebirdSmoothProj`/`Effect`/`Spell` (`0x01000840..0x01000843`, «Firebird (Smooth)») и `FrostOwlSmoothProj`/`Effect`/`Spell` (`0x01000850..0x01000853`, «Frost Owl (Smooth)») без изменения `0x800..0x834`;
+  - `config/Firebird/FirebirdSpell.json` + unit-тесты (`CoverageTests`, `NavigationTests`, `ConfigTests`).
+- **Критерии приёмки:**
+  - Все 4 набора нативных unit-тестов (`FlightMathTests`, `CoverageTests`, `NavigationTests`, `ConfigTests`, включая проверку боевого `FirebirdSpell.json` на 4 профиля) проходят с кодом 0;
+  - `FirebirdSpell.esp` (24 записи, ESL `0x0200`) проходит `BuildEsp.py --check`, `espscan.py` и `CheckInvariants.py`;
+  - `.\tools\Dev.ps1 check` и `.\tools\Dev.ps1 build -Diagnostics` проходят с кодом 0 под `/W4 /WX`.

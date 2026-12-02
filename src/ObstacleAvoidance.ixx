@@ -490,6 +490,7 @@ export namespace Firebird::ObstacleAvoidance
     const Flight::Vec3&                birdPos,
     const Flight::Vec3&                birdDirUnit,
     float                              birdSpeed,
+    float                              turnRateDegPerSec,
     const Flight::Vec3&                targetFeetPos,
     const Flight::Vec3&                rawAimPoint,
     const Navigation::AvoidanceParams& params,
@@ -601,13 +602,15 @@ export namespace Firebird::ObstacleAvoidance
     const Flight::Vec3 goalPoint = activeWaypoint.value_or(rawAimPoint);
     const Flight::Vec3 goalDir = (goalPoint - birdPos).Normalized().value_or(birdDirUnit);
 
-    // 3. Layer 1: Cast 15-ray 3D feeler fan (plus active waypoint LOS) under a single Havok read lock.
+    // 3. Layer 1: Cast 15-ray 3D feeler fan + 3 lightweight Vertical Vault probes (plus active waypoint LOS)
+    // under a single Havok read lock.
     const float dynamicLookAhead = std::clamp(
       std::max(params.probeDistance, birdSpeed * 0.42f),
       params.probeDistance,
       std::max(params.probeDistance, 900.0f));
     const auto probeDirs = Navigation::BuildProbeDirections(birdDirUnit, goalDir);
     std::array<Navigation::ProbeSample, Navigation::kProbeCount> samples{};
+    Navigation::VerticalVaultProbe vaultProbe{};
     bool hasLosToGoal = hasDirectLos;
     {
       RE::BSReadLockGuard lock{ world->worldLock };
@@ -630,6 +633,47 @@ export namespace Firebird::ObstacleAvoidance
           .hit = hit.hit
         };
       }
+
+      if (params.verticalVaultEnabled) {
+        const float maxCeilingProbe = std::max(420.0f, params.vaultMinCeiling + 220.0f);
+        const Flight::Vec3 ceilEnd{ birdPos.x, birdPos.y, birdPos.z + maxCeilingProbe };
+        const auto ceilHit = detail::CastWorldRayLocked(world, birdPos, ceilEnd, projectile, shooter, target);
+        vaultProbe.ceilingClearance =
+          ceilHit.hit ? (ceilHit.fraction * maxCeilingProbe) : std::numeric_limits<float>::infinity();
+        vaultProbe.hasVaultSample = true;
+
+        if (vaultProbe.ceilingClearance >= params.vaultMinCeiling) {
+          Flight::Vec3 horizGoal{ goalDir.x, goalDir.y, 0.0f };
+          if (horizGoal.LengthSq() < 1.0e-4f) {
+            horizGoal = Flight::Vec3{ birdDirUnit.x, birdDirUnit.y, 0.0f };
+          }
+          const Flight::Vec3 unitHoriz = horizGoal.Normalized().value_or(Flight::Vec3{ 0.0f, 1.0f, 0.0f });
+          constexpr float kVaultArcCos = 0.78801075f;  // cos(38 deg)
+          constexpr float kVaultArcSin = 0.61566148f;  // sin(38 deg)
+          const Flight::Vec3 arcDir{
+            unitHoriz.x * kVaultArcCos,
+            unitHoriz.y * kVaultArcCos,
+            kVaultArcSin
+          };
+          const auto arcHit = detail::CastWorldRayLocked(
+            world, birdPos, birdPos + arcDir * dynamicLookAhead, projectile, shooter, target);
+          vaultProbe.vaultArcHitFraction = arcHit.hit ? arcHit.fraction : 1.0f;
+
+          const float availableLift = std::isfinite(vaultProbe.ceilingClearance)
+            ? (vaultProbe.ceilingClearance - 48.0f)
+            : 185.0f;
+          const float vaultLift = std::clamp(availableLift, 96.0f, 190.0f);
+          const float overTopLen = std::min(std::max(140.0f, distToTarget), dynamicLookAhead * 1.15f);
+          const Flight::Vec3 liftedOrigin{ birdPos.x, birdPos.y, birdPos.z + vaultLift };
+          const Flight::Vec3 liftedEnd{
+            birdPos.x + unitHoriz.x * overTopLen,
+            birdPos.y + unitHoriz.y * overTopLen,
+            birdPos.z + vaultLift
+          };
+          const auto topHit = detail::CastWorldRayLocked(world, liftedOrigin, liftedEnd, projectile, shooter, target);
+          vaultProbe.overTopHitFraction = topHit.hit ? topHit.fraction : 1.0f;
+        }
+      }
     }
 
     const auto steering = Navigation::EvaluateContextSteering(
@@ -644,7 +688,10 @@ export namespace Firebird::ObstacleAvoidance
       params.probeInterval,
       groundAltitude,
       distToTarget,
-      hasDirectLos);
+      hasDirectLos,
+      birdSpeed,
+      turnRateDegPerSec,
+      vaultProbe);
 
     if (steering.avoiding) {
       return { steering.direction, true };

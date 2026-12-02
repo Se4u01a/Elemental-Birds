@@ -444,8 +444,21 @@ namespace Firebird::Silhouettes
       Coverage::CoolingGradient gradient{};
     };
 
-    std::optional<Active>  active;
-    std::optional<Applied> applied;
+    struct PhantomOwner
+    {
+      std::uint32_t birdHandle{ 0 };
+      std::uint32_t echoIndex{ 0 };
+      bool          initializedPose{ false };
+    };
+
+    std::optional<Active>       active;
+    std::optional<PhantomOwner> phantomOwner;
+    std::optional<Applied>      applied;
+
+    [[nodiscard]] bool IsOccupied() const noexcept
+    {
+      return active.has_value() || phantomOwner.has_value();
+    }
 
     GhostSlot() = default;
     GhostSlot(const GhostSlot&) = delete;
@@ -468,6 +481,7 @@ namespace Firebird::Silhouettes
       }
       parent.reset();
       active.reset();
+      phantomOwner.reset();
       applied.reset();
     }
 
@@ -540,6 +554,80 @@ namespace Firebird::Silhouettes
         surface.material->rimLightPower = look.rimPower;
       }
     }
+
+    // Dreamsleeve-style continuous pose application: updates previousWorld from last rendered world
+    // (preventing TAA motion-vector strobe), writes interpolated world/bounds, reconciles locals,
+    // resets skinning frameID, and attaches to the live scene parent.
+    bool ApplyInterpolatedPose(
+      const Coverage::PoseSample&  sample,
+      RE::NiNode&                  attachParent,
+      const Coverage::SampledLook& look)
+    {
+      if (!root) {
+        return false;
+      }
+
+      const bool firstPose = !phantomOwner || !phantomOwner->initializedPose;
+      for (const auto& slot : nodes) {
+        if (!slot.target || slot.sourceIndex >= sample.nodes.size()) {
+          return false;
+        }
+        const auto& pose = sample.nodes[slot.sourceIndex];
+        auto& target = *slot.target;
+
+        RE::NiTransform nextWorld{};
+        nextWorld.translate = { pose.position.x, pose.position.y, pose.position.z };
+        nextWorld.scale = pose.scale;
+        const auto m = Coverage::QuatToMat3(pose.rotation);
+        nextWorld.rotate.entry[0][0] = m[0];
+        nextWorld.rotate.entry[0][1] = m[1];
+        nextWorld.rotate.entry[0][2] = m[2];
+        nextWorld.rotate.entry[1][0] = m[3];
+        nextWorld.rotate.entry[1][1] = m[4];
+        nextWorld.rotate.entry[1][2] = m[5];
+        nextWorld.rotate.entry[2][0] = m[6];
+        nextWorld.rotate.entry[2][1] = m[7];
+        nextWorld.rotate.entry[2][2] = m[8];
+
+        target.previousWorld = firstPose ? nextWorld : target.world;
+        target.world = nextWorld;
+
+        if (slot.sourceIndex < sample.bounds.size()) {
+          const auto& b = sample.bounds[slot.sourceIndex];
+          target.worldBound.center = { b.center.x, b.center.y, b.center.z };
+          target.worldBound.radius = b.radius;
+        }
+
+        const bool hidden = slot.hidden || (!slot.ignoreSourceHidden && pose.hidden);
+        target.GetFlags().set(hidden, Flag::kHidden);
+      }
+
+      ReconcileLocals();
+      for (auto* skin : skins) {
+        skin->frameID = (std::numeric_limits<std::uint32_t>::max)();
+      }
+
+      ApplyLook(look);
+
+      if (parent.get() != &attachParent || root->parent != &attachParent) {
+        if (parent && root->parent == parent.get()) {
+          parent->DetachChild(root.get());
+        }
+        parent.reset(&attachParent);
+        parent->AttachChild(root.get(), true);
+        if (root->parent != parent.get()) {
+          Detach();
+          return false;
+        }
+      }
+
+      const bool hideInvisible = look.opacity <= 0.002f;
+      root->GetFlags().set(hideInvisible, Flag::kHidden);
+      if (phantomOwner) {
+        phantomOwner->initializedPose = true;
+      }
+      return true;
+    }
   };
 
   struct ProjectilePool
@@ -552,7 +640,7 @@ namespace Firebird::Silhouettes
     [[nodiscard]] bool HasActive() const noexcept
     {
       return std::any_of(slots.begin(), slots.end(), [](const GhostSlot& slot) {
-        return slot.active.has_value();
+        return slot.IsOccupied();
       });
     }
 
@@ -560,11 +648,22 @@ namespace Firebird::Silhouettes
     {
       std::size_t count = 0;
       for (const auto& slot : slots) {
-        if (slot.active) {
+        if (slot.IsOccupied()) {
           ++count;
         }
       }
       return count;
+    }
+
+    void DetachPhantomsForBird(std::uint32_t birdHandle, std::uint32_t minEchoIndex = 0) noexcept
+    {
+      for (auto& slot : slots) {
+        if (slot.phantomOwner &&
+            slot.phantomOwner->birdHandle == birdHandle &&
+            slot.phantomOwner->echoIndex >= minEchoIndex) {
+          slot.Detach();
+        }
+      }
     }
 
     [[nodiscard]] bool Matches(const std::vector<RE::NiAVObject*>& liveNodes) const
@@ -766,7 +865,7 @@ namespace Firebird::Silhouettes
         return false;
       }
       const auto found = std::find_if(slots.begin(), slots.end(), [](const GhostSlot& slot) {
-        return !slot.active.has_value();
+        return !slot.IsOccupied();
       });
       if (found == slots.end()) {
         return false;
@@ -852,6 +951,34 @@ namespace Firebird::Silhouettes
       return true;
     }
   };
+
+  Coverage::PoseSample CapturePoseSample(const std::vector<RE::NiAVObject*>& liveNodes, double timestamp)
+  {
+    Coverage::PoseSample sample;
+    sample.timestamp = timestamp;
+    sample.nodes.resize(liveNodes.size());
+    sample.bounds.resize(liveNodes.size());
+    for (std::size_t i = 0; i < liveNodes.size(); ++i) {
+      const auto& src = *liveNodes[i];
+      const auto& r = src.world.rotate.entry;
+      const std::array<float, 9> mat{
+        r[0][0], r[0][1], r[0][2],
+        r[1][0], r[1][1], r[1][2],
+        r[2][0], r[2][1], r[2][2]
+      };
+      sample.nodes[i] = Coverage::PoseTransform{
+        .position = { src.world.translate.x, src.world.translate.y, src.world.translate.z },
+        .rotation = Coverage::Mat3ToQuat(mat),
+        .scale = src.world.scale,
+        .hidden = src.GetFlags().all(Flag::kHidden)
+      };
+      sample.bounds[i] = Coverage::PoseBound{
+        .center = { src.worldBound.center.x, src.worldBound.center.y, src.worldBound.center.z },
+        .radius = src.worldBound.radius
+      };
+    }
+    return sample;
+  }
 }
 
 export namespace Firebird::Silhouettes
@@ -914,6 +1041,7 @@ export namespace Firebird::Silhouettes
 
     void Reset()
     {
+      phantoms_.clear();
       pools_.clear();
       white_.reset();
       scratchNodes_.clear();
@@ -921,9 +1049,72 @@ export namespace Firebird::Silhouettes
 
     void Tick(double now, float idlePoolSeconds)
     {
+      // Advance smooth phantom records: active birds will refresh `updatedThisFrame` in EmitGhostTrails;
+      // detached/detonated birds coast smoothly forward through their recorded pose buffer and fade out.
+      for (auto it = phantoms_.begin(); it != phantoms_.end();) {
+        const std::uint32_t birdHandle = it->first;
+        auto& rec = it->second;
+
+        const auto poolIt = pools_.find(rec.baseProjectileId);
+        if (poolIt == pools_.end()) {
+          it = phantoms_.erase(it);
+          continue;
+        }
+
+        if (rec.updatedThisFrame) {
+          rec.updatedThisFrame = false;
+          poolIt->second.lastActivityTime = now;
+          ++it;
+          continue;
+        }
+
+        const float coastElapsed = static_cast<float>(now - rec.lastUpdatedTime);
+        if (!rec.attachParent || rec.fadeOut <= 0.0f || coastElapsed >= rec.fadeOut) {
+          poolIt->second.DetachPhantomsForBird(birdHandle);
+          it = phantoms_.erase(it);
+          continue;
+        }
+
+        const float coastFade = std::clamp(1.0f - (coastElapsed / rec.fadeOut), 0.0f, 1.0f);
+        bool anyRendered = false;
+        for (auto& slot : poolIt->second.slots) {
+          if (!slot.phantomOwner || slot.phantomOwner->birdHandle != birdHandle) {
+            continue;
+          }
+          const std::uint32_t k = slot.phantomOwner->echoIndex;
+          const float delay = rec.baseDelay + rec.delayStep * static_cast<float>(k);
+          const auto sample = rec.history.SampleAt(now - static_cast<double>(delay));
+          if (!sample) {
+            slot.Detach();
+            continue;
+          }
+          const float birthRamp = Coverage::EchoBirthRamp(rec.lastUpdatedTime - rec.bornTime, delay);
+          const auto look = Coverage::SampleSmoothPhantomLook(
+            rec.gradient,
+            k,
+            rec.echoCount,
+            birthRamp * coastFade);
+          if (slot.ApplyInterpolatedPose(*sample, *rec.attachParent, look)) {
+            anyRendered = true;
+          }
+        }
+
+        if (anyRendered) {
+          poolIt->second.lastActivityTime = now;
+          ++it;
+        } else {
+          poolIt->second.DetachPhantomsForBird(birdHandle);
+          it = phantoms_.erase(it);
+        }
+      }
+
       for (auto& [formId, pool] : pools_) {
         bool anyActive = false;
         for (auto& ghost : pool.slots) {
+          if (ghost.phantomOwner) {
+            anyActive = true;
+            continue;
+          }
           if (!ghost.active) {
             continue;
           }
@@ -992,7 +1183,7 @@ export namespace Firebird::Silhouettes
       }
 
       const bool hasFreeSlot = std::any_of(pool.slots.begin(), pool.slots.end(), [](const GhostSlot& slot) {
-        return !slot.active.has_value();
+        return !slot.IsOccupied();
       });
 
       if (!hasFreeSlot &&
@@ -1011,6 +1202,138 @@ export namespace Firebird::Silhouettes
       }
 
       return pool.Spawn(*liveRoot, scratchNodes_, now, lifetime, gradient);
+    }
+
+    // Updates continuous Dreamsleeve-style trailing phantom echoes for a live projectile every frame.
+    bool UpdateSmoothPhantom(
+      std::uint32_t                    birdHandle,
+      RE::FormID                       baseProjectileId,
+      RE::NiNode*                      liveRoot,
+      double                           now,
+      std::uint32_t                    echoCount,
+      float                            baseDelay,
+      float                            delayStep,
+      float                            fadeOut,
+      std::size_t                      profilePoolSlots,
+      const Coverage::CoolingGradient& gradient,
+      std::size_t                      totalSlotCap,
+      Coverage::CloneBudget&           frameBudget)
+    {
+      if (!installed || !liveRoot || !liveRoot->parent || echoCount == 0 || profilePoolSlots == 0) {
+        return false;
+      }
+
+      if (!Collect(liveRoot, scratchNodes_) || scratchNodes_.empty()) {
+        return false;
+      }
+
+      auto& pool = pools_[baseProjectileId];
+      if (pool.topology.empty()) {
+        pool.InitializeTopology(scratchNodes_, now);
+      } else if (!pool.Matches(scratchNodes_)) {
+        if (pool.HasActive()) {
+          return false;
+        }
+        pool.InitializeTopology(scratchNodes_, now);
+      }
+
+      if (pool.permanentlyUnsupported) {
+        return false;
+      }
+
+      const auto [recIt, inserted] = phantoms_.try_emplace(birdHandle);
+      auto& rec = recIt->second;
+      if (inserted || rec.baseProjectileId != baseProjectileId) {
+        if (!inserted) {
+          if (const auto oldPoolIt = pools_.find(rec.baseProjectileId); oldPoolIt != pools_.end()) {
+            oldPoolIt->second.DetachPhantomsForBird(birdHandle);
+          }
+        }
+        const double maxDelay =
+          static_cast<double>(baseDelay) + static_cast<double>(delayStep) * static_cast<double>(echoCount);
+        rec.baseProjectileId = baseProjectileId;
+        rec.history = Coverage::PoseHistory(Coverage::PoseHistory::kDefaultMaxSamples, std::max(1.2, maxDelay + 0.8));
+        rec.bornTime = now;
+      }
+
+      rec.echoCount = echoCount;
+      rec.baseDelay = baseDelay;
+      rec.delayStep = delayStep;
+      rec.fadeOut = fadeOut;
+      rec.gradient = gradient;
+      rec.lastUpdatedTime = now;
+      rec.updatedThisFrame = true;
+      rec.attachParent.reset(liveRoot->parent);
+      rec.history.Push(CapturePoseSample(scratchNodes_, now));
+
+      // Release excess echoes if echoCount was reduced dynamically in SMF.
+      pool.DetachPhantomsForBird(birdHandle, echoCount);
+
+      const std::size_t effectivePoolCap = std::max<std::size_t>(profilePoolSlots, static_cast<std::size_t>(echoCount));
+      bool anyUpdated = false;
+      for (std::uint32_t k = 0; k < echoCount; ++k) {
+        GhostSlot* owned = nullptr;
+        for (auto& slot : pool.slots) {
+          if (slot.phantomOwner &&
+              slot.phantomOwner->birdHandle == birdHandle &&
+              slot.phantomOwner->echoIndex == k) {
+            owned = &slot;
+            break;
+          }
+        }
+
+        if (!owned) {
+          for (auto& slot : pool.slots) {
+            if (!slot.IsOccupied()) {
+              owned = &slot;
+              break;
+            }
+          }
+        }
+
+        if (!owned &&
+            pool.slots.size() < effectivePoolCap &&
+            TotalSlotCount() < totalSlotCap &&
+            frameBudget.CanClone()) {
+          EnsureWhiteTexture();
+          const auto started = std::chrono::steady_clock::now();
+          const bool grew = pool.Grow(*liveRoot, scratchNodes_, white_);
+          const double elapsedMs =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+          frameBudget.RecordClone(elapsedMs);
+          if (grew && !pool.slots.empty()) {
+            owned = &pool.slots.back();
+          }
+        }
+
+        if (!owned) {
+          continue;
+        }
+
+        if (!owned->phantomOwner) {
+          owned->phantomOwner = GhostSlot::PhantomOwner{
+            .birdHandle = birdHandle,
+            .echoIndex = k,
+            .initializedPose = false
+          };
+        }
+
+        const float delay = baseDelay + delayStep * static_cast<float>(k);
+        const auto sample = rec.history.SampleAt(now - static_cast<double>(delay));
+        if (!sample) {
+          continue;
+        }
+        const float birthRamp = Coverage::EchoBirthRamp(now - rec.bornTime, delay);
+        const auto look = Coverage::SampleSmoothPhantomLook(gradient, k, echoCount, birthRamp);
+        if (owned->ApplyInterpolatedPose(*sample, *liveRoot->parent, look)) {
+          anyUpdated = true;
+        }
+      }
+
+      if (anyUpdated) {
+        pool.lastActivityTime = now;
+      }
+      return anyUpdated;
     }
 
     [[nodiscard]] std::size_t TotalSlotCount() const noexcept
@@ -1050,8 +1373,24 @@ export namespace Firebird::Silhouettes
       }
     }
 
-    std::unordered_map<RE::FormID, ProjectilePool> pools_;
-    RE::NiPointer<RE::NiSourceTexture>             white_;
-    std::vector<RE::NiAVObject*>                   scratchNodes_;
+    struct PhantomTrailRecord
+    {
+      RE::FormID                baseProjectileId{ 0 };
+      Coverage::PoseHistory     history{};
+      double                    bornTime{ 0.0 };
+      double                    lastUpdatedTime{ 0.0 };
+      std::uint32_t             echoCount{ 3 };
+      float                     baseDelay{ 0.045f };
+      float                     delayStep{ 0.050f };
+      float                     fadeOut{ 0.30f };
+      Coverage::CoolingGradient gradient{};
+      RE::NiPointer<RE::NiNode> attachParent{};
+      bool                      updatedThisFrame{ false };
+    };
+
+    std::unordered_map<RE::FormID, ProjectilePool>       pools_;
+    std::unordered_map<std::uint32_t, PhantomTrailRecord> phantoms_;
+    RE::NiPointer<RE::NiSourceTexture>                   white_;
+    std::vector<RE::NiAVObject*>                         scratchNodes_;
   };
 }

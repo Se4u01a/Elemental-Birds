@@ -1,5 +1,7 @@
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -218,14 +220,23 @@ namespace
     orig.fireTrail.stepDistance = 125.0f;
     orig.fireTrail.maxDrops = 18u;
     orig.ghostTrail.enabled = true;
+    orig.ghostTrail.mode = Firebird::Coverage::GhostTrailMode::SmoothPhantom;
     orig.ghostTrail.interval = 0.055f;
     orig.ghostTrail.lifetime = 0.5f;
     orig.ghostTrail.poolSlots = 12u;
+    orig.ghostTrail.phantomCount = 3u;
+    orig.ghostTrail.phantomBaseDelay = 0.04f;
+    orig.ghostTrail.phantomDelayStep = 0.06f;
+    orig.ghostTrail.phantomFadeOut = 0.35f;
     orig.wingAnimation.params.enabled = true;
     orig.wingAnimation.params.frequencyHz = 1.96f;
     orig.avoidance.minGroundClearance = 85.0f;
     orig.avoidance.diveDistance = 240.0f;
     orig.avoidance.navmeshMaxNodes = 1536u;
+    orig.avoidance.verticalVaultEnabled = false;
+    orig.avoidance.vaultMinCeiling = 210.0f;
+    orig.avoidance.dubinsOvershootEnabled = true;
+    orig.avoidance.dubinsTurnMargin = 1.15f;
 
     Cfg::ProjectileProfile owl{};
     owl.projectile = { "FirebirdSpell.esp", 0x000820u };
@@ -253,13 +264,19 @@ namespace
         "round-trip preserves flight tuning");
       Check(p.fireTrail.enabled && p.fireTrail.spell == orig.fireTrail.spell && p.fireTrail.maxDrops == 18u,
         "round-trip preserves fireTrail");
-      Check(p.ghostTrail.enabled && Near(p.ghostTrail.interval, 0.055f) && p.ghostTrail.poolSlots == 12u,
-        "round-trip preserves ghostTrail");
+      Check(p.ghostTrail.enabled &&
+              p.ghostTrail.mode == Firebird::Coverage::GhostTrailMode::SmoothPhantom &&
+              Near(p.ghostTrail.interval, 0.055f) && p.ghostTrail.poolSlots == 12u &&
+              p.ghostTrail.phantomCount == 3u && Near(p.ghostTrail.phantomBaseDelay, 0.04f) &&
+              Near(p.ghostTrail.phantomDelayStep, 0.06f) && Near(p.ghostTrail.phantomFadeOut, 0.35f),
+        "round-trip preserves ghostTrail and SmoothPhantom params");
       Check(p.wingAnimation.params.enabled && Near(p.wingAnimation.params.frequencyHz, 1.96f),
         "round-trip preserves wingAnimation");
       Check(Near(p.avoidance.minGroundClearance, 85.0f) && Near(p.avoidance.diveDistance, 240.0f) &&
-              p.avoidance.navmeshMaxNodes == 1536u,
-        "round-trip preserves avoidance");
+              p.avoidance.navmeshMaxNodes == 1536u && !p.avoidance.verticalVaultEnabled &&
+              Near(p.avoidance.vaultMinCeiling, 210.0f) && p.avoidance.dubinsOvershootEnabled &&
+              Near(p.avoidance.dubinsTurnMargin, 1.15f),
+        "round-trip preserves avoidance including VerticalVault and Dubins params");
 
       const auto& p2 = (*reparsed)[1];
       Check(p2.projectile == owl.projectile && p2.fireTrail.spell == owl.fireTrail.spell &&
@@ -329,6 +346,12 @@ namespace
       "rejects out-of-range diveDistance");
     Check(!Cfg::ParseProfilesJson(R"({"projectiles":[{"projectile":"A.esp|0x800","avoidance":{"navmeshMaxNodes":99999}}]})").has_value(),
       "rejects out-of-range avoidance navmeshMaxNodes");
+    Check(!Cfg::ParseProfilesJson(R"({"projectiles":[{"projectile":"A.esp|0x800","ghostTrail":{"enabled":true,"mode":"Teleport"}}]})").has_value(),
+      "rejects unknown ghostTrail mode");
+    Check(!Cfg::ParseProfilesJson(R"({"projectiles":[{"projectile":"A.esp|0x800","ghostTrail":{"enabled":true,"phantomCount":12}}]})").has_value(),
+      "rejects out-of-range phantomCount");
+    Check(!Cfg::ParseProfilesJson(R"({"projectiles":[{"projectile":"A.esp|0x800","avoidance":{"dubinsTurnMargin":0.1}}]})").has_value(),
+      "rejects out-of-range dubinsTurnMargin");
   }
 
   void TestGlobalIniParsing()
@@ -355,6 +378,55 @@ namespace
     Check(parsed.limits.verboseLog, "VerboseLog parsed");
     Check(parsed.warnings.size() == 1, "unknown key produces exactly one warning");
   }
+  void TestProductionFirebirdSpellJson()
+  {
+    std::filesystem::path probe = std::filesystem::current_path();
+    std::filesystem::path jsonPath;
+    for (int depth = 0; depth < 6; ++depth) {
+      const auto candidate = probe / "config" / "Firebird" / "FirebirdSpell.json";
+      if (std::filesystem::is_regular_file(candidate)) {
+        jsonPath = candidate;
+        break;
+      }
+      if (!probe.has_parent_path() || probe.parent_path() == probe) {
+        break;
+      }
+      probe = probe.parent_path();
+    }
+    std::ifstream in(jsonPath, std::ios::binary);
+    Check(static_cast<bool>(in), "opens production config/Firebird/FirebirdSpell.json");
+    if (!in) {
+      return;
+    }
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const auto parsed = Cfg::ParseProfilesJson(text);
+    Check(parsed.has_value(), "production FirebirdSpell.json parses cleanly");
+    if (!parsed) {
+      std::fprintf(stderr, "  error: %s\n", parsed.error().message.c_str());
+      return;
+    }
+    Check(parsed->size() == 4, "production FirebirdSpell.json defines all 4 bird profiles");
+    if (parsed->size() == 4) {
+      Check((*parsed)[0].projectile.localFormId == 0x800u &&
+              (*parsed)[0].ghostTrail.mode == Firebird::Coverage::GhostTrailMode::Stepped,
+        "profile 0 is Firebird (Stepped)");
+      Check((*parsed)[1].projectile.localFormId == 0x820u &&
+              (*parsed)[1].ghostTrail.mode == Firebird::Coverage::GhostTrailMode::Stepped,
+        "profile 1 is Frost Owl (Stepped)");
+      Check((*parsed)[2].projectile.localFormId == 0x840u &&
+              (*parsed)[2].ghostTrail.mode == Firebird::Coverage::GhostTrailMode::SmoothPhantom &&
+              (*parsed)[2].ghostTrail.phantomCount == 3u,
+        "profile 2 is Firebird (SmoothPhantom)");
+      Check((*parsed)[3].projectile.localFormId == 0x850u &&
+              (*parsed)[3].ghostTrail.mode == Firebird::Coverage::GhostTrailMode::SmoothPhantom &&
+              (*parsed)[3].ghostTrail.phantomCount == 3u,
+        "profile 3 is Frost Owl (SmoothPhantom)");
+      for (const auto& prof : *parsed) {
+        Check(prof.avoidance.verticalVaultEnabled && prof.avoidance.dubinsOvershootEnabled,
+          "all 4 profiles enable VerticalVault and DubinsOvershoot");
+      }
+    }
+  }
 }
 
 int main()
@@ -364,6 +436,7 @@ int main()
   TestJsonAndIniRoundTripSerialization();
   TestInvalidJsonRejected();
   TestGlobalIniParsing();
+  TestProductionFirebirdSpellJson();
 
   if (failures != 0) {
     std::fprintf(stderr, "ConfigTests: %d failure(s)\n", failures);

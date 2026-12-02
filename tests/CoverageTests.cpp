@@ -1,3 +1,4 @@
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <optional>
@@ -166,6 +167,77 @@ namespace
     Check(!C::IsPoolIdleExpired(false, 10.0, 39.9, 30.0f), "idle pool stays alive before timeout");
     Check(C::IsPoolIdleExpired(false, 10.0, 40.0, 30.0f), "idle pool expires at timeout");
   }
+
+  void TestSmoothPhantomPoseInterpolation()
+  {
+    // Mat3 <-> Quat round-trip on 90-deg Z, 180-deg X, and 180-deg Y rotations
+    const std::array<float, 9> rotZ90{
+      0.0f, -1.0f, 0.0f,
+      1.0f,  0.0f, 0.0f,
+      0.0f,  0.0f, 1.0f
+    };
+    const auto qZ90 = C::Mat3ToQuat(rotZ90);
+    const auto mZ90 = C::QuatToMat3(qZ90);
+    for (std::size_t i = 0; i < 9; ++i) {
+      Check(Near(mZ90[i], rotZ90[i], 1.0e-3f), "Mat3ToQuat/QuatToMat3 preserves 90-deg Z rotation");
+    }
+
+    const std::array<float, 9> rotX180{
+      1.0f,  0.0f,  0.0f,
+      0.0f, -1.0f,  0.0f,
+      0.0f,  0.0f, -1.0f
+    };
+    const auto mX180 = C::QuatToMat3(C::Mat3ToQuat(rotX180));
+    for (std::size_t i = 0; i < 9; ++i) {
+      Check(Near(mX180[i], rotX180[i], 1.0e-3f), "Mat3ToQuat/QuatToMat3 preserves 180-deg X rotation");
+    }
+
+    // Slerp shortest-arc handles antipodal hemisphere sign flip (-q == q)
+    const C::PoseQuat qId{ 1.0f, 0.0f, 0.0f, 0.0f };
+    const C::PoseQuat qNegZ90{ -qZ90.w, -qZ90.x, -qZ90.y, -qZ90.z };
+    const auto qMid = C::SlerpQuat(qId, qNegZ90, 0.5f);
+    const auto mMid = C::QuatToMat3(qMid);
+    Check(Near(mMid[0], 0.70710678f, 1.0e-3f) && Near(mMid[3], 0.70710678f, 1.0e-3f),
+      "SlerpQuat takes shortest arc (45 deg) despite negated target quaternion");
+
+    // PoseHistory ring buffer: interpolates position, rotation, scale, and conservative bounds
+    C::PoseHistory history{ 16, 1.0 };
+    C::PoseSample s0{};
+    s0.timestamp = 1.0;
+    s0.nodes.push_back({ { 0.0f, 0.0f, 100.0f }, qId, 1.0f, false });
+    s0.bounds.push_back({ { 0.0f, 0.0f, 100.0f }, 50.0f });
+
+    C::PoseSample s1{};
+    s1.timestamp = 1.2;
+    s1.nodes.push_back({ { 0.0f, 200.0f, 120.0f }, qZ90, 1.2f, false });
+    s1.bounds.push_back({ { 0.0f, 200.0f, 120.0f }, 60.0f });
+
+    history.Push(s0);
+    history.Push(s1);
+    Check(history.Size() == 2, "PoseHistory stores pushed samples");
+
+    const auto mid = history.SampleAt(1.1);
+    Check(mid.has_value() && mid->nodes.size() == 1 && mid->bounds.size() == 1, "SampleAt returns interpolated pose");
+    if (mid && !mid->nodes.empty() && !mid->bounds.empty()) {
+      Check(Near(mid->nodes[0].position.y, 100.0f, 1.0e-2f) && Near(mid->nodes[0].position.z, 110.0f, 1.0e-2f),
+        "PoseHistory linearly interpolates node world position");
+      Check(Near(mid->nodes[0].scale, 1.1f, 1.0e-3f), "PoseHistory linearly interpolates scale");
+      const auto midMat = C::QuatToMat3(mid->nodes[0].rotation);
+      Check(Near(midMat[0], 0.70710678f, 1.0e-3f), "PoseHistory slerps node rotation");
+      Check(mid->bounds[0].radius >= 150.0f, "CoverBound produces conservative enclosing culling sphere");
+    }
+
+    // Echo birth ramp and progressive cooling fade
+    Check(Near(C::EchoBirthRamp(0.0, 0.05f), 0.0f), "birth ramp starts at zero");
+    Check(Near(C::EchoBirthRamp(0.025, 0.05f), 0.5f), "birth ramp reaches 0.5 halfway to delay");
+    Check(Near(C::EchoBirthRamp(0.20, 0.05f), 1.0f), "birth ramp clamps to 1.0 once past delay");
+
+    C::CoolingGradient grad{};
+    const auto nearEcho = C::SampleSmoothPhantomLook(grad, 0, 3, 1.0f);
+    const auto farEcho = C::SampleSmoothPhantomLook(grad, 2, 3, 1.0f);
+    Check(nearEcho.opacity > farEcho.opacity && nearEcho.intensity > farEcho.intensity,
+      "trailing smooth phantom echoes cool and fade monotonically with echo index");
+  }
 }
 
 int main()
@@ -174,6 +246,7 @@ int main()
   TestNativeFadeOpacityContract();
   TestCoolingGradient();
   TestCadenceBudgetAndIdleEviction();
+  TestSmoothPhantomPoseInterpolation();
 
   if (failures != 0) {
     std::fprintf(stderr, "CoverageTests: %d failure(s)\n", failures);

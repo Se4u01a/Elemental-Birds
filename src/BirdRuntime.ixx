@@ -337,6 +337,7 @@ export namespace Firebird
           birdPos,
           birdDir,
           speed,
+          profile->config.flight.turnRateDegPerSec,
           targetFeetPos,
           rawAim,
           avoidCfg,
@@ -418,7 +419,7 @@ export namespace Firebird
       const auto& limits = settings_.Limits();
       Coverage::CloneBudget budget{ limits.clonesPerFrame, limits.cloneBudgetMs };
 
-      for (auto& [_, bird] : birds_) {
+      for (auto& [birdKey, bird] : birds_) {
         const auto* profile = settings_.FindProfile(bird.projectileBaseId);
         if (!profile) {
           continue;
@@ -427,6 +428,35 @@ export namespace Firebird
         if (!ghostCfg.enabled) {
           continue;
         }
+
+        if (ghostCfg.mode == Coverage::GhostTrailMode::SmoothPhantom) {
+          const auto ref = bird.projectileHandle.get();
+          auto* proj = ref ? ref->AsProjectile() : nullptr;
+          if (!proj || IsProjectileFinished(proj->GetProjectileRuntimeData())) {
+            continue;
+          }
+          auto* root3d = proj->Get3D(false);
+          auto* rootNode = root3d ? root3d->AsNode() : nullptr;
+          if (!rootNode) {
+            continue;
+          }
+
+          silhouettes.UpdateSmoothPhantom(
+            birdKey,
+            bird.projectileBaseId,
+            rootNode,
+            gameTime,
+            ghostCfg.phantomCount,
+            ghostCfg.phantomBaseDelay,
+            ghostCfg.phantomDelayStep,
+            ghostCfg.phantomFadeOut,
+            ghostCfg.poolSlots,
+            ghostCfg.gradient,
+            limits.totalSlots,
+            budget);
+          continue;
+        }
+
         if (!bird.ghostCadence.ConsumeDue(gameTime, ghostCfg.interval)) {
           continue;
         }
