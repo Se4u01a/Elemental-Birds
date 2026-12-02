@@ -19,6 +19,7 @@ module;
 export module Firebird.Config;
 import Firebird.FlightMath;
 import Firebird.Coverage;
+import Firebird.Navigation;
 
 export namespace Firebird::Config
 {
@@ -79,13 +80,14 @@ export namespace Firebird::Config
 
   struct ProjectileProfile
   {
-    FormSpec             projectile;
-    CasterFilter         casterFilter{ CasterFilter::Both };
-    TargetMode           targetMode{ TargetMode::NearestHostile };
-    Flight::FlightParams flight{};
-    FireTrailConfig      fireTrail{};
-    GhostTrailConfig     ghostTrail{};
-    WingAnimationConfig  wingAnimation{};
+    FormSpec                    projectile;
+    CasterFilter                casterFilter{ CasterFilter::Both };
+    TargetMode                  targetMode{ TargetMode::NearestHostile };
+    Flight::FlightParams        flight{};
+    FireTrailConfig             fireTrail{};
+    GhostTrailConfig            ghostTrail{};
+    WingAnimationConfig         wingAnimation{};
+    Navigation::AvoidanceParams avoidance{};
   };
 
   struct GlobalLimits
@@ -821,6 +823,42 @@ export namespace Firebird::Config
         w.leftOuterNode = std::move(*leftOuter);
         w.rightInnerNode = std::move(*rightInner);
         w.rightOuterNode = std::move(*rightOuter);
+      }
+
+      if (const auto avoidIt = entry->find("avoidance"); avoidIt != entry->end()) {
+        const auto* avoidObj = avoidIt->second.AsObject();
+        if (!avoidObj) {
+          return std::unexpected(ConfigError{ "'avoidance' must be an object" });
+        }
+        auto& a = profile.avoidance;
+        auto enabled = detail::ReadBool(*avoidObj, "enabled", a.enabled);
+        if (!enabled) return std::unexpected(enabled.error());
+        auto probeDist = detail::ReadFloat(*avoidObj, "probeDistance", a.probeDistance, 64.0f, 3000.0f);
+        if (!probeDist) return std::unexpected(probeDist.error());
+        auto clearance = detail::ReadFloat(*avoidObj, "clearanceRadius", a.clearanceRadius, 8.0f, 500.0f);
+        if (!clearance) return std::unexpected(clearance.error());
+        auto probeInterval = detail::ReadFloat(*avoidObj, "probeInterval", a.probeInterval, 0.01f, 1.0f);
+        if (!probeInterval) return std::unexpected(probeInterval.error());
+        auto turnBoost = detail::ReadFloat(*avoidObj, "avoidanceTurnBoost", a.avoidanceTurnBoost, 1.0f, 5.0f);
+        if (!turnBoost) return std::unexpected(turnBoost.error());
+        auto navEnabled = detail::ReadBool(*avoidObj, "navmeshEnabled", a.navmeshEnabled);
+        if (!navEnabled) return std::unexpected(navEnabled.error());
+        auto navHeight = detail::ReadFloat(*avoidObj, "navmeshFlightHeight", a.navmeshFlightHeight, 24.0f, 600.0f);
+        if (!navHeight) return std::unexpected(navHeight.error());
+        auto navRepath = detail::ReadFloat(*avoidObj, "navmeshRepathInterval", a.navmeshRepathInterval, 0.05f, 5.0f);
+        if (!navRepath) return std::unexpected(navRepath.error());
+        auto navMaxNodes = detail::ReadUint(*avoidObj, "navmeshMaxNodes", a.navmeshMaxNodes, 16u, 4096u);
+        if (!navMaxNodes) return std::unexpected(navMaxNodes.error());
+
+        a.enabled = *enabled;
+        a.probeDistance = *probeDist;
+        a.clearanceRadius = *clearance;
+        a.probeInterval = *probeInterval;
+        a.avoidanceTurnBoost = *turnBoost;
+        a.navmeshEnabled = *navEnabled;
+        a.navmeshFlightHeight = *navHeight;
+        a.navmeshRepathInterval = *navRepath;
+        a.navmeshMaxNodes = *navMaxNodes;
       }
 
       profiles.push_back(std::move(profile));

@@ -1,0 +1,309 @@
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <optional>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+import Firebird.FlightMath;
+import Firebird.Navigation;
+
+namespace
+{
+  namespace Flight = Firebird::Flight;
+  namespace Nav = Firebird::Navigation;
+
+  int failures = 0;
+
+  void Check(bool condition, std::string_view label)
+  {
+    if (!condition) {
+      std::fprintf(stderr, "FAIL: %.*s\n", static_cast<int>(label.size()), label.data());
+      ++failures;
+    }
+  }
+
+  std::array<Nav::ProbeSample, Nav::kProbeCount> MakeOpenSamples(
+    const Flight::Vec3& forward,
+    const Flight::Vec3& goalDir)
+  {
+    const auto dirs = Nav::BuildProbeDirections(forward, goalDir);
+    std::array<Nav::ProbeSample, Nav::kProbeCount> out{};
+    for (std::size_t i = 0; i < Nav::kProbeCount; ++i) {
+      out[i] = Nav::ProbeSample{
+        .direction = dirs[i],
+        .hitFraction = 1.0f,
+        .hitNormal = {},
+        .hit = false
+      };
+    }
+    return out;
+  }
+
+  void TestClearLosFliesDirectly()
+  {
+    const Flight::Vec3 pos{ 0.0f, 0.0f, 100.0f };
+    const Flight::Vec3 fwd{ 0.0f, 1.0f, 0.0f };
+    const Flight::Vec3 goal{ 120.0f, 800.0f, 100.0f };
+    const Flight::Vec3 goalDir = (goal - pos).Normalized().value();
+
+    const auto samples = MakeOpenSamples(fwd, goalDir);
+    Nav::AvoidanceParams params{};
+    Nav::AvoidanceState state{};
+
+    const auto out = Nav::EvaluateContextSteering(pos, fwd, goal, true, 420.0f, samples, params, state, 0.06f);
+    Check(!out.avoiding, "clear LOS with open rays does not trigger avoidance");
+    Check(out.direction.Dot(goalDir) > 0.999f, "clear LOS steers directly at goal");
+  }
+
+  void TestWallAheadSelectsLeftDoorway()
+  {
+    const Flight::Vec3 pos{ 0.0f, 0.0f, 100.0f };
+    const Flight::Vec3 fwd{ 0.0f, 1.0f, 0.0f };
+    const Flight::Vec3 goal{ 0.0f, 600.0f, 100.0f };
+    const Flight::Vec3 goalDir{ 0.0f, 1.0f, 0.0f };
+
+    auto samples = MakeOpenSamples(fwd, goalDir);
+    // Solid wall straight ahead and to the right; doorway opening on mid-left (indices 3 and 5).
+    for (std::size_t i = 0; i < Nav::kProbeCount; ++i) {
+      if (i == 3 || i == 5) {
+        continue;  // open doorway on the left
+      }
+      samples[i].hit = true;
+      samples[i].hitFraction = 0.25f;
+      samples[i].hitNormal = Flight::Vec3{ 0.0f, -1.0f, 0.0f };
+    }
+
+    Nav::AvoidanceParams params{};
+    Nav::AvoidanceState state{};
+    const auto out = Nav::EvaluateContextSteering(pos, fwd, goal, false, 420.0f, samples, params, state, 0.06f);
+
+    Check(out.avoiding, "blocked wall triggers avoidance");
+    Check(out.direction.x < -0.35f, "bird steers toward open left doorway");
+    Check(state.committedSide == -1, "commits to left side hysteresis");
+  }
+
+  void TestSymmetricPillarDoesNotOscillate()
+  {
+    const Flight::Vec3 pos{ 0.0f, 0.0f, 100.0f };
+    const Flight::Vec3 fwd{ 0.0f, 1.0f, 0.0f };
+    const Flight::Vec3 goal{ 0.0f, 700.0f, 100.0f };
+    const Flight::Vec3 goalDir{ 0.0f, 1.0f, 0.0f };
+
+    auto samples = MakeOpenSamples(fwd, goalDir);
+    // Pillar directly in front blocks center, narrow-left/right, vertical, and goal rays;
+    // both mid-left (3) and mid-right (4) are symmetrically clear.
+    for (std::size_t idx : { 0u, 1u, 2u, 7u, 8u, 9u, 12u }) {
+      samples[idx].hit = true;
+      samples[idx].hitFraction = 0.30f;
+      samples[idx].hitNormal = Flight::Vec3{ 0.0f, -1.0f, 0.0f };
+    }
+
+    Nav::AvoidanceParams params{};
+    Nav::AvoidanceState state{};
+    const auto first = Nav::EvaluateContextSteering(pos, fwd, goal, false, 420.0f, samples, params, state, 0.06f);
+    Check(first.avoiding, "symmetric pillar triggers avoidance");
+    Check(state.committedSide != 0, "symmetric pillar commits to a side");
+    const std::int8_t chosenSide = state.committedSide;
+
+    // Slightly nudge opposite side clearance by 1%; hysteresis should keep the same side!
+    const std::size_t oppositeIdx = chosenSide < 0 ? 4u : 3u;
+    samples[oppositeIdx].hit = false;
+    samples[oppositeIdx].hitFraction = 1.0f;
+    const std::size_t sameIdx = chosenSide < 0 ? 3u : 4u;
+    samples[sameIdx].hit = true;
+    samples[sameIdx].hitFraction = 0.94f;
+
+    const auto second = Nav::EvaluateContextSteering(pos, fwd, goal, false, 420.0f, samples, params, state, 0.06f);
+    Check(second.avoiding, "remains avoiding on consecutive step");
+    const bool sameSign = (chosenSide < 0) ? (second.direction.x < -0.2f) : (second.direction.x > 0.2f);
+    Check(sameSign, "side-commitment hysteresis prevents oscillation across consecutive frames");
+  }
+
+  void TestLowWallClimbsOver()
+  {
+    const Flight::Vec3 pos{ 0.0f, 0.0f, 60.0f };
+    const Flight::Vec3 fwd{ 0.0f, 1.0f, 0.0f };
+    const Flight::Vec3 goal{ 0.0f, 500.0f, 60.0f };
+    const Flight::Vec3 goalDir{ 0.0f, 1.0f, 0.0f };
+
+    auto samples = MakeOpenSamples(fwd, goalDir);
+    // All horizontal & downward rays hit a wide fence/wall; climb rays (7, 8, 10, 11) are clear.
+    for (std::size_t idx : { 0u, 1u, 2u, 3u, 4u, 5u, 6u, 9u, 12u }) {
+      samples[idx].hit = true;
+      samples[idx].hitFraction = 0.28f;
+      samples[idx].hitNormal = Flight::Vec3{ 0.0f, -1.0f, 0.0f };
+    }
+
+    Nav::AvoidanceParams params{};
+    Nav::AvoidanceState state{};
+    const auto out = Nav::EvaluateContextSteering(pos, fwd, goal, false, 420.0f, samples, params, state, 0.06f);
+    Check(out.avoiding, "wide low wall triggers avoidance");
+    Check(out.direction.z > 0.25f, "bird pitches upward to fly over low wall");
+  }
+
+  void TestNavMeshLShapedCorridorPath()
+  {
+    // Build an L-shaped corridor of 3 triangles:
+    // Tri 0 (start room, x=0..200, y=0..200) -> edge midpoint at doorway (200, 150, 0)
+    // Tri 1 (corner hall, x=200..400, y=100..300) -> edge midpoint at doorway (300, 300, 0)
+    // Tri 2 (goal room behind wall, x=200..400, y=300..500)
+    std::unordered_map<std::uint64_t, Nav::NavTriangleInfo> graph;
+    const Nav::NavNodeId n0{ 100u, 0u };
+    const Nav::NavNodeId n1{ 100u, 1u };
+    const Nav::NavNodeId n2{ 100u, 2u };
+
+    Nav::NavTriangleInfo t0{};
+    t0.centroid = { 100.0f, 100.0f, 0.0f };
+    t0.neighbors[0] = n1;
+    t0.edgeMidpoints[0] = { 200.0f, 150.0f, 0.0f };
+    t0.neighborCount = 1;
+
+    Nav::NavTriangleInfo t1{};
+    t1.centroid = { 300.0f, 200.0f, 0.0f };
+    t1.neighbors[0] = n0;
+    t1.edgeMidpoints[0] = { 200.0f, 150.0f, 0.0f };
+    t1.neighbors[1] = n2;
+    t1.edgeMidpoints[1] = { 300.0f, 300.0f, 0.0f };
+    t1.neighborCount = 2;
+
+    Nav::NavTriangleInfo t2{};
+    t2.centroid = { 300.0f, 400.0f, 0.0f };
+    t2.neighbors[0] = n1;
+    t2.edgeMidpoints[0] = { 300.0f, 300.0f, 0.0f };
+    t2.neighborCount = 1;
+
+    graph[Nav::PackNavNodeKey(n0)] = t0;
+    graph[Nav::PackNavNodeKey(n1)] = t1;
+    graph[Nav::PackNavNodeKey(n2)] = t2;
+
+    const auto path = Nav::FindNavPath(
+      n0,
+      { 50.0f, 50.0f, 0.0f },
+      n2,
+      { 320.0f, 460.0f, 0.0f },
+      128u,
+      [&](Nav::NavNodeId id) -> std::optional<Nav::NavTriangleInfo> {
+        if (const auto it = graph.find(Nav::PackNavNodeKey(id)); it != graph.end()) {
+          return it->second;
+        }
+        return std::nullopt;
+      });
+
+    Check(path.size() >= 2, "L-shaped corridor produces doorway waypoint(s) plus goal");
+    if (path.size() >= 2) {
+      Check(std::abs(path[0].x - 200.0f) < 1.0f && std::abs(path[0].y - 150.0f) < 1.0f,
+        "first waypoint passes through first doorway midpoint");
+      Check(std::abs(path.back().x - 320.0f) < 1.0f && std::abs(path.back().y - 460.0f) < 1.0f,
+        "final waypoint ends at goal position");
+    }
+  }
+
+  void TestNavMeshCrossMeshPortal()
+  {
+    std::unordered_map<std::uint64_t, Nav::NavTriangleInfo> graph;
+    const Nav::NavNodeId a{ 1u, 5u };
+    const Nav::NavNodeId b{ 2u, 12u };
+
+    Nav::NavTriangleInfo ta{};
+    ta.centroid = { 0.0f, 0.0f, 0.0f };
+    ta.neighbors[0] = b;
+    ta.edgeMidpoints[0] = { 180.0f, 0.0f, 0.0f };
+    ta.neighborCount = 1;
+
+    Nav::NavTriangleInfo tb{};
+    tb.centroid = { 360.0f, 0.0f, 0.0f };
+    tb.neighbors[0] = a;
+    tb.edgeMidpoints[0] = { 180.0f, 0.0f, 0.0f };
+    tb.neighborCount = 1;
+
+    graph[Nav::PackNavNodeKey(a)] = ta;
+    graph[Nav::PackNavNodeKey(b)] = tb;
+
+    const auto path = Nav::FindNavPath(
+      a,
+      { 0.0f, 0.0f, 0.0f },
+      b,
+      { 400.0f, 0.0f, 0.0f },
+      64u,
+      [&](Nav::NavNodeId id) -> std::optional<Nav::NavTriangleInfo> {
+        if (const auto it = graph.find(Nav::PackNavNodeKey(id)); it != graph.end()) {
+          return it->second;
+        }
+        return std::nullopt;
+      });
+
+    Check(path.size() == 2, "cross-mesh portal path returns portal midpoint and goal");
+    if (path.size() == 2) {
+      Check(std::abs(path[0].x - 180.0f) < 1.0f, "portal midpoint preserved across meshes");
+    }
+  }
+
+  void TestNavMeshUnreachableBounded()
+  {
+    std::uint32_t lookups = 0;
+    const auto path = Nav::FindNavPath(
+      Nav::NavNodeId{ 1u, 0u },
+      { 0.0f, 0.0f, 0.0f },
+      Nav::NavNodeId{ 1u, 9999u },
+      { 9999.0f, 0.0f, 0.0f },
+      12u,
+      [&](Nav::NavNodeId id) -> std::optional<Nav::NavTriangleInfo> {
+        ++lookups;
+        Nav::NavTriangleInfo info{};
+        info.centroid = { static_cast<float>(id.triIndex) * 100.0f, 0.0f, 0.0f };
+        info.neighbors[0] = Nav::NavNodeId{ id.meshId, static_cast<std::uint16_t>(id.triIndex + 1u) };
+        info.edgeMidpoints[0] = { static_cast<float>(id.triIndex) * 100.0f + 50.0f, 0.0f, 0.0f };
+        info.neighborCount = 1;
+        return info;
+      });
+
+    Check(path.empty(), "unreachable goal returns empty path");
+    Check(lookups <= 12u, "expansion respects maxExpandedNodes bound");
+  }
+
+  void TestAdvanceWaypointProgressesAndSkips()
+  {
+    Nav::AvoidanceState state{};
+    state.navWaypoints = {
+      { 100.0f, 0.0f, 100.0f },
+      { 300.0f, 0.0f, 100.0f },
+      { 600.0f, 0.0f, 100.0f }
+    };
+
+    const auto wp0 = Nav::AdvanceWaypoint({ 0.0f, 0.0f, 100.0f }, state, 80.0f);
+    Check(wp0.has_value() && std::abs(wp0->x - 100.0f) < 1.0f, "starts at waypoint 0");
+
+    // Reaching within reachRadius advances to waypoint 1
+    const auto wp1 = Nav::AdvanceWaypoint({ 90.0f, 10.0f, 100.0f }, state, 80.0f);
+    Check(wp1.has_value() && std::abs(wp1->x - 300.0f) < 1.0f, "advances past reached waypoint 0");
+
+    // Jumping closer to waypoint 2 skips waypoint 1 cleanly
+    const auto wp2 = Nav::AdvanceWaypoint({ 510.0f, 0.0f, 100.0f }, state, 80.0f);
+    Check(wp2.has_value() && std::abs(wp2->x - 600.0f) < 1.0f, "skips ahead when closer to next waypoint");
+
+    // Reaching final waypoint completes path
+    const auto done = Nav::AdvanceWaypoint({ 580.0f, 0.0f, 100.0f }, state, 80.0f);
+    Check(!done.has_value(), "returns nullopt once all waypoints reached");
+  }
+}
+
+int main()
+{
+  TestClearLosFliesDirectly();
+  TestWallAheadSelectsLeftDoorway();
+  TestSymmetricPillarDoesNotOscillate();
+  TestLowWallClimbsOver();
+  TestNavMeshLShapedCorridorPath();
+  TestNavMeshCrossMeshPortal();
+  TestNavMeshUnreachableBounded();
+  TestAdvanceWaypointProgressesAndSkips();
+
+  if (failures != 0) {
+    std::fprintf(stderr, "NavigationTests: %d failure(s)\n", failures);
+    return 1;
+  }
+  std::puts("NavigationTests: all contracts passed");
+  return 0;
+}

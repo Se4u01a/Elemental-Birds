@@ -103,7 +103,7 @@
 ### 6.1. Ручной режим полёта от третьего лица и горячая перезагрузка JSON
 - **Статус:** `TODO`
 - **Зависимости:** `5.1`
-- **Цель:** добавить опциональный ручной режим полёта (`FreeCameraState` с креном по образцу `STB_ProjectileControl`) и горячую перезагрузку JSON в диагностической сборке.
+- **Цель:** добавить опциональный ручной режим полёта (`FreeCameraState` с креном по образцу `STB_ProjectileControl`) и горячую перезагрузка JSON в диагностической сборке.
 
 ---
 
@@ -127,16 +127,16 @@
   - крылья машут на каждом кадре, а 3D-силуэты за птицей фиксируют последовательные фазы взмаха.
 
 ### 7.2. Двухслойный облёт препятствий (3D Havok Context Steering + A* по `BSNavmesh`)
-- **Статус:** `IN_PROGRESS`
+- **Статус:** `DONE`
 - **Зависимости:** `7.1`
 - **Цель:** научить птицу облетать стены, колонны, деревья и потолок, пролетать через дверные проёмы и находить маршрут в соседние комнаты по `BSNavmesh`, когда цель скрыта за глухой стеной.
 - **Изменения:**
-  - `src/domain/Navigation.ixx`: чистый доменный слой навигации без зависимостей от движка — 3D Context Steering (веер лучей + оценка проёмов + отталкивание от нормали + гистерезис стороны облёта) и компактный A* по графу треугольников/порталов NavMesh с упрощением пути (`string-pulling` / прореживание точек) и подъёмом на высоту полёта;
-  - `src/domain/Config.ixx` и `config/Firebird/FirebirdSpell.json`: секция `avoidance` (`enabled`, `probeDistance`, `clearanceRadius`, `probeInterval`, `navmeshEnabled`, `navmeshFlightHeight`, `navmeshRepathInterval`, `navmeshMaxNodes`);
-  - `src/ObstacleAvoidance.ixx`: тонкая прослойка движка — безопасные raycast-запросы через `RE::bhkWorld::PickObject` (под `BSReadLockGuard`, с фильтрацией статики/террейна и игнорированием кастера/цели/самой птицы) и чтение графа `RE::BSNavmesh` текущей ячейки + связанных порталов;
-  - `src/BirdRuntime.ixx`: интеграция навигации в `OnProjectileUpdate` (вычисление эффективной точки/направления наведения без блокировки прямого финального пикирования при наличии LOS);
-  - `tests/NavigationTests.cpp` и `xmake.lua`: unit-тесты облёта стены, пролёта в проём, анти-осцилляции и A* через L-образный/U-образный коридор.
+  - `src/domain/Navigation.ixx`: чистый доменный слой навигации без зависимостей от движка — 3D Context Steering (13-лучевой веер + оценка проёмов + отталкивание от нормали + гистерезис стороны облёта) и ограниченный A* по графу треугольников/порталов NavMesh с упрощением точек (`SimplifyWaypoints`) и продвижением по маршруту (`AdvanceWaypoint`);
+  - `src/domain/Config.ixx` и `config/Firebird/FirebirdSpell.json`: секция `avoidance` (`enabled`, `probeDistance`, `clearanceRadius`, `probeInterval`, `avoidanceTurnBoost`, `navmeshEnabled`, `navmeshFlightHeight`, `navmeshRepathInterval`, `navmeshMaxNodes`) и повышение `turnRateDegPerSec` до `240.0`;
+  - `src/ObstacleAvoidance.ixx`: тонкая прослойка движка — безопасные raycast-запросы через `RE::bhkWorld::PickObject` (под единым `BSReadLockGuard` в `FrameUpdate`, с фильтрацией твёрдых слоёв и игнорированием птицы/кастера/цели/акторов) и чтение графа `RE::BSNavmesh` (с пропуском `kDeleted` и `closedDoors`, поддержкой меж-ячеечных порталов и подъёмом путевых точек с проверкой потолка);
+  - `src/BirdRuntime.ixx` и `src/Plugin.cpp`: вызов `UpdateNavigation(delta)` в `FrameUpdate` (вне шага Havok) и применение `steeringDir` + `avoidanceTurnBoost` в `OnProjectileUpdate` без помех прямому финальному пикированию при наличии LOS;
+  - `tests/NavigationTests.cpp`, `tests/ConfigTests.cpp`, `xmake.lua`, `tools/Dev.ps1`: unit-тесты облёта стены, пролёта в проём, анти-осцилляции, перелёта низкой стены, A* через L-образный коридор и меж-мешевые порталы, лимита узлов и `AdvanceWaypoint`.
 - **Критерии приёмки:**
-  - `.\tools\Dev.ps1 check` зелёный, включая новый `NavigationTests` и проверку чистоты `src/domain/`;
+  - `.\tools\Dev.ps1 check` и `.\tools\Dev.ps1 build -Diagnostics` зелёные под `/W4 /WX`, включая `Firebird.NavigationTests` и проверку чистоты `src/domain/`;
   - при прямой видимости цели поведение идентично прямому наведению (без лишних виляний);
   - при стене/колонне птица уходит в свободный проём или облетает препятствие, а при цели за глухой стеной в помещении с NavMesh — строит маршрут через проход/дверь.

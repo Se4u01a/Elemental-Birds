@@ -99,6 +99,7 @@ namespace
 
         plugin->birds.FlushFireTrail();
         plugin->birds.PruneInvalid();
+        plugin->birds.UpdateNavigation(delta);
         plugin->birds.AnimateWings(delta);
         if (plugin->silhouetteHooksReady) {
           plugin->silhouettes.Tick(plugin->gameTime, plugin->settings.Limits().idlePoolSeconds);

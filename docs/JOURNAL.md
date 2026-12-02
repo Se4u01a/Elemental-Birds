@@ -143,3 +143,22 @@
 - `python .\tools\BuildHawkNif.py` / `--check` — `EXIT 0` (`9298 bytes, SSE user2=100, 5 BSTriShape, 4 wing joints`).
 - `python .\tools\BuildEsp.py` — `EXIT 0` (`2263 bytes, ESL flag=0x200`).
 - `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check` — `EXIT 0` (`[INVARIANT OK]` 36 файлов включая `FirebirdHawk.nif`, `FlightMathTests`/`CoverageTests`/`ConfigTests` пройдены, `Firebird.dll` собрана под `/W4 /WX`, `compile_commands.json` обновлён).
+
+## 2026-12-02 — Этап 7.2: двухслойный облёт препятствий (3D Havok Context Steering + `BSNavmesh` A*)
+
+### Контекст и факты
+- Проверены реальные заголовки `CommonLibSSE-NG` (`bhkPickData.h`, `bhkWorld.h`, `TESHavokUtilities.h`, `BSNavmesh.h`, `NavMesh.h`, `TESObjectCELL.h`, `CollisionLayers.h`, `hkVector4.h`, `CFilter.h`):
+  - `RE::bhkWorld::PickObject` (vtable `0x33`) принимает `bhkPickData` (`0xD0`) в масштабе `bhkWorld::GetWorldScale()` под `RE::BSReadLockGuard{ world->worldLock }`;
+  - `RE::BSNavmeshEdgeExtraInfo::type` — `EnumSet<EDGE_EXTRA_INFO_TYPE, uint32_t>`, где `kPortal == 0`, поэтому проверка типа должна сравнивать `underlying()` / значение напрямую, а не `.any(kPortal)`;
+  - чтобы исключить любые блокировки внутри шага физики Havok, вся навигация (`UpdateNavigation`) вынесена строго на главный поток в `FrameUpdate`, а `OnProjectileUpdate` только читает кэшированное направление `steeringDir` и применяет его относительно живой позиции `currentPos`.
+
+### Что сделано и принятые решения
+- Создан чистый доменный модуль `src/domain/Navigation.ixx`: 13-лучевой 3D Context Steering (`BuildProbeDirections`, `EvaluateContextSteering` с бонусом проёмов, отталкиванием от нормали стены и гистерезисом стороны облёта) и ленивый ограниченный A* по графу треугольников/порталов (`FindNavPath`, `SimplifyWaypoints`, `AdvanceWaypoint`).
+- Создан инфраструктурный модуль `src/ObstacleAvoidance.ixx`: raycast-обёртка под единым `BSReadLockGuard` с фильтрацией твёрдых слоёв (`IsSolidObstacleLayer`) и игнорированием птицы/кастера/цели/акторов; поиск ближайших треугольников `BSNavmesh` (с пропуском `kDeleted` и `closedDoors`), обход меж-ячеечных порталов и подъём путевых точек на `navmeshFlightHeight` с проверкой потолка/притолоки верхним лучом.
+- В `src/domain/Config.ixx` и `config/Firebird/FirebirdSpell.json` добавлена секция `avoidance`; `flight.turnRateDegPerSec` в `FirebirdSpell.json` повышен до `240.0` для уверенного прохождения дверных проёмов и поворотов в помещениях.
+- В `src/BirdRuntime.ixx` и `src/Plugin.cpp` подключён `UpdateNavigation(delta)` в `FrameUpdate` и применение `steeringDir` + `avoidanceTurnBoost` в `OnProjectileUpdate` (при прямой видимости цели вблизи птица пикирует прямо в цель без облёта).
+- Добавлен новый набор unit-тестов `tests/NavigationTests.cpp` (8 контрактов), расширен `tests/ConfigTests.cpp`, обновлены `xmake.lua` и `tools/Dev.ps1`.
+
+### Фактически запущенные проверки
+- `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check` — `EXIT 0` (`[INVARIANT OK]` 50 файлов, 4 набора unit-тестов `FlightMathTests`/`CoverageTests`/`NavigationTests`/`ConfigTests`, `Firebird.dll` Release без предупреждений под `/W4 /WX`, `compile_commands.json` обновлён).
+- `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 build -Diagnostics` — `EXIT 0` (диагностическая сборка `FIREBIRD_DIAGNOSTICS` без предупреждений под `/W4 /WX`).

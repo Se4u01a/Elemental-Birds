@@ -8,17 +8,19 @@
   - UTF-8 без BOM, LF/CRLF, чистый ASCII в `.ps1`;
   - валидность `config/Firebird.ini` и `config/Firebird/*.json`;
   - байтовую синхронность `content/FirebirdSpell.esp` с `tools/BuildEsp.py`, ESL-флаг `0x0200`, `FormVersion = 44`, диапазон ESL FormID `0x800..0xFFF`, синхронность FormID между `BuildEsp.py` и `config/Firebird/FirebirdSpell.json`, а также разбор всех записей через `D:\Games\SkyrimTools\scripts\esp\espscan.py`;
+  - целостность `content/meshes/Firebird/FirebirdHawk.nif` (SSE-заголовок `user=12/user2=100`, наличие всех 5 узлов крыльев и корпуса);
   - единый `set_version` в `xmake.lua`.
 - **Unit tests (нативные C++23 бинарники без Skyrim):**
-  - `Firebird.FlightMathTests` — углы/направления Skyrim, фаза `Launch` с `launchPitchOffsetDeg`, переход `Launch -> Homing`, ограничение угловой скорости `turnRateDegPerSec`, разворот на 180°, разгон до `accelerateToSpeed`, завершение по `maxFlightTime`/`Stopped`, интерполяция шагов `FireTrailTracker`, лимит `maxDrops` и смещение `ComputeFireTrailOrigin`.
+  - `Firebird.FlightMathTests` — углы/направления Skyrim, фаза `Launch` с `launchPitchOffsetDeg`, переход `Launch -> Homing`, ограничение угловой скорости `turnRateDegPerSec`, разворот на 180°, разгон до `accelerateToSpeed`, завершение по `maxFlightTime`/`Stopped`, интерполяция шагов `FireTrailTracker`, лимит `maxDrops`, смещение `ComputeFireTrailOrigin` и процедурная кинематика крыльев `WingFlapController` (взмахи, планирование, крен корпуса).
   - `Firebird.CoverageTests` — политики `SurfacePolicy::Actor` vs `SurfacePolicy::Projectile`, исключение невидимых/декалей/биллбордов/rigid-lit без нормалей, контракт `ObjectFadeOpacity`, цветовой градиент `SampleCoolingGradient`, ритм `GhostCadence`, кадровый бюджет `CloneBudget` и таймер вытеснения пулов `IsPoolIdleExpired`.
-  - `Firebird.ConfigTests` — парсер `FormSpec`, валидный JSON из `SPEC.md`, отклонение невалидных границ/полей/JSON, парсер `Firebird.ini`.
+  - `Firebird.NavigationTests` — прямой полёт при чистом LOS, выбор открытого дверного проёма при стене впереди, анти-осцилляция (гистерезис стороны) перед симметричной колонной, набор высоты над низкой стеной, A* через L-образный коридор, меж-мешевые порталы NavMesh, ограничение `maxExpandedNodes` при недостижимой цели и продвижение/пропуск точек `AdvanceWaypoint`.
+  - `Firebird.ConfigTests` — парсер `FormSpec`, валидный JSON из `SPEC.md` (включая `wingAnimation` и `avoidance`), отклонение невалидных границ/полей/JSON, парсер `Firebird.ini`.
 - **Сборка плагина (`Firebird.dll`):** компиляция SE/AE/VR единой DLL через `xmake` + `CommonLibSSE-NG` с `/W4 /WX` (Release и Diagnostics) и генерацией `compile_commands.json`.
 - **Ручные / полевые проверки:** выполняются в Skyrim SE 1.5.97 / AE 1.6.1170 через MO2 и отмечаются пройденными в `docs/STATUS.md` только после фактического прогона и проверки `Firebird.log`.
 
 ## 2. Команды сборки, проверок и диагностики
 ```powershell
-# Полный pre-commit gate (инварианты + ESP/FormID/espscan + unit-тесты + Firebird.dll + compile_commands.json)
+# Полный pre-commit gate (инварианты + ESP/NIF/FormID/espscan + 4 набора unit-тестов + Firebird.dll + compile_commands.json)
 powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check
 
 # Быстрый цикл unit-тестов (~2 с)
@@ -27,7 +29,9 @@ powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 test
 # Только быстрые авто-инварианты (< 1 с)
 powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 invariants
 
-# Перегенерация / проверка детерминированного ESP
+# Перегенерация / проверка детерминированных ассетов (ESP и NIF)
+python .\tools\BuildHawkNif.py
+python .\tools\BuildHawkNif.py --check
 python .\tools\BuildEsp.py
 python .\tools\BuildEsp.py --check
 
@@ -51,7 +55,7 @@ powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 package
 ## 4. Ручные / полевые тест-кейсы
 Подготовка к прогону в Skyrim:
 1. Выполнить `.\tools\Dev.ps1 deploy` (или `.\tools\Dev.ps1 deploy -Diagnostics` для подробного лога).
-2. В MO2 активировать мод `Firebird` и плагин `FirebirdSpell.esp` (ESL-слот `FE xxx`).
+2. В MO2 нажать `F5` (обновить VFS), активировать мод `Firebird` и плагин `FirebirdSpell.esp` (ESL-слот `FE xxx`).
 3. В игре открыть консоль (`~`) и получить заклинание: `help Firebird 4` -> `player.addspell <ID_FirebirdSpell>`.
 
 | ID | Сценарий | Ожидаемый результат | Связь с требованиями |
@@ -59,6 +63,8 @@ powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 package
 | `TEST-01` | Загрузка игры с `Firebird.dll` и `FirebirdSpell.esp` на SE 1.5.97 / AE 1.6.1170 | Плагин загружается без ошибок; в `Firebird.log` зафиксированы `ProjectileHooks`, `FrameUpdate`/`Shutdown`, `ghost controller hooks` и `activated 1 projectile profile(s)` | `MVP-1` |
 | `TEST-02` | Каст `FirebirdSpell` при наличии врага в радиусе 3000 ед. | Ястреб взлетает вверх (`launchDelay = 0.25s`, `launchPitchOffsetDeg = -18°`), затем плавно разворачивается к ближайшему врагу носом вперёд и взрывается при контакте | `SPEC §4.1, §8.1` |
 | `TEST-03` | Полёт птицы над землёй (открытая местность и интерьер) | За птицей тянется ровная огненная полоса `FirebirdTrailHazard` (`Magic\FireWallFX01.nif`, 5 с) с шагом `140` ед., без рекурсии и без урона по самой птице | `SPEC §4.2, §8.2` |
-| `TEST-04` | Наблюдение 3D-шлейфа силуэтов крыльев | За летящей птицей остаются светящиеся силуэты (интервал `0.07s`, жизнь `0.45s`), остывающие от золотисто-жёлтого к красному и растворяющиеся без тёмных/выжженных артефактов | `SPEC §4.3, §8.3` |
+| `TEST-04` | Наблюдение 3D-шлейфа силуэтов крыльев | За летящей птицей остаются светящиеся силуэты (интервал `0.055s`, жизнь `0.45s`), остывающие от золотисто-жёлтого к красному и растворяющиеся без тёмных/выжженных артефактов | `SPEC §4.3, §8.3` |
 | `TEST-05` | Граничные случаи: стена в упор, небо без врагов, смерть цели в полёте, 5 птиц подряд | Нет крашей, зависших силуэтов, превышения `MaxActiveBirds`/`maxDrops` и просадок FPS; пулы освобождаются через `IdlePoolSeconds = 15s` | `SPEC §8.4` |
 | `TEST-06` | Пауза, загрузка сейва во время полёта птицы, новая игра, выход в главное меню и на рабочий стол | Синхронная очистка всех птиц и пулов силуэтов, 0 утечек и 0 CTD при выходе; в логе `transient resources released before engine shutdown` | `SPEC §5.2, §8.4` |
+| `TEST-07` | Наблюдение за `FirebirdHawk.nif` в полёте, на вираже и при пикировании | Крылья плавно и синхронно машут с запаздыванием кончиков, корпус кренится в сторону поворота, при крутом пикировании крылья переходят в планирование, а 3D-шлейф фиксирует последовательные фазы взмаха | `Этап 7.1` |
+| `TEST-08` | Каст по врагу за колонной/деревом и в соседней комнате за глухой стеной с дверным проёмом (интерьер с NavMesh, напр. форт/подземелье/таверна) | Птица не врезается лоб в лоб в колонну или стену: огибает препятствие или пролетает в открытый дверной проём по маршруту `BSNavmesh`, после выхода на прямую видимость пикирует в цель | `Этап 7.2` |

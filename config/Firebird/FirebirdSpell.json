@@ -10,7 +10,7 @@
         "maxFlightTime": 8.0,
         "targetMode": "NearestHostile",
         "searchRadius": 3000.0,
-        "turnRateDegPerSec": 180.0,
+        "turnRateDegPerSec": 240.0,
         "accelerateToSpeed": 1400.0
       },
       "fireTrail": {
@@ -46,6 +46,17 @@
         "leftOuterNode": "bopWingL06",
         "rightInnerNode": "bopWingR05",
         "rightOuterNode": "bopWingR06"
+      },
+      "avoidance": {
+        "enabled": true,
+        "probeDistance": 420.0,
+        "clearanceRadius": 52.0,
+        "probeInterval": 0.06,
+        "avoidanceTurnBoost": 1.6,
+        "navmeshEnabled": true,
+        "navmeshFlightHeight": 105.0,
+        "navmeshRepathInterval": 0.35,
+        "navmeshMaxNodes": 512
       }
     }
   ]

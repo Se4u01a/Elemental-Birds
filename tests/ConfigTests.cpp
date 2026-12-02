@@ -6,6 +6,7 @@
 
 import Firebird.Config;
 import Firebird.FlightMath;
+import Firebird.Navigation;
 
 namespace
 {
@@ -56,7 +57,7 @@ namespace
         "maxFlightTime": 8.0,
         "targetMode": "NearestHostile",
         "searchRadius": 3000.0,
-        "turnRateDegPerSec": 180.0,
+        "turnRateDegPerSec": 240.0,
         "accelerateToSpeed": 1400.0
       },
       "fireTrail": {
@@ -92,6 +93,17 @@ namespace
         "leftOuterNode": "bopWingL06",
         "rightInnerNode": "bopWingR05",
         "rightOuterNode": "bopWingR06"
+      },
+      "avoidance": {
+        "enabled": true,
+        "probeDistance": 420.0,
+        "clearanceRadius": 52.0,
+        "probeInterval": 0.06,
+        "avoidanceTurnBoost": 1.6,
+        "navmeshEnabled": true,
+        "navmeshFlightHeight": 105.0,
+        "navmeshRepathInterval": 0.35,
+        "navmeshMaxNodes": 512
       }
     }
   ]
@@ -111,7 +123,7 @@ namespace
     Check(p.targetMode == Cfg::TargetMode::NearestHostile, "targetMode matches");
     Check(Near(p.flight.gravityScale, 0.0f) && Near(p.flight.launchDelay, 0.25f) && Near(p.flight.launchPitchOffsetDeg, -18.0f),
       "flight launch settings match");
-    Check(Near(p.flight.maxFlightTime, 8.0f) && Near(p.flight.searchRadius, 3000.0f) && Near(p.flight.turnRateDegPerSec, 180.0f),
+    Check(Near(p.flight.maxFlightTime, 8.0f) && Near(p.flight.searchRadius, 3000.0f) && Near(p.flight.turnRateDegPerSec, 240.0f),
       "flight homing settings match");
     Check(Near(p.flight.accelerateToSpeed, 1400.0f), "accelerateToSpeed matches");
     Check(p.fireTrail.enabled && p.fireTrail.spell.has_value() && p.fireTrail.spell->localFormId == 0x810u,
@@ -129,6 +141,10 @@ namespace
       "wingAnimation params match");
     Check(p.wingAnimation.leftInnerNode == "bopWingL05" && p.wingAnimation.rightOuterNode == "bopWingR06",
       "wingAnimation node names match");
+    Check(p.avoidance.enabled && Near(p.avoidance.probeDistance, 420.0f) && Near(p.avoidance.clearanceRadius, 52.0f) &&
+            Near(p.avoidance.avoidanceTurnBoost, 1.6f) && p.avoidance.navmeshEnabled &&
+            Near(p.avoidance.navmeshFlightHeight, 105.0f) && p.avoidance.navmeshMaxNodes == 512u,
+      "avoidance params match");
   }
 
   void TestInvalidJsonRejected()
@@ -157,6 +173,12 @@ namespace
     // Unknown wingAnimation axis
     Check(!Cfg::ParseProfilesJson(R"({"projectiles":[{"projectile":"A.esp|0x800","wingAnimation":{"enabled":true,"axis":"W"}}]})").has_value(),
       "rejects unknown wingAnimation axis");
+
+    // Out-of-range avoidance probeDistance and navmeshMaxNodes
+    Check(!Cfg::ParseProfilesJson(R"({"projectiles":[{"projectile":"A.esp|0x800","avoidance":{"probeDistance":5.0}}]})").has_value(),
+      "rejects out-of-range avoidance probeDistance");
+    Check(!Cfg::ParseProfilesJson(R"({"projectiles":[{"projectile":"A.esp|0x800","avoidance":{"navmeshMaxNodes":99999}}]})").has_value(),
+      "rejects out-of-range avoidance navmeshMaxNodes");
   }
 
   void TestGlobalIniParsing()

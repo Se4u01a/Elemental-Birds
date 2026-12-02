@@ -46,6 +46,7 @@ function Run-UnitTests {
     $targets = @(
         "Firebird.FlightMathTests",
         "Firebird.CoverageTests",
+        "Firebird.NavigationTests",
         "Firebird.ConfigTests"
     )
     Invoke-Step "Building unit tests" {
