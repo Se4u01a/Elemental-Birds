@@ -57,3 +57,16 @@
 ### Фактически запущенные проверки
 - `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check` — `EXIT 0` (`[INVARIANT OK]`, 3 набора unit-тестов, сборка `Firebird.dll` Release, `compile_commands.json`).
 - `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 build -Diagnostics` — `EXIT 0` (диагностическая сборка с `FIREBIRD_DIAGNOSTICS` без предупреждений под `/W4 /WX`).
+
+## 2026-12-02 — Этап 3.1: отложенная огненная полоса (`FireTrail`)
+
+### Контекст и факты
+- По `CommonLibSSE-NG/src/RE/P/Projectile.cpp` подтверждено, что `RE::Projectile::LaunchSpell` конструирует `LaunchData` через `a_spell->GetAVEffect()->data.projectileBase` и `a_shooter->GetParentCell()`, поэтому оба поля проверяются перед спавном.
+
+### Что сделано и принятые решения
+- В `src/domain/FlightMath.ixx` добавлена функция `ComputeFireTrailOrigin` (смещает точку спавна на `32` ед. горизонтально позади птицы без занижения координаты Z, чтобы капля не спавнилась под землёй и не пересекалась с фантомом птицы).
+- В `src/BirdRuntime.ixx` добавлена ограниченная очередь `pendingDrops_` (макс. `64`) и `FlushFireTrail()` с `swap` буфера, RAII-защитой от реентрантности `spawningFireTrail_` и вызовом строго из `FrameUpdate` в `src/Plugin.cpp`.
+- Расширен `tests/FlightMathTests.cpp` (тесты смещения позади, вертикального полёта и переменной скорости).
+
+### Фактически запущенные проверки
+- `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check` — `EXIT 0` (`[INVARIANT OK]`, все 3 набора unit-тестов, `Firebird.dll` без предупреждений, `compile_commands.json`).

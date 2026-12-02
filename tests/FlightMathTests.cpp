@@ -168,6 +168,32 @@ namespace
     const auto b5 = tracker.Advance({ 0.0f, 2000.0f, 0.0f }, 140.0f, 5);
     Check(b5.count == 0 && tracker.DropsEmitted() == 5, "no further drops emitted after maxDrops reached");
   }
+
+  void TestFireTrailOriginAndVariableSpeed()
+  {
+    // Given a bird flying north (+Y) and climbing (+Z)
+    // When computing fire-trail drop origin behind the bird
+    // Then offset moves horizontally behind (-Y) and preserves Z altitude
+    const F::Vec3 climbingDir = F::Vec3{ 0.0f, 0.8f, 0.6f }.Normalized().value();
+    const F::Vec3 origin = F::ComputeFireTrailOrigin({ 100.0f, 200.0f, 50.0f }, climbingDir, 32.0f);
+    Check(Near(origin.x, 100.0f) && Near(origin.y, 168.0f) && Near(origin.z, 50.0f),
+      "fire trail origin shifts behind horizontally without lowering altitude");
+
+    // Straight vertical climb has zero horizontal component -> preserves exact sample position
+    const F::Vec3 verticalOrigin = F::ComputeFireTrailOrigin({ 10.0f, 20.0f, 30.0f }, { 0.0f, 0.0f, 1.0f }, 32.0f);
+    Check(Near(verticalOrigin.x, 10.0f) && Near(verticalOrigin.y, 20.0f) && Near(verticalOrigin.z, 30.0f),
+      "vertical flight does not produce NaN or alter origin");
+
+    // Variable speed (slow then fast) produces same total drops over equal total distance
+    F::FireTrailTracker slowFast;
+    slowFast.Reset({ 0.0f, 0.0f, 0.0f });
+    std::size_t total = 0;
+    for (int i = 1; i <= 10; ++i) {
+      total += slowFast.Advance({ 0.0f, static_cast<float>(i) * 35.0f, 0.0f }, 140.0f, 24).count;
+    }
+    total += slowFast.Advance({ 0.0f, 700.0f, 0.0f }, 140.0f, 24).count;
+    Check(total == 5 && slowFast.DropsEmitted() == 5, "variable speed over 700 units with step 140 emits exactly 5 drops");
+  }
 }
 
 int main()
@@ -177,6 +203,7 @@ int main()
   TestTurnRateClampingAndOppositeTarget();
   TestAccelerationAndTermination();
   TestFireTrailDistanceCadence();
+  TestFireTrailOriginAndVariableSpeed();
 
   if (failures != 0) {
     std::fprintf(stderr, "FlightMathTests: %d failure(s)\n", failures);

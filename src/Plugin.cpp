@@ -80,6 +80,7 @@ namespace
       plugin->birds.SetOperational(true);
 
       if (!ui->GameIsPaused()) {
+        plugin->birds.FlushFireTrail();
         plugin->birds.PruneInvalid();
       }
     }

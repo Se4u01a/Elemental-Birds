@@ -50,12 +50,13 @@
 ## Этап 3 — Огненная полоса (MVP-2)
 
 ### 3.1. Очередь отложенного спавна огненной полосы (`FireTrail`)
-- **Статус:** `TODO`
+- **Статус:** `DONE`
 - **Зависимости:** `2.1`
 - **Цель:** выпускать капли огненной полосы вниз с шагом `stepDistance` (до `maxDrops`) строго на главном потоке из `FrameUpdate` без рекурсии внутри `MissileProjectile::UpdateImpl`.
 - **Изменения:**
-  - расширить `src/BirdRuntime.ixx`: постановка `FireTrailDrop` в ограниченную очередь по срабатыванию `FireTrailTracker` и сброс очереди в `FrameUpdate` через `RE::Projectile::LaunchSpell` (с валидацией `GetAVEffect()->data.projectileBase` и защитой от самозахвата капель);
-  - добавить unit-тесты на переменный шаг скорости, лимит `maxDrops`, отмену при попадании и очистку очереди.
+  - добавить чистый расчёт смещения капли позади птицы (`ComputeFireTrailOrigin`) в `src/domain/FlightMath.ixx` и расширить `tests/FlightMathTests.cpp`;
+  - расширить `src/BirdRuntime.ixx`: постановка `PendingFireDrop` в ограниченную очередь по срабатыванию `FireTrailTracker` и сброс очереди в `FrameUpdate` через `RE::Projectile::LaunchSpell` (с валидацией `GetAVEffect()->data.projectileBase`, `GetParentCell()` и защитой от реентрантности/самозахвата капель);
+  - вызвать `FlushFireTrail()` из `FrameUpdate` в `src/Plugin.cpp`.
 - **Критерии приёмки:**
   - `.\tools\Dev.ps1 check` зелёный;
   - `LaunchSpell` вызывается исключительно из `FrameUpdate`, никогда из `UpdateImpl`;

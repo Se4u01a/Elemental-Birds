@@ -10,7 +10,7 @@ import Firebird.Targeting;
 
 export namespace Firebird
 {
-  // Game-thread owner of all active tracked Firebird projectiles.
+  // Game-thread owner of all active tracked Firebird projectiles and deferred FireTrail drops.
   // Never retains raw RE::Projectile* or RE::Actor* pointers across frames.
   class BirdRuntime
   {
@@ -28,6 +28,7 @@ export namespace Firebird
     void Reset()
     {
       birds_.clear();
+      pendingDrops_.clear();
     }
 
     [[nodiscard]] bool IsTracked(RE::Projectile* projectile) const noexcept
@@ -59,7 +60,7 @@ export namespace Firebird
 
     void OnProjectileUpdate(RE::Projectile* projectile, float delta)
     {
-      if (!operational_ || !projectile) {
+      if (!operational_ || !projectile || spawningFireTrail_) {
         return;
       }
 
@@ -119,6 +120,56 @@ export namespace Firebird
       }
 
       ApplyMotion(projectile, step.velocity, step.direction, step.angles);
+      QueueFireTrailDrops(bird, currentPos, step.direction, step.angles.yaw);
+    }
+
+    // Must run strictly on the main thread from FrameUpdate, never recursively inside UpdateImpl.
+    void FlushFireTrail()
+    {
+      if (!operational_ || pendingDrops_.empty()) {
+        pendingDrops_.clear();
+        return;
+      }
+
+      std::vector<PendingFireDrop> batch;
+      batch.swap(pendingDrops_);
+
+      struct ReentrancyGuard
+      {
+        bool& flag;
+        explicit ReentrancyGuard(bool& f) noexcept : flag(f) { flag = true; }
+        ~ReentrancyGuard() noexcept { flag = false; }
+      } guard{ spawningFireTrail_ };
+
+      for (const auto& drop : batch) {
+        const auto shooterRef = drop.shooterHandle.get();
+        auto* shooter = shooterRef ? shooterRef->As<RE::Actor>() : nullptr;
+        if (!shooter || shooter->IsDisabled() || shooter->IsDeleted() || !shooter->GetParentCell()) {
+          continue;
+        }
+
+        auto* spell = RE::TESForm::LookupByID<RE::SpellItem>(drop.spellFormId);
+        if (!spell) {
+          continue;
+        }
+        const auto* avEffect = spell->GetAVEffect();
+        if (!avEffect || !avEffect->data.projectileBase) {
+          continue;
+        }
+
+        RE::ProjectileHandle launched{};
+        const RE::NiPoint3 origin{ drop.origin.x, drop.origin.y, drop.origin.z };
+        const RE::Projectile::ProjectileRot angles{ drop.angles.pitch, drop.angles.yaw };
+        RE::Projectile::LaunchSpell(&launched, shooter, spell, origin, angles);
+#ifdef FIREBIRD_DIAGNOSTICS
+        logger::debug(
+          "Firebird: spawned fireTrail drop spell={:08X} at ({:.1f}, {:.1f}, {:.1f})",
+          drop.spellFormId,
+          origin.x,
+          origin.y,
+          origin.z);
+#endif
+      }
     }
 
     void PruneInvalid()
@@ -141,19 +192,34 @@ export namespace Firebird
       return birds_.size();
     }
 
+    [[nodiscard]] std::size_t PendingDropCount() const noexcept
+    {
+      return pendingDrops_.size();
+    }
+
   private:
-    static constexpr float kTargetRescanIntervalSeconds = 0.15f;
+    static constexpr float       kTargetRescanIntervalSeconds = 0.15f;
+    static constexpr float       kFireTrailTrailingOffset = 32.0f;
+    static constexpr std::size_t kMaxPendingDrops = 64;
+
+    struct PendingFireDrop
+    {
+      RE::ObjectRefHandle shooterHandle{};
+      RE::FormID          spellFormId{};
+      Flight::Vec3        origin{};
+      Flight::EulerAngles angles{};
+    };
 
     struct ActiveBird
     {
-      RE::ObjectRefHandle       projectileHandle{};
-      RE::ObjectRefHandle       shooterHandle{};
-      RE::ActorHandle           targetHandle{};
-      RE::FormID                projectileBaseId{};
-      const ResolvedProfile*    profile{ nullptr };
-      Flight::FlightController  controller{};
-      Flight::FireTrailTracker  fireTrail{};
-      float                     targetRescanCooldown{};
+      RE::ObjectRefHandle      projectileHandle{};
+      RE::ObjectRefHandle      shooterHandle{};
+      RE::ActorHandle          targetHandle{};
+      RE::FormID               projectileBaseId{};
+      const ResolvedProfile*   profile{ nullptr };
+      Flight::FlightController controller{};
+      Flight::FireTrailTracker fireTrail{};
+      float                    targetRescanCooldown{};
     };
 
     static bool IsProjectileFinished(const RE::Projectile::PROJECTILE_RUNTIME_DATA& runtime) noexcept
@@ -179,6 +245,36 @@ export namespace Firebird
 
       projectile->data.angle.x = angles.pitch;
       projectile->data.angle.z = angles.yaw;
+    }
+
+    void QueueFireTrailDrops(
+      ActiveBird&         bird,
+      const Flight::Vec3& currentPos,
+      const Flight::Vec3& unitDirection,
+      float               yaw)
+    {
+      const auto& fireCfg = bird.profile->config.fireTrail;
+      if (!fireCfg.enabled || bird.profile->fireTrailSpellFormId == 0) {
+        return;
+      }
+
+      const auto batch = bird.fireTrail.Advance(currentPos, fireCfg.stepDistance, fireCfg.maxDrops);
+      if (batch.count == 0) {
+        return;
+      }
+
+      const auto downAngles = Flight::StraightDownAngles(yaw);
+      for (std::size_t i = 0; i < batch.count; ++i) {
+        if (pendingDrops_.size() >= kMaxPendingDrops) {
+          break;
+        }
+        pendingDrops_.push_back(PendingFireDrop{
+          .shooterHandle = bird.shooterHandle,
+          .spellFormId = bird.profile->fireTrailSpellFormId,
+          .origin = Flight::ComputeFireTrailOrigin(batch.positions[i], unitDirection, kFireTrailTrailingOffset),
+          .angles = downAngles
+        });
+      }
     }
 
     void TryTrack(RE::Projectile* projectile, RE::ObjectRefHandle handle)
@@ -281,6 +377,8 @@ export namespace Firebird
 
     const SettingsStore&                        settings_;
     std::unordered_map<std::uint32_t, ActiveBird> birds_;
+    std::vector<PendingFireDrop>                pendingDrops_;
     bool                                        operational_{ false };
+    bool                                        spawningFireTrail_{ false };
   };
 }

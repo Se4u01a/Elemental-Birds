@@ -131,6 +131,23 @@ export namespace Firebird::Flight
     return { kHalfPi, WrapAngle(yaw) };
   }
 
+  // Offsets a fire-trail drop behind the projectile along its horizontal flight direction so it
+  // stays clear of the bird's collision phantom without pushing the spawn point below the terrain.
+  inline Vec3 ComputeFireTrailOrigin(
+    const Vec3& samplePosition,
+    const Vec3& unitDirection,
+    float       trailingOffset = 32.0f) noexcept
+  {
+    if (trailingOffset <= 0.0f) {
+      return samplePosition;
+    }
+    const Vec3 horizontal{ unitDirection.x, unitDirection.y, 0.0f };
+    if (const auto unitHoriz = horizontal.Normalized()) {
+      return samplePosition - (*unitHoriz) * trailingOffset;
+    }
+    return samplePosition;
+  }
+
   // Rotates unit vector `current` toward unit vector `desired` by at most `maxTurnRad`.
   inline Vec3 RotateDirectionTowards(const Vec3& current, const Vec3& desired, float maxTurnRad) noexcept
   {
