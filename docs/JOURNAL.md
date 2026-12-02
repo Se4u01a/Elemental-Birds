@@ -41,3 +41,19 @@
 
 ### Фактически запущенные проверки
 - `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check` — `EXIT 0`: `[INVARIANT OK]`, `FlightMathTests`/`CoverageTests`/`ConfigTests` пройдены, `Firebird.dll` собрана без предупреждений (`/W4 /WX`), `compile_commands.json` сгенерирован.
+
+## 2026-12-02 — Этап 2.1: конфигурация, vtable-хуки MissileProjectile, поиск цели и управляемый полёт
+
+### Контекст и факты
+- Проверены реальные сигнатуры `RE::TESDataHandler::LookupForm`, `RE::TES::ForEachReferenceInRange` (принимает `RE::TESObjectREFR*`), `RE::NiAVObject::GetObjectByName`, `RE::TESObjectREFR::GetHandle` (не-`const`) и `RE::ObjectRefHandle::get()`.
+- Убран `#include <expected>` из `src/PCH.h` для чистой работы с `import Firebird.Config` в MSVC 14.44.
+
+### Что сделано и принятые решения
+- Реализованы модули `src/Settings.ixx`, `src/Targeting.ixx`, `src/BirdRuntime.ixx`, `src/ProjectileHooks.ixx` и полная проводка жизненного цикла в `src/Plugin.cpp`.
+- Поиск цели использует `ForEachReferenceInRange` + быстрый путь для NPC (`currentCombatTarget`) + троттлинг повторного сканирования (`0.15` с) при отсутствии цели.
+- Все ссылки между кадрами хранятся строго в `RE::ObjectRefHandle` / `RE::ActorHandle`.
+- Хуки `FrameUpdate` и `Shutdown` защищены гейтом аудированных рантаймов (SE 1.5.97 / AE 1.6.1170 / VR 1.4.15) и проверкой опкода `0xE8`.
+
+### Фактически запущенные проверки
+- `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check` — `EXIT 0` (`[INVARIANT OK]`, 3 набора unit-тестов, сборка `Firebird.dll` Release, `compile_commands.json`).
+- `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 build -Diagnostics` — `EXIT 0` (диагностическая сборка с `FIREBIRD_DIAGNOSTICS` без предупреждений под `/W4 /WX`).

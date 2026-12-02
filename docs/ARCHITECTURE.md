@@ -15,17 +15,21 @@
 - `Firebird.Config` (`src/domain/Config.ixx`) — нуль-зависимый RFC-8259 JSON-парсер на `std::expected`, валидатор `FormSpec` (`Plugin.esp|0xFormID`) и профилей снарядов, парсер `Firebird.ini`.
 
 ### Слой интеграции SKSE (`src/`)
-- `src/PCH.h` — прекомпилированный заголовок CommonLibSSE-NG и STL.
+- `src/PCH.h` — прекомпилированный заголовок CommonLibSSE-NG и STL (без `<expected>` из-за ограничения MSVC 14.44 C++23 modules).
 - `Firebird.Logger` (`src/Logger.ixx`) — настройка `spdlog` (`Firebird.log`, уровни `info` / `debug` под `FIREBIRD_DIAGNOSTICS`).
-- `src/Plugin.cpp` — composition root: `SKSEPluginLoad`, подписка на `SKSE::MessagingInterface` и `SKSE::SerializationInterface::SetRevertCallback` (`FBRD`).
-- *Запланировано в этапах 2–4:* `Settings.ixx`, `ProjectileHooks.ixx`, `Targeting.ixx`, `BirdRuntime.ixx`, `Materials.ixx`, `SilhouettePool.ixx`.
+- `Firebird.Settings` (`src/Settings.ixx`) — чтение `Data/SKSE/Plugins/Firebird.ini` и `Data/SKSE/Plugins/Firebird/*.json`, разрешение `BGSProjectile`/`SpellItem` на `kDataLoaded`, валидация `fireTrail` спелла (`GetAVEffect()->data.projectileBase`).
+- `Firebird.Targeting` (`src/Targeting.ixx`) — поиск ближайшего валидного актора в `searchRadius` через `RE::TES::ForEachReferenceInRange`, фильтрация кастера (`Both`/`Player`/`NPC`), защита союзников, вычисление точки прицеливания (`NPC Spine2` с fallback на `height * 0.6`).
+- `Firebird.BirdRuntime` (`src/BirdRuntime.ixx`) — владелец активных птиц на главном потоке (`unordered_map<uint32_t, ActiveBird>` по `ObjectRefHandle::native_handle()`), лимит `MaxActiveBirds`, управление полётом и детекция завершения (`kProcessedImpacts` / `kDestroyed` / `Stopped` / `Expired`).
+- `Firebird.ProjectileHooks` (`src/ProjectileHooks.ixx`) — NG vtable-хуки на `RE::VTABLE_MissileProjectile[0]` (`UpdateImpl`, `GetGravity`, `CanReorient`) с учётом VR-смещения слотов.
+- `src/Plugin.cpp` — composition root: `SKSEPluginLoad`, подписка на `SKSE::MessagingInterface`, `Revert` (`FBRD`), хуки `FrameUpdate` (`Main::Update`) и `Shutdown` (`WinMain`) под гейтом аудированных версий.
+- *Запланировано в этапах 3–4:* очередь `FireTrail` в `BirdRuntime`, `Materials.ixx`, `SilhouettePool.ixx`.
 
 ## 3. Потоки данных и точки интеграции
-- **Конфигурация:** `config/Firebird.ini` (глобальные лимиты) + `config/Firebird/*.json` (профили снарядов). В игре читаются из `Data/SKSE/Plugins/Firebird.ini` и `Data/SKSE/Plugins/Firebird/*.json` на `kDataLoaded` (этап 2.1).
-- **Точки интеграции с движком (этапы 2–4):**
+- **Конфигурация:** `Data/SKSE/Plugins/Firebird.ini` читается при старте `SKSEPluginLoad`; все `Data/SKSE/Plugins/Firebird/*.json` читаются и разрешаются на `kDataLoaded`.
+- **Точки интеграции с движком:**
   - Vtable-хуки `RE::VTABLE_MissileProjectile[0]`: `UpdateImpl` (SE/AE `0xAB`, VR `0xAC`), `GetGravity` (SE/AE `0xB5`, VR `0xB6`), `CanReorient` (SE/AE `0xC3`, VR `0xC4`).
-  - Хуки `Main::Update` (`FrameUpdate`, после фазы ожидания джобов) и `WinMain` (`Shutdown`) под гейтом аудированных версий SE 1.5.97 / AE 1.6.1170 / VR 1.4.15.
-  - Хуки `NiObjectNET` (`ObjectNetCopy`, `ObjectNetProcess`) для подавления контроллеров при клонировании 3D-силуэтов.
+  - Хуки `Main::Update` (`FrameUpdate`, `REL::VariantID{35565, 36564, 0x5BAB10}` + `Relocate(0x56D, 0x9DC, 0x611)`) и `WinMain` (`Shutdown`, `REL::VariantID{35545, 36544, 0x5B4290}` + `Relocate(0x35, 0x1AE, 0x35)`) устанавливаются на `kInputLoaded` после проверки версии (SE `1.5.97`, AE `1.6.1170`, VR `1.4.15`) и опкода `0xE8`.
+  - *(Этап 4.1)* Хуки `NiObjectNET` (`ObjectNetCopy`, `ObjectNetProcess`) для подавления контроллеров при клонировании 3D-силуэтов.
 
 ## 4. Жёсткие инварианты и границы (что нельзя нарушать)
 | Инвариант | Правило | Как проверяется |
@@ -46,8 +50,9 @@
 
 ## 6. Жизненный цикл, потокобезопасность и ограничения
 - Runtime-состояние никогда не сериализуется в сохранения (`FBRD` регистрирует только `Revert`).
-- Все переходные данные (активные птицы, очередь огненной полосы, пул 3D-силуэтов) синхронно очищаются на `kPreLoadGame`, `kNewGame`, `Revert`, выходе в `MainMenu` и `Shutdown`.
-- Известное ограничение компилятора MSVC 14.44 с C++23-модулями: потребители модуля, экспортирующего `std::expected`, не должны повторно делать `#include <expected>` перед `import` во избежание ICE `C2028` в IFC-таблице специализаций.
+- Все переходные данные синхронно очищаются на `kPreLoadGame`, `kNewGame`, `kPostLoadGame`, `Revert`, выходе в `MainMenu`, `quitGame`/`resetGame` и `Shutdown`.
+- `SKSE::Init` резервирует трамплин 256 байт через `InitInfo{ .log = false, .trampoline = true, .trampolineSize = 256 }`.
+- Известное ограничение компилятора MSVC 14.44 с C++23-модулями: потребители модуля, экспортирующего `std::expected`, не должны повторно делать `#include <expected>` перед `import` во избежание ICE `C2028`.
 
 ## 7. Архитектурные решения (ADR)
 - Спецификация и обоснование заимствований из `GhostTrails`, `STB_ProjectileControl` и `SkywindProjectiles` зафиксированы в [`docs/SPEC.md`](SPEC.md).

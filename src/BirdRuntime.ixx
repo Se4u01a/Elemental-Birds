@@ -1,0 +1,286 @@
+module;
+
+#include "PCH.h"
+
+export module Firebird.BirdRuntime;
+import Firebird.Config;
+import Firebird.FlightMath;
+import Firebird.Settings;
+import Firebird.Targeting;
+
+export namespace Firebird
+{
+  // Game-thread owner of all active tracked Firebird projectiles.
+  // Never retains raw RE::Projectile* or RE::Actor* pointers across frames.
+  class BirdRuntime
+  {
+  public:
+    explicit BirdRuntime(const SettingsStore& settings) noexcept : settings_(settings) {}
+
+    void SetOperational(bool operational) noexcept
+    {
+      operational_ = operational;
+      if (!operational_) {
+        Reset();
+      }
+    }
+
+    void Reset()
+    {
+      birds_.clear();
+    }
+
+    [[nodiscard]] bool IsTracked(RE::Projectile* projectile) const noexcept
+    {
+      if (!projectile || birds_.empty()) {
+        return false;
+      }
+      const auto handle = projectile->GetHandle();
+      if (!handle) {
+        return false;
+      }
+      return birds_.contains(handle.native_handle());
+    }
+
+    [[nodiscard]] float GravityScale(RE::Projectile* projectile) const noexcept
+    {
+      if (!projectile) {
+        return 1.0f;
+      }
+      const auto handle = projectile->GetHandle();
+      if (!handle) {
+        return 1.0f;
+      }
+      if (const auto it = birds_.find(handle.native_handle()); it != birds_.end() && it->second.profile) {
+        return it->second.profile->config.flight.gravityScale;
+      }
+      return 1.0f;
+    }
+
+    void OnProjectileUpdate(RE::Projectile* projectile, float delta)
+    {
+      if (!operational_ || !projectile) {
+        return;
+      }
+
+      const auto handle = projectile->GetHandle();
+      if (!handle) {
+        return;
+      }
+      const auto key = handle.native_handle();
+      const auto& runtime = projectile->GetProjectileRuntimeData();
+
+      auto it = birds_.find(key);
+      if (it == birds_.end()) {
+        TryTrack(projectile, handle);
+        return;
+      }
+
+      auto& bird = it->second;
+      if (!bird.profile || IsProjectileFinished(runtime)) {
+        birds_.erase(it);
+        return;
+      }
+
+      const auto& flightCfg = bird.profile->config.flight;
+      if (bird.targetRescanCooldown > 0.0f && delta > 0.0f) {
+        bird.targetRescanCooldown = std::max(0.0f, bird.targetRescanCooldown - delta);
+      }
+
+      std::optional<Flight::Vec3> aimPoint;
+      const bool needsTarget =
+        bird.controller.Phase() == Flight::FlightPhase::Homing ||
+        (bird.controller.Phase() == Flight::FlightPhase::Launch &&
+         bird.controller.Elapsed() + std::max(0.0f, delta) >= flightCfg.launchDelay);
+
+      if (needsTarget) {
+        aimPoint = ResolveOrAcquireAimPoint(projectile, bird);
+      }
+
+      const auto pos = projectile->GetPosition();
+      const Flight::Vec3 currentPos{ pos.x, pos.y, pos.z };
+      const Flight::Vec3 currentVel{
+        runtime.linearVelocity.x,
+        runtime.linearVelocity.y,
+        runtime.linearVelocity.z
+      };
+
+      const auto step = bird.controller.Step(delta, currentPos, currentVel, aimPoint, flightCfg);
+      if (step.Finished()) {
+#ifdef FIREBIRD_DIAGNOSTICS
+        logger::debug(
+          "Firebird: bird handle={:08X} finished (reason={}, elapsed={:.2f}s)",
+          key,
+          static_cast<unsigned>(step.finishReason),
+          bird.controller.Elapsed());
+#endif
+        birds_.erase(it);
+        return;
+      }
+
+      ApplyMotion(projectile, step.velocity, step.direction, step.angles);
+    }
+
+    void PruneInvalid()
+    {
+      std::erase_if(birds_, [](const auto& item) {
+        const auto ref = item.second.projectileHandle.get();
+        if (!ref) {
+          return true;
+        }
+        auto* proj = ref->AsProjectile();
+        if (!proj) {
+          return true;
+        }
+        return IsProjectileFinished(proj->GetProjectileRuntimeData());
+      });
+    }
+
+    [[nodiscard]] std::size_t ActiveCount() const noexcept
+    {
+      return birds_.size();
+    }
+
+  private:
+    static constexpr float kTargetRescanIntervalSeconds = 0.15f;
+
+    struct ActiveBird
+    {
+      RE::ObjectRefHandle       projectileHandle{};
+      RE::ObjectRefHandle       shooterHandle{};
+      RE::ActorHandle           targetHandle{};
+      RE::FormID                projectileBaseId{};
+      const ResolvedProfile*    profile{ nullptr };
+      Flight::FlightController  controller{};
+      Flight::FireTrailTracker  fireTrail{};
+      float                     targetRescanCooldown{};
+    };
+
+    static bool IsProjectileFinished(const RE::Projectile::PROJECTILE_RUNTIME_DATA& runtime) noexcept
+    {
+      return runtime.flags.any(RE::Projectile::Flags::kProcessedImpacts, RE::Projectile::Flags::kDestroyed);
+    }
+
+    static void ApplyMotion(
+      RE::Projectile*            projectile,
+      const Flight::Vec3&        linearVelocity,
+      const Flight::Vec3&        unitDirection,
+      const Flight::EulerAngles& angles) noexcept
+    {
+      auto& runtime = projectile->GetProjectileRuntimeData();
+      runtime.linearVelocity = { linearVelocity.x, linearVelocity.y, linearVelocity.z };
+
+      // Sync unit direction field (+0xF0) only when it already holds a unit vector,
+      // matching STB_ProjectileControl's audited Sync3DWithReference behavior.
+      const float dirLen = runtime.velocity.Length();
+      if (dirLen > 0.99f && dirLen < 1.01f) {
+        runtime.velocity = { unitDirection.x, unitDirection.y, unitDirection.z };
+      }
+
+      projectile->data.angle.x = angles.pitch;
+      projectile->data.angle.z = angles.yaw;
+    }
+
+    void TryTrack(RE::Projectile* projectile, RE::ObjectRefHandle handle)
+    {
+      if (birds_.size() >= settings_.Limits().maxActiveBirds) {
+        return;
+      }
+
+      const auto* base = projectile->GetProjectileBase();
+      if (!base) {
+        return;
+      }
+
+      const auto* profile = settings_.FindProfile(base->GetFormID());
+      if (!profile) {
+        return;
+      }
+
+      const auto& runtime = projectile->GetProjectileRuntimeData();
+      if (IsProjectileFinished(runtime)) {
+        return;
+      }
+
+      RE::Actor* caster = nullptr;
+      if (const auto shooterRef = runtime.shooter.get()) {
+        caster = shooterRef->As<RE::Actor>();
+      }
+      if (!Targeting::CasterMatchesFilter(caster, profile->config.casterFilter)) {
+        return;
+      }
+
+      ActiveBird bird{};
+      bird.projectileHandle = handle;
+      bird.shooterHandle = runtime.shooter;
+      bird.projectileBaseId = base->GetFormID();
+      bird.profile = profile;
+
+      const Flight::Vec3 initialVel{
+        runtime.linearVelocity.x,
+        runtime.linearVelocity.y,
+        runtime.linearVelocity.z
+      };
+      const auto init = bird.controller.Initialize(initialVel, profile->config.flight);
+      if (init.Finished()) {
+        return;
+      }
+
+      const auto pos = projectile->GetPosition();
+      bird.fireTrail.Reset({ pos.x, pos.y, pos.z });
+      ApplyMotion(projectile, init.velocity, init.direction, init.angles);
+
+      birds_.emplace(handle.native_handle(), std::move(bird));
+#ifdef FIREBIRD_DIAGNOSTICS
+      logger::debug(
+        "Firebird: tracking projectile {:08X} (base {:08X}, active={}/{})",
+        handle.native_handle(),
+        base->GetFormID(),
+        birds_.size(),
+        settings_.Limits().maxActiveBirds);
+#endif
+    }
+
+    std::optional<Flight::Vec3> ResolveOrAcquireAimPoint(RE::Projectile* projectile, ActiveBird& bird)
+    {
+      RE::Actor* caster = nullptr;
+      if (const auto shooterRef = bird.shooterHandle.get()) {
+        caster = shooterRef->As<RE::Actor>();
+      }
+
+      const auto origin = projectile->GetPosition();
+      const float radius = bird.profile->config.flight.searchRadius;
+      const float radiusSq = radius * radius;
+      const auto mode = bird.profile->config.targetMode;
+
+      if (const auto cached = bird.targetHandle.get()) {
+        if (Targeting::IsValidTarget(cached.get(), caster, mode, origin, radiusSq)) {
+          return Targeting::ComputeAimPoint(cached.get());
+        }
+        bird.targetHandle = {};
+      }
+
+      if (bird.targetRescanCooldown > 0.0f) {
+        return std::nullopt;
+      }
+
+      bird.targetRescanCooldown = kTargetRescanIntervalSeconds;
+      bird.targetHandle = Targeting::FindTarget(projectile, caster, mode, radius);
+      if (const auto acquired = bird.targetHandle.get()) {
+#ifdef FIREBIRD_DIAGNOSTICS
+        logger::debug(
+          "Firebird: bird {:08X} locked onto target {:08X} ({})",
+          bird.projectileHandle.native_handle(),
+          acquired->GetFormID(),
+          acquired->GetName() ? acquired->GetName() : "<unnamed>");
+#endif
+        return Targeting::ComputeAimPoint(acquired.get());
+      }
+      return std::nullopt;
+    }
+
+    const SettingsStore&                        settings_;
+    std::unordered_map<std::uint32_t, ActiveBird> birds_;
+    bool                                        operational_{ false };
+  };
+}

@@ -31,7 +31,7 @@
 ## Этап 2 — Каркас плагина и управляемый полёт (MVP-1)
 
 ### 2.1. Загрузка конфигов, Vtable-хуки `MissileProjectile`, поиск цели и полёт (`Launch -> Homing`)
-- **Статус:** `TODO`
+- **Статус:** `DONE`
 - **Зависимости:** `1.1`
 - **Цель:** подключить загрузку INI/JSON с разрешением `Plugin.esp|0xFormID` на `kDataLoaded`, установить 3 NG vtable-хука `MissileProjectile` (`UpdateImpl`, `GetGravity`, `CanReorient`), реализовать поиск цели (`NearestHostile` / `Nearest`) и управляемый полёт птицы.
 - **Изменения:**

@@ -1,23 +1,165 @@
 #include "PCH.h"
 
 import Firebird.Logger;
+import Firebird.Settings;
+import Firebird.BirdRuntime;
+import Firebird.ProjectileHooks;
 
 namespace
 {
+  struct PluginState
+  {
+    Firebird::SettingsStore settings{};
+    Firebird::BirdRuntime   birds{ settings };
+    bool                    operational{ false };
+    bool                    enteredWorld{ false };
+    bool                    frameHooksInstalled{ false };
+  };
+
+  std::unique_ptr<PluginState> plugin;
+
+  bool IsAuditedRuntime() noexcept
+  {
+    const auto version = REL::Module::get().version();
+    return (REL::Module::IsSE() && version == REL::Version{ 1, 5, 97, 0 }) ||
+           (REL::Module::IsAE() && version == REL::Version{ 1, 6, 1170, 0 }) ||
+           (REL::Module::IsVR() && version == REL::Version{ 1, 4, 15, 0 });
+  }
+
+  void ResetSession(bool playable, std::string_view reason)
+  {
+    if (!plugin) {
+      return;
+    }
+    plugin->birds.Reset();
+    plugin->birds.SetOperational(playable && plugin->operational);
+    if (!playable) {
+      plugin->enteredWorld = false;
+    }
+#ifdef FIREBIRD_DIAGNOSTICS
+    logger::debug("Firebird: session reset ({}) playable={}", reason, playable);
+#else
+    (void)reason;
+#endif
+  }
+
+  struct FrameUpdate
+  {
+    static void Thunk(void* a_platform)
+    {
+      original(a_platform);
+
+      if (!plugin || !plugin->operational) {
+        return;
+      }
+
+      auto* main = RE::Main::GetSingleton();
+      if (!main) {
+        return;
+      }
+
+      const auto& mainState = main->GetRuntimeData();
+      if (mainState.quitGame || mainState.resetGame) {
+        ResetSession(false, "quit/reset");
+        return;
+      }
+
+      auto* ui = RE::UI::GetSingleton();
+      const bool inMainMenu = ui && ui->IsMenuOpen(RE::MainMenu::MENU_NAME);
+      if (inMainMenu && plugin->enteredWorld) {
+        ResetSession(false, "main menu");
+        return;
+      }
+
+      const bool loading = !ui || inMainMenu || ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME);
+      if (loading) {
+        return;
+      }
+
+      plugin->enteredWorld = true;
+      plugin->birds.SetOperational(true);
+
+      if (!ui->GameIsPaused()) {
+        plugin->birds.PruneInvalid();
+      }
+    }
+
+    static inline REL::Relocation<decltype(Thunk)> original;
+  };
+
+  struct Shutdown
+  {
+    static void Thunk()
+    {
+      if (plugin) {
+        plugin->operational = false;
+        ResetSession(false, "shutdown");
+        Firebird::ProjectileHooks::Unbind();
+      }
+      logger::info("Firebird: transient resources released before engine shutdown");
+      original();
+    }
+
+    static inline REL::Relocation<decltype(Thunk)> original;
+  };
+
+  bool InstallFrameHooks()
+  {
+    if (!IsAuditedRuntime()) {
+      logger::error(
+        "Firebird: unaudited runtime {}; frame/shutdown patches skipped",
+        REL::Module::get().version().string());
+      return false;
+    }
+
+    const REL::Relocation<std::uintptr_t> update{ REL::VariantID{ 35565, 36564, 0x5BAB10 } };
+    const auto callSite = update.address() + REL::Relocate(0x56D, 0x9DC, 0x611);
+    const REL::Relocation<std::uintptr_t> winMain{ REL::VariantID{ 35545, 36544, 0x5B4290 } };
+    const auto shutdownSite = winMain.address() + REL::Relocate(0x35, 0x1AE, 0x35);
+
+    if (*reinterpret_cast<const std::uint8_t*>(callSite) != 0xE8 ||
+        *reinterpret_cast<const std::uint8_t*>(shutdownSite) != 0xE8) {
+      logger::error(
+        "Firebird: unexpected call opcode at FrameUpdate/Shutdown ({:X}/{:X}); plugin disabled",
+        callSite,
+        shutdownSite);
+      return false;
+    }
+
+    auto& trampoline = SKSE::GetTrampoline();
+    FrameUpdate::original = trampoline.write_call<5>(callSite, FrameUpdate::Thunk);
+    Shutdown::original = trampoline.write_call<5>(shutdownSite, Shutdown::Thunk);
+    logger::info(
+      "Firebird: FrameUpdate and Shutdown hooks installed for runtime {}",
+      REL::Module::get().version().string());
+    return true;
+  }
+
   void OnSKSEMessage(SKSE::MessagingInterface::Message* a_message)
   {
-    if (!a_message) {
+    if (!a_message || !plugin) {
       return;
     }
 
     switch (a_message->type) {
       case SKSE::MessagingInterface::kDataLoaded:
-        logger::info("Firebird: DataLoaded received");
+        plugin->settings.LoadJsonProfiles();
+        Firebird::ProjectileHooks::Install(plugin->birds);
+        break;
+      case SKSE::MessagingInterface::kInputLoaded:
+        if (!plugin->frameHooksInstalled) {
+          plugin->frameHooksInstalled = InstallFrameHooks();
+          plugin->operational = plugin->frameHooksInstalled;
+        }
         break;
       case SKSE::MessagingInterface::kPreLoadGame:
+        ResetSession(false, "PreLoadGame");
+        break;
       case SKSE::MessagingInterface::kNewGame:
+        ResetSession(true, "NewGame");
+        break;
       case SKSE::MessagingInterface::kPostLoadGame:
-        logger::debug("Firebird: lifecycle message {}", a_message->type);
+        ResetSession(true, "PostLoadGame");
         break;
       default:
         break;
@@ -26,7 +168,7 @@ namespace
 
   void OnRevert(SKSE::SerializationInterface*)
   {
-    logger::debug("Firebird: serialization revert");
+    ResetSession(false, "Revert");
   }
 }
 
@@ -37,7 +179,10 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
   }
 
   logger::info("Firebird 0.1.0 loading");
-  SKSE::Init(a_skse, { .log = false });
+  SKSE::Init(a_skse, { .log = false, .trampoline = true, .trampolineSize = 256 });
+
+  plugin = std::make_unique<PluginState>();
+  plugin->settings.LoadIni();
 
   const auto* messaging = SKSE::GetMessagingInterface();
   const auto* serialization = SKSE::GetSerializationInterface();
@@ -54,6 +199,6 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
   serialization->SetUniqueID(0x46425244);  // FBRD; transient runtime state is never written to saves.
   serialization->SetRevertCallback(OnRevert);
 
-  logger::info("Firebird 0.1.0 initialized");
+  logger::info("Firebird 0.1.0 initialized; awaiting DataLoaded/InputLoaded");
   return true;
 }
