@@ -300,3 +300,30 @@
 - `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check` — `EXIT 0` (`[INVARIANT OK]` 42 файла, все 4 набора unit-тестов `FlightMathTests`/`CoverageTests`/`NavigationTests`/`ConfigTests`, `Firebird.dll` Release без предупреждений под `/W4 /WX`, `compile_commands.json`).
 - `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 build -Diagnostics` — `EXIT 0` (диагностическая сборка `FIREBIRD_DIAGNOSTICS` без предупреждений под `/W4 /WX`).
 - `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 build` + `deploy` + `package` — `EXIT 0` (`D:\Games\stb\[F9] Mod Organizer\mods\Firebird` и `dist\Firebird-0.1.0-Release.zip`).
+
+## 2026-12-02 — Этап 7.8: Плавное наведение и «фаербольный» полёт со скольжением над землёй (Ground Skim)
+
+### Контекст и расследование
+- После ручного прогона Этапа 7.7 пользователь дал 2 точных замечания по динамике полёта:
+  1. У птиц слишком агрессивная донаводка — разворот к цели ощущается слишком резким;
+  2. Из-за двустороннего удержания круизной высоты из Этапа 7.7 возникал эффект «магнита к земле»: при касте сверху или с возвышенности птица тянулась вниз к земле. Требуемое поведение — лететь как обычный проджектайл (типа фаербола) по направлению выстрела, но при приближении к поверхности не взрываться об землю, а плавно выравниваться и скользить над ней.
+
+### Что сделано и принятые решения
+- **Плавное наведение без резких рывков:**
+  - `src/domain/FlightMath.ixx`: снижены базовые дефолты скорости доворота (`turnRateDegPerSec`: `240 -> 125` град/с, `launchDelay`: `0.12 -> 0.22` с, `meleeEngageDistance`: `360 -> 260` u, `meleeTurnMultiplier`: `2.5 -> 1.60`, `meleeMinSpeed`: `650 -> 620` u/s).
+  - Добавлена smoothstep-рампа входа в хоминг (`0.35` с после отложенного старта `launchDelay > 0`, обходится в ближнем бою и при экстренном облёте/выходе от земли) и мягкое сглаживание доворота при малых углах до цели (`< 20°`), что даёт кинематографичную дугу без дёргания и сохраняет точность прямых unit-тестов (`launchDelay == 0`).
+  - `src/domain/Navigation.ixx`: снижен `avoidanceTurnBoost` (`1.85 -> 1.45`) и синхронизирован дефолт `turnRateDegPerSec = 125.0f` в `EvaluateContextSteering`.
+- **«Фаербольный» полёт + односторонняя подушка скольжения над землёй (Ground Skim):**
+  - `src/domain/Navigation.ixx`: `ApplyGroundClearance` переведена в односторонний режим (только снизу вверх): убрано любое притягивание сверху вниз (`ground magnet` полностью устранен). При полёте горизонтально или вверх на высоте `>= minGroundClearance` вектор скорости не модифицируется (`outEnforced = false`). При снижении к поверхности включается динамическая подушка выравнивания (`baseBuffer + sin^2 * 190` u), квадратично гасящая `velocity.z -> 0` к уровню `minGroundClearance`; при просадке ниже порога птица плавно поднимается обратно и выставляет флаг `outUrgentPullUp` / `SteeringOutput::urgentGroundPullUp`.
+  - `src/domain/FlightMath.ixx` и `src/BirdRuntime.ixx`: защита Ground Skim работает даже во время фазы `FlightPhase::Launch` (`allowSteerInLaunch`), а при `urgentGroundPullUp` гарантируется ускоренный доворот (`>= 320` град/с), чтобы бросок вниз у самой земли выводил птицу в скольжение вместо взрыва о пол.
+  - `src/ObstacleAvoidance.ixx`: в `ProbeGroundAltitudeLocked` добавлен 2-точечный пробоотбор с упреждением вперёд (короткий горизонтальный луч + луч вниз впереди, плюс детекция восходящего склона `normal.z > 0.35`, объединение через `std::min`, чтобы обрывы никогда не тянули вниз) и ускоренное зондирование (`0.02` с) в `UpdateGroundClearanceOnly` при снижении или близости к поверхности.
+- **Конфиг, меню, тесты и документация:**
+  - `config/Firebird/FirebirdSpell.json`: все 3 стихийных профиля (`0x800`, `0x860`, `0x870`) обновлены на плавные дефолты (`launchDelay: 0.22`, `turnRateDegPerSec: 125.0`, `meleeEngageDistance: 260.0`, `meleeTurnMultiplier: 1.60`, `meleeMinSpeed: 620.0`, `avoidanceTurnBoost: 1.45`).
+  - `src/SettingsMenu.ixx`: обновлены подписи/подсказки высоты скольжения над землёй (Ground Skim) и кнопка `Reset Active Profile Defaults`.
+  - `tests/FlightMathTests.cpp`, `tests/NavigationTests.cpp`, `tests/ConfigTests.cpp`: добавлены/обновлены BDD-тесты (`TestSmoothHomingRampAndLaunchGroundSkim`, `TestFireballFlightAndGroundSkimNoTopMagnet`, обновлён `TestGroundClearancePriorityAndTerminalDive` и проверки конфига).
+  - Синхронизированы `docs/PLAN.md`, `docs/STATUS.md`, `docs/ARCHITECTURE.md`, `docs/TESTING.md`, `docs/JOURNAL.md` и `README.md`.
+
+### Фактически запущенные проверки
+- `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check` — `EXIT 0` (`[INVARIANT OK]` 42 файла, все 4 набора unit-тестов `FlightMathTests`/`CoverageTests`/`NavigationTests`/`ConfigTests`, `Firebird.dll` Release без предупреждений под `/W4 /WX`, `compile_commands.json`).
+- `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 build -Diagnostics` — `EXIT 0` (диагностическая сборка `FIREBIRD_DIAGNOSTICS` без предупреждений под `/W4 /WX`).
+- `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 build` + `deploy` + `package` — `EXIT 0` (`D:\Games\stb\[F9] Mod Organizer\mods\Firebird` и `dist\Firebird-0.1.0-Release.zip`).

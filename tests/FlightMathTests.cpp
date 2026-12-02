@@ -53,10 +53,13 @@ namespace
 
   void TestLaunchPhaseAndPitchOffset()
   {
-    // Default FlightParams must fly level on launch (no unsolicited climb)
+    // Default FlightParams must fly level on launch with smooth fireball-like homing defaults
     const F::FlightParams defaultParams{};
     Check(Near(defaultParams.launchPitchOffsetDeg, 0.0f), "default launchPitchOffsetDeg is 0.0 (level cast)");
-    Check(Near(defaultParams.launchDelay, 0.12f), "default launchDelay is 0.12s");
+    Check(Near(defaultParams.launchDelay, 0.22f), "default launchDelay is 0.22s");
+    Check(Near(defaultParams.turnRateDegPerSec, 125.0f), "default turnRateDegPerSec is 125 deg/s (smooth homing)");
+    Check(Near(defaultParams.meleeEngageDistance, 260.0f), "default meleeEngageDistance is 260 u");
+    Check(Near(defaultParams.meleeTurnMultiplier, 1.60f), "default meleeTurnMultiplier is 1.60x");
 
     // Given a horizontal launch along +Y with launchPitchOffsetDeg = -18 and launchDelay = 0.25s
     // When initialized and stepped for 0.10s
@@ -336,6 +339,60 @@ namespace
     Check(Near(offPose.rightInnerRad, 0.0f) && Near(offPose.bodyBankRad, 0.0f), "disabled wing animation outputs neutral pose");
   }
 
+
+  void TestSmoothHomingRampAndLaunchGroundSkim()
+  {
+    // Given a bird with launchDelay = 0.22s and smooth turnRate = 125 deg/s
+    // When it finishes Launch and begins curving toward an off-axis target 90 deg to the right
+    // Then initial Homing turn rate ramps in gently (< full 125 deg/s) and later reaches full rate
+    F::FlightParams params{};
+    params.launchDelay = 0.22f;
+    params.launchPitchOffsetDeg = 0.0f;
+    params.turnRateDegPerSec = 125.0f;
+    params.accelerateToSpeed = 0.0f;
+
+    F::FlightController ctrl;
+    auto st = ctrl.Initialize({ 0.0f, 1000.0f, 0.0f }, params);
+    st = ctrl.Step(0.22f, { 0.0f, 220.0f, 120.0f }, st.velocity, F::Vec3{ 2000.0f, 220.0f, 120.0f }, params);
+    Check(st.phase == F::FlightPhase::Homing, "enters Homing at launchDelay");
+    const float firstTurnDeg =
+      std::acos(std::clamp(F::Vec3{ 0.0f, 1.0f, 0.0f }.Dot(st.direction), -1.0f, 1.0f)) * F::kRadToDeg;
+    const float fullStepDeg = 125.0f * 0.22f;
+    Check(firstTurnDeg > 1.0f && firstTurnDeg < fullStepDeg * 0.90f,
+      "homing ramp makes initial turn gently curved instead of abrupt snap");
+
+    // Small-angle ease-out: target 10 deg off-axis turns smoothly slower than full rate
+    F::FlightController smallCtrl;
+    F::FlightParams zeroDelay = params;
+    zeroDelay.launchDelay = 0.0f;
+    auto smallInit = smallCtrl.Initialize({ 0.0f, 1000.0f, 0.0f }, zeroDelay);
+    const float tenDegRad = 10.0f * F::kDegToRad;
+    const F::Vec3 slightRight{ std::sin(tenDegRad) * 1000.0f, std::cos(tenDegRad) * 1000.0f, 0.0f };
+    const auto smallStep = smallCtrl.Step(0.05f, { 0.0f, 0.0f, 0.0f }, smallInit.velocity, slightRight, zeroDelay);
+    const float smallTurnDeg =
+      std::acos(std::clamp(smallInit.direction.Dot(smallStep.direction), -1.0f, 1.0f)) * F::kRadToDeg;
+    Check(smallTurnDeg > 1.0f && smallTurnDeg < 125.0f * 0.05f * 0.75f,
+      "small-angle ease-out damps minor heading corrections smoothly");
+
+    // Launch-phase ground skim safety: downward cast with allowSteerInLaunch pulls up without entering Homing
+    F::FlightController launchSkim;
+    const F::Vec3 downVel = F::Vec3{ 0.0f, 700.0f, -700.0f };
+    auto ls = launchSkim.Initialize(downVel, params);
+    const auto pulled = launchSkim.Step(
+      0.05f,
+      { 0.0f, 0.0f, 90.0f },
+      ls.velocity,
+      F::Vec3{ 0.0f, 400.0f, 130.0f },
+      params,
+      std::nullopt,
+      false,
+      true,
+      true);
+    Check(pulled.phase == F::FlightPhase::Launch, "ground-skim pull-up keeps Launch phase intact");
+    Check(pulled.direction.z > ls.direction.z + 0.15f,
+      "downward cast pulls nose upward during Launch when ground skim triggers");
+  }
+
   void TestTargetPriorityCombatAndForwardCone()
   {
     // Given an active combat enemy at 1400 u vs a non-combat neutral fox at 280 u straight ahead
@@ -422,6 +479,7 @@ int main()
   TestFireTrailDistanceCadence();
   TestFireTrailOriginAndVariableSpeed();
   TestWingFlapKinematics();
+  TestSmoothHomingRampAndLaunchGroundSkim();
   TestTargetPriorityCombatAndForwardCone();
 
   if (failures != 0) {

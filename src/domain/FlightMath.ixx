@@ -203,18 +203,18 @@ export namespace Firebird::Flight
   struct FlightParams
   {
     float gravityScale{ 0.0f };
-    float launchDelay{ 0.12f };
+    float launchDelay{ 0.22f };
     float launchPitchOffsetDeg{ 0.0f };
     float maxFlightTime{ 8.0f };
     float noTargetTimeout{ 3.0f };
     float searchRadius{ 3000.0f };
-    float turnRateDegPerSec{ 240.0f };
+    float turnRateDegPerSec{ 125.0f };
     float accelerateToSpeed{ 1400.0f };
     float accelerationPerSec{ 1800.0f };
     float minSpeedThreshold{ 50.0f };
-    float meleeEngageDistance{ 360.0f };
-    float meleeTurnMultiplier{ 2.5f };
-    float meleeMinSpeed{ 650.0f };
+    float meleeEngageDistance{ 260.0f };
+    float meleeTurnMultiplier{ 1.60f };
+    float meleeMinSpeed{ 620.0f };
   };
 
   struct FlightStepResult
@@ -238,8 +238,10 @@ export namespace Firebird::Flight
     FlightStepResult Initialize(const Vec3& initialVelocity, const FlightParams& params) noexcept
     {
       elapsed_ = 0.0f;
+      homingElapsed_ = 0.0f;
       timeWithoutTarget_ = 0.0f;
-      phase_ = params.launchDelay > 0.0f ? FlightPhase::Launch : FlightPhase::Homing;
+      launchedWithDelay_ = params.launchDelay > 0.0f;
+      phase_ = launchedWithDelay_ ? FlightPhase::Launch : FlightPhase::Homing;
 
       const float speed = initialVelocity.Length();
       const auto unitDir = initialVelocity.Normalized();
@@ -281,6 +283,7 @@ export namespace Firebird::Flight
     {
       if (phase_ == FlightPhase::Launch) {
         phase_ = FlightPhase::Homing;
+        launchedWithDelay_ = false;
       }
     }
 
@@ -291,7 +294,9 @@ export namespace Firebird::Flight
       const std::optional<Vec3>& targetPosition,
       const FlightParams&        params,
       std::optional<float>       trueTargetDistance = std::nullopt,
-      std::optional<bool>        hasLockedTargetOverride = std::nullopt) noexcept
+      std::optional<bool>        hasLockedTargetOverride = std::nullopt,
+      bool                       allowSteerInLaunch = false,
+      bool                       urgentAvoidance = false) noexcept
     {
       if (phase_ == FlightPhase::Finished) {
         return FlightStepResult{
@@ -372,6 +377,7 @@ export namespace Firebird::Flight
       float desiredSpeed = params.accelerateToSpeed;
 
       if (phase_ == FlightPhase::Homing) {
+        homingElapsed_ += deltaSeconds;
         if (targetPosition) {
           const Vec3 toAimRaw = *targetPosition - currentPosition;
           const float aimDist = toAimRaw.Length();
@@ -380,10 +386,14 @@ export namespace Firebird::Flight
           if (const auto toTarget = toAimRaw.Normalized()) {
             float effectiveTurnRate = std::max(0.0f, params.turnRateDegPerSec);
             const float alignment = std::clamp(currentDir->Dot(*toTarget), -1.0f, 1.0f);
+            const float angleRad = std::acos(alignment);
+
+            const bool inMelee =
+              hasLockedTarget && params.meleeEngageDistance > kEpsilon && effectiveDist < params.meleeEngageDistance;
 
             // Adaptive melee maneuvering: boost turn rate and trim off-axis speed so
             // minimum turning radius stays strictly smaller than distance to close enemies.
-            if (hasLockedTarget && params.meleeEngageDistance > kEpsilon && effectiveDist < params.meleeEngageDistance) {
+            if (inMelee) {
               const float closeFactor = std::clamp(1.0f - (effectiveDist / params.meleeEngageDistance), 0.0f, 1.0f);
               const float mult = std::max(1.0f, params.meleeTurnMultiplier);
               effectiveTurnRate *= (1.0f + (mult - 1.0f) * (0.35f + 0.65f * closeFactor));
@@ -392,6 +402,21 @@ export namespace Firebird::Flight
                 const float offAxis = std::clamp((0.88f - alignment) / 1.88f, 0.0f, 1.0f);
                 const float minMeleeSpd = std::min(desiredSpeed, params.meleeMinSpeed);
                 desiredSpeed = desiredSpeed - (desiredSpeed - minMeleeSpd) * offAxis * (0.45f + 0.55f * closeFactor);
+              }
+            } else if (!urgentAvoidance) {
+              // Smooth homing ramp after a delayed Launch so birds arc gently out of a fireball-like cast.
+              constexpr float kHomingRampSeconds = 0.35f;
+              if (launchedWithDelay_ && homingElapsed_ < kHomingRampSeconds) {
+                const float t = std::clamp(homingElapsed_ / kHomingRampSeconds, 0.0f, 1.0f);
+                const float smooth = t * t * (3.0f - 2.0f * t);
+                effectiveTurnRate *= (0.28f + 0.72f * smooth);
+              }
+
+              // Soft small-angle ease-out (< 20 deg) eliminates abrupt nose snapping on minor corrections.
+              constexpr float kSoftEaseAngleRad = 20.0f * kDegToRad;
+              if (angleRad < kSoftEaseAngleRad) {
+                const float ease = std::clamp(angleRad / kSoftEaseAngleRad, 0.38f, 1.0f);
+                effectiveTurnRate *= ease;
               }
             }
 
@@ -409,6 +434,16 @@ export namespace Firebird::Flight
           } else {
             newSpeed += diff > 0.0f ? maxStep : -maxStep;
           }
+        }
+      } else if (phase_ == FlightPhase::Launch && allowSteerInLaunch && targetPosition) {
+        // Ground-skim pull-up safety during Launch: prevents diving straight into terrain when cast downward,
+        // without engaging enemy homing early.
+        const Vec3 toAimRaw = *targetPosition - currentPosition;
+        if (const auto toSafe = toAimRaw.Normalized()) {
+          const float baseRate = std::max(0.0f, params.turnRateDegPerSec);
+          const float pullUpRate = urgentAvoidance ? std::max(baseRate, 320.0f) : baseRate;
+          const float maxTurnRad = pullUpRate * kDegToRad * deltaSeconds;
+          newDir = RotateDirectionTowards(*currentDir, *toSafe, maxTurnRad);
         }
       }
 
@@ -448,8 +483,10 @@ export namespace Firebird::Flight
   private:
     FlightPhase phase_{ FlightPhase::Launch };
     float       elapsed_{};
+    float       homingElapsed_{};
     float       timeWithoutTarget_{};
     float       lastYaw_{};
+    bool        launchedWithDelay_{ false };
   };
 
   enum class RotationAxis : std::uint8_t

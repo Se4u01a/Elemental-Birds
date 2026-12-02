@@ -127,20 +127,26 @@ export namespace Firebird
         aimPoint ? std::optional<float>(Flight::Distance(currentPos, *aimPoint)) : std::nullopt;
 
       std::optional<Flight::Vec3> steerAimPoint = aimPoint;
-      if (bird.controller.Phase() == Flight::FlightPhase::Homing &&
-          profile->config.avoidance.enabled &&
-          bird.steeringDir) {
-        if (hasLockedTarget) {
-          const auto cachedTarget = bird.targetHandle.get();
-          if (cachedTarget && cachedTarget->GetFormID() == bird.navTargetFormId) {
+      bool allowSteerInLaunch = false;
+      if (profile->config.avoidance.enabled && bird.steeringDir) {
+        if (bird.controller.Phase() == Flight::FlightPhase::Homing) {
+          if (hasLockedTarget) {
+            const auto cachedTarget = bird.targetHandle.get();
+            if (cachedTarget && cachedTarget->GetFormID() == bird.navTargetFormId) {
+              steerAimPoint = currentPos + (*bird.steeringDir) * 400.0f;
+            } else {
+              bird.steeringDir.reset();
+              bird.avoidingObstacle = false;
+              bird.urgentGroundPullUp = false;
+            }
+          } else if (bird.navTargetFormId == 0) {
+            // Ground-skim protection while flying without a locked target.
             steerAimPoint = currentPos + (*bird.steeringDir) * 400.0f;
-          } else {
-            bird.steeringDir.reset();
-            bird.avoidingObstacle = false;
           }
-        } else if (bird.navTargetFormId == 0) {
-          // Cruise-altitude holding while searching without a locked target.
+        } else if (bird.controller.Phase() == Flight::FlightPhase::Launch && bird.navTargetFormId == 0) {
+          // Ground-skim safety during Launch so casting downward levels out above ground instead of exploding.
           steerAimPoint = currentPos + (*bird.steeringDir) * 400.0f;
+          allowSteerInLaunch = true;
         }
       }
 
@@ -148,7 +154,11 @@ export namespace Firebird
       if (bird.avoidingObstacle && profile->config.avoidance.enabled) {
         stepFlightCfg.turnRateDegPerSec *= profile->config.avoidance.avoidanceTurnBoost;
       }
+      if (bird.urgentGroundPullUp && profile->config.avoidance.enabled) {
+        stepFlightCfg.turnRateDegPerSec = std::max(stepFlightCfg.turnRateDegPerSec, 320.0f);
+      }
 
+      const bool urgentAvoidance = bird.avoidingObstacle || bird.urgentGroundPullUp;
       const auto step = bird.controller.Step(
         delta,
         currentPos,
@@ -156,7 +166,9 @@ export namespace Firebird
         steerAimPoint,
         stepFlightCfg,
         trueTargetDist,
-        hasLockedTarget);
+        hasLockedTarget,
+        allowSteerInLaunch,
+        urgentAvoidance);
       if (step.Finished()) {
         if (step.finishReason == Flight::FinishReason::NoTargetTimeout ||
             step.finishReason == Flight::FinishReason::Expired) {
@@ -272,9 +284,11 @@ export namespace Firebird
           continue;
         }
         const auto& avoidCfg = profile->config.avoidance;
-        if (!avoidCfg.enabled || bird.controller.Phase() != Flight::FlightPhase::Homing) {
+        const auto phase = bird.controller.Phase();
+        if (!avoidCfg.enabled || phase == Flight::FlightPhase::Finished) {
           bird.steeringDir.reset();
           bird.avoidingObstacle = false;
+          bird.urgentGroundPullUp = false;
           continue;
         }
 
@@ -283,6 +297,7 @@ export namespace Firebird
         if (!proj || IsProjectileFinished(proj->GetProjectileRuntimeData())) {
           bird.steeringDir.reset();
           bird.avoidingObstacle = false;
+          bird.urgentGroundPullUp = false;
           continue;
         }
 
@@ -299,6 +314,28 @@ export namespace Firebird
         const Flight::Vec3 birdDir =
           vel.Normalized().value_or(Flight::DirectionFromAngles(bird.lastYaw, bird.lastPitch));
 
+        // During Launch, run ground-skim protection only (never enemy homing) so downward casts level out above terrain.
+        if (phase == Flight::FlightPhase::Launch) {
+          if (bird.navTargetFormId != 0) {
+            bird.navTargetFormId = 0;
+            bird.navState.Reset();
+          }
+          const auto nav = ObstacleAvoidance::UpdateGroundClearanceOnly(
+            proj,
+            shooter,
+            birdPos,
+            birdDir,
+            speed,
+            avoidCfg,
+            bird.navState,
+            delta,
+            bird.skyCast);
+          bird.steeringDir = nav.steerDirection;
+          bird.avoidingObstacle = nav.avoiding;
+          bird.urgentGroundPullUp = nav.urgentGroundPullUp;
+          continue;
+        }
+
         const auto targetRef = bird.targetHandle.get();
         auto* target = targetRef ? targetRef.get() : nullptr;
         if (!target) {
@@ -311,12 +348,14 @@ export namespace Firebird
             shooter,
             birdPos,
             birdDir,
+            speed,
             avoidCfg,
             bird.navState,
             delta,
             bird.skyCast);
           bird.steeringDir = nav.steerDirection;
           bird.avoidingObstacle = nav.avoiding;
+          bird.urgentGroundPullUp = nav.urgentGroundPullUp;
           continue;
         }
 
@@ -325,6 +364,7 @@ export namespace Firebird
           bird.navState.Reset();
           bird.steeringDir.reset();
           bird.avoidingObstacle = false;
+          bird.urgentGroundPullUp = false;
         }
 
         const auto feetPt = target->GetPosition();
@@ -348,6 +388,7 @@ export namespace Firebird
 
         bird.steeringDir = nav.steerDirection;
         bird.avoidingObstacle = nav.avoiding;
+        bird.urgentGroundPullUp = nav.urgentGroundPullUp;
       }
     }
 
@@ -546,6 +587,7 @@ export namespace Firebird
       float                       lastYaw{};
       float                       lastYawRate{};
       bool                        avoidingObstacle{ false };
+      bool                        urgentGroundPullUp{ false };
       bool                        skyCast{ false };
     };
 

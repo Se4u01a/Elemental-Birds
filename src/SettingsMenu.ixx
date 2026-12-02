@@ -533,14 +533,14 @@ export namespace Firebird::SettingsMenu
       g_menu.api.BeginDisabled(!a.enabled);
 
       g_menu.api.Spacing();
-      g_menu.api.SeparatorText(Loc(ru, "Контроль высоты полёта над землёй", "Cruise Altitude Above Ground"));
+      g_menu.api.SeparatorText(Loc(ru, "Защита от земли (бреющий полёт)", "Ground-Skim Floor Clearance"));
 
       DrawSliderFloat(
         ru,
-        "Высота полёта над землёй (u)##minGround",
-        "Cruise Altitude Above Ground (u)##minGround",
-        "Заданная высота полёта над землёй (70 u ~= 1 м). При обычном броске птица держит этот уровень и не набирает высоту сама; если бросить её вверх в небо — летит свободно вверх.",
-        "Configured cruise altitude above ground (70 u ~= 1 m). Normal casts hold this level instead of climbing on their own; skyward casts fly freely upward.",
+        "Мин. высота над землёй (u)##minGround",
+        "Min Ground Skim Height (u)##minGround",
+        "Птица летит как обычный фаербол и не притягивается к земле сверху; при приближении к земле не взрывается, а плавно скользит над ней на этом уровне (70 u ~= 1 м).",
+        "Flies like a normal fireball without being pulled down; when approaching terrain, levels out smoothly to skim at this height instead of exploding (70 u ~= 1 m).",
         a.minGroundClearance,
         0.0f,
         350.0f,
@@ -1342,8 +1342,12 @@ export namespace Firebird::SettingsMenu
         if (auto* active = ActiveProfile()) {
           Config::ProjectileProfile defaults{};
           defaults.projectile = active->config.projectile;
-          defaults.flight.launchDelay = 0.12f;
+          defaults.flight.launchDelay = 0.22f;
           defaults.flight.launchPitchOffsetDeg = 0.0f;
+          defaults.flight.turnRateDegPerSec = 125.0f;
+          defaults.flight.meleeEngageDistance = 260.0f;
+          defaults.flight.meleeTurnMultiplier = 1.60f;
+          defaults.flight.meleeMinSpeed = 620.0f;
           defaults.fireTrail.spell = active->config.fireTrail.spell;
           defaults.fireTrail.enabled = active->hasValidFireTrailSpell;
           defaults.fireTrail.maxDrops = 0u;
@@ -1363,6 +1367,7 @@ export namespace Firebird::SettingsMenu
           defaults.wingAnimation.rightInnerNode = active->config.wingAnimation.rightInnerNode;
           defaults.wingAnimation.rightOuterNode = active->config.wingAnimation.rightOuterNode;
           defaults.avoidance.enabled = true;
+          defaults.avoidance.avoidanceTurnBoost = 1.45f;
           defaults.avoidance.minGroundClearance = 100.0f;
           active->config = std::move(defaults);
           PushProfileChange(*active, true);

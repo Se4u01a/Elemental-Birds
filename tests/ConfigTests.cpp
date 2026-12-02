@@ -417,13 +417,14 @@ namespace
         Check(prof.ghostTrail.mode == Firebird::Coverage::GhostTrailMode::SmoothPhantom &&
                 prof.ghostTrail.phantomCount == 3u,
           "all 3 elemental birds default to SmoothPhantom (3 echoes)");
-        Check(Near(prof.flight.launchPitchOffsetDeg, 0.0f) && Near(prof.flight.launchDelay, 0.12f),
-          "all 3 elemental birds launch level without unsolicited climb");
+        Check(Near(prof.flight.launchPitchOffsetDeg, 0.0f) && Near(prof.flight.launchDelay, 0.22f) &&
+                Near(prof.flight.turnRateDegPerSec, 125.0f) && Near(prof.flight.meleeTurnMultiplier, 1.60f),
+          "all 3 elemental birds launch level like a fireball with smooth homing rates");
         Check(prof.fireTrail.maxDrops == 0u,
           "all 3 elemental birds use continuous full-flight ground trail (maxDrops=0)");
-        Check(Near(prof.avoidance.minGroundClearance, 100.0f) &&
+        Check(Near(prof.avoidance.minGroundClearance, 100.0f) && Near(prof.avoidance.avoidanceTurnBoost, 1.45f) &&
                 prof.avoidance.verticalVaultEnabled && prof.avoidance.dubinsOvershootEnabled,
-          "all 3 elemental birds hold 100u cruise altitude with VerticalVault and DubinsOvershoot");
+          "all 3 elemental birds use 100u ground-skim clearance with smooth avoidance boost");
         Check(prof.wingAnimation.bodyNode == "BirdOPreyBody01" &&
                 prof.wingAnimation.leftInnerNode == "bopWingL05" &&
                 prof.wingAnimation.rightOuterNode == "bopWingR06",

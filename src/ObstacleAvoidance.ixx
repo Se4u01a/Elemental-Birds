@@ -13,6 +13,7 @@ export namespace Firebird::ObstacleAvoidance
   {
     std::optional<Flight::Vec3> steerDirection{};
     bool                        avoiding{ false };
+    bool                        urgentGroundPullUp{ false };
   };
 
   namespace detail
@@ -137,23 +138,48 @@ export namespace Firebird::ObstacleAvoidance
     }
 
     // Caller must hold a read lock on `world->worldLock`.
+    // Probes directly beneath the bird and optionally one look-ahead point along horizontal heading so
+    // rising slopes are skimmed smoothly without ever pulling the bird downward over cliffs or valleys.
     inline float ProbeGroundAltitudeLocked(
       RE::bhkWorld*            world,
       const Flight::Vec3&      birdPos,
       float                    maxProbeDepth,
       const RE::TESObjectREFR* ignoreProj,
       const RE::TESObjectREFR* ignoreShooter,
-      const RE::TESObjectREFR* ignoreTarget) noexcept
+      const RE::TESObjectREFR* ignoreTarget,
+      const Flight::Vec3&      birdDirUnit = { 0.0f, 0.0f, 0.0f },
+      float                    birdSpeed = 0.0f) noexcept
     {
       if (!world || !(maxProbeDepth > 4.0f)) {
         return std::numeric_limits<float>::infinity();
       }
       const Flight::Vec3 rayEnd{ birdPos.x, birdPos.y, birdPos.z - maxProbeDepth };
       const auto hit = CastWorldRayLocked(world, birdPos, rayEnd, ignoreProj, ignoreShooter, ignoreTarget);
-      if (!hit.hit) {
-        return std::numeric_limits<float>::infinity();
+      float bestAlt = hit.hit ? (hit.fraction * maxProbeDepth) : std::numeric_limits<float>::infinity();
+
+      const Flight::Vec3 horiz{ birdDirUnit.x, birdDirUnit.y, 0.0f };
+      if (const auto unitHoriz = horiz.Normalized(); unitHoriz && birdSpeed > 120.0f) {
+        const float lookAhead = std::clamp(birdSpeed * 0.14f, 90.0f, 195.0f);
+        const Flight::Vec3 aheadPos{
+          birdPos.x + unitHoriz->x * lookAhead,
+          birdPos.y + unitHoriz->y * lookAhead,
+          birdPos.z
+        };
+        const auto fwdCheck = CastWorldRayLocked(world, birdPos, aheadPos, ignoreProj, ignoreShooter, ignoreTarget);
+        if (!fwdCheck.hit) {
+          const Flight::Vec3 aheadEnd{ aheadPos.x, aheadPos.y, aheadPos.z - maxProbeDepth };
+          const auto aheadHit = CastWorldRayLocked(world, aheadPos, aheadEnd, ignoreProj, ignoreShooter, ignoreTarget);
+          if (aheadHit.hit) {
+            bestAlt = std::min(bestAlt, aheadHit.fraction * maxProbeDepth);
+          }
+        } else if (fwdCheck.normal.z > 0.35f) {
+          // Rising ground/hill directly ahead: treat approaching slope as low ground clearance so the bird skims up it.
+          const float slopeAlt = fwdCheck.fraction * lookAhead * 0.45f;
+          bestAlt = std::min(bestAlt, slopeAlt);
+        }
       }
-      return hit.fraction * maxProbeDepth;
+
+      return bestAlt;
     }
 
     inline bool IsClosedDoorTriangle(const RE::BSNavmesh& mesh, std::uint16_t triIndex) noexcept
@@ -475,14 +501,15 @@ export namespace Firebird::ObstacleAvoidance
     }
   }  // namespace detail
 
-  // Holds configured cruise altitude above ground even while searching without a locked target
-  // (or protects floor only when intentionally cast skyward).
+  // Protects the projectile from exploding into terrain during Launch or targetless flight
+  // without ever pulling it downward from above (normal fireball trajectory until approaching ground).
   // Must run strictly on the main thread from FrameUpdate (outside Havok physics step).
   inline NavigationResult UpdateGroundClearanceOnly(
     RE::Projectile*                    projectile,
     RE::Actor*                         shooter,
     const Flight::Vec3&                birdPos,
     const Flight::Vec3&                birdDirUnit,
+    float                              birdSpeed,
     const Navigation::AvoidanceParams& params,
     Navigation::AvoidanceState&        state,
     float                              deltaSeconds,
@@ -508,20 +535,27 @@ export namespace Firebird::ObstacleAvoidance
       state.probeCooldown = std::max(0.0f, state.probeCooldown - dt);
     }
 
-    if (state.probeCooldown > 0.0f && state.hasCachedSteer) {
-      return state.activelyAvoiding ? NavigationResult{ state.cachedSteerDir, true } : NavigationResult{};
+    if (state.probeCooldown > 0.0f && state.hasCachedSteer && birdDirUnit.z > -0.25f) {
+      return state.activelyAvoiding
+        ? NavigationResult{ state.cachedSteerDir, true, false }
+        : NavigationResult{};
     }
-
-    state.probeCooldown = params.probeInterval;
 
     float groundAltitude = std::numeric_limits<float>::infinity();
     {
       RE::BSReadLockGuard lock{ world->worldLock };
       const float maxDepth = std::max(700.0f, params.minGroundClearance * 5.0f);
-      groundAltitude = detail::ProbeGroundAltitudeLocked(world, birdPos, maxDepth, projectile, shooter, nullptr);
+      groundAltitude = detail::ProbeGroundAltitudeLocked(
+        world, birdPos, maxDepth, projectile, shooter, nullptr, birdDirUnit, birdSpeed);
     }
 
+    const bool nearOrDescending =
+      birdDirUnit.z < -0.10f ||
+      (std::isfinite(groundAltitude) && groundAltitude < params.minGroundClearance + 220.0f);
+    state.probeCooldown = nearOrDescending ? std::min(params.probeInterval, 0.02f) : params.probeInterval;
+
     bool enforced = false;
+    bool urgentPullUp = false;
     const Flight::Vec3 safeDir = Navigation::ApplyGroundClearance(
       birdDirUnit,
       groundAltitude,
@@ -530,15 +564,16 @@ export namespace Firebird::ObstacleAvoidance
       params,
       enforced,
       skyCast,
-      false);
+      false,
+      &urgentPullUp);
 
     state.activelyAvoiding = enforced;
     state.cachedSteerDir = safeDir;
     state.hasCachedSteer = true;
     if (enforced) {
-      return { safeDir, true };
+      return { safeDir, true, urgentPullUp };
     }
-    return { std::nullopt, false };
+    return { std::nullopt, false, false };
   }
 
   // Evaluates two-layer obstacle avoidance + configured cruise altitude for a homing Firebird projectile.
@@ -609,7 +644,8 @@ export namespace Firebird::ObstacleAvoidance
       }
       if (params.minGroundClearance > 0.0f) {
         const float maxDepth = std::max(700.0f, params.minGroundClearance * 5.0f);
-        groundAltitude = detail::ProbeGroundAltitudeLocked(world, birdPos, maxDepth, projectile, shooter, target);
+        groundAltitude = detail::ProbeGroundAltitudeLocked(
+          world, birdPos, maxDepth, projectile, shooter, target, birdDirUnit, birdSpeed);
       }
     }
 
@@ -756,11 +792,11 @@ export namespace Firebird::ObstacleAvoidance
       skyCast);
 
     if (steering.avoiding) {
-      return { steering.direction, true };
+      return { steering.direction, true, steering.urgentGroundPullUp };
     }
     if (activeWaypoint) {
-      return { steering.direction, false };
+      return { steering.direction, false, false };
     }
-    return { std::nullopt, false };
+    return { std::nullopt, false, false };
   }
 }

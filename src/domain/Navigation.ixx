@@ -31,8 +31,8 @@ export namespace Firebird::Navigation
     float         probeDistance{ 420.0f };
     float         clearanceRadius{ 52.0f };
     float         probeInterval{ 0.05f };
-    float         avoidanceTurnBoost{ 1.85f };
-    float         minGroundClearance{ 100.0f }; // configured cruise altitude above ground (~1.4 m in Skyrim units)
+    float         avoidanceTurnBoost{ 1.45f };
+    float         minGroundClearance{ 100.0f }; // ground-skim floor clearance above terrain (~1.4 m in Skyrim units)
     float         diveDistance{ 260.0f };       // terminal strike distance allowed to dive below minGroundClearance
     bool          navmeshEnabled{ true };
     float         navmeshFlightHeight{ 105.0f };
@@ -170,13 +170,16 @@ export namespace Firebird::Navigation
     };
   }
 
-  // Maintains configured cruise altitude (`minGroundClearance`) above terrain/floor:
-  // - Never dips below `minGroundClearance` until direct-LOS terminal dive (`<= diveDistance`).
-  // - For normal casts (`!skyCast`), holds level flight at `minGroundClearance` instead of climbing
-  //   on its own: damps upward drift and glides smoothly down if above cruise altitude (unless climbing
-  //   toward an elevated locked target).
-  // - For intentional skyward casts (`skyCast == true`), enforces floor safety only so the bird can
-  //   soar freely into the sky.
+  // Protects the bird from exploding into terrain/floor while letting it fly like a normal
+  // fireball projectile whenever it is safely above the ground cushion:
+  // - NEVER pulls the bird downward from above (zero top-down ground magnet).
+  // - When flying level or upward (`desiredDirUnit.z >= 0`) at/above `minGroundClearance`,
+  //   returns `desiredDirUnit` untouched (`outEnforced = false`).
+  // - When descending toward terrain (`desiredDirUnit.z < 0`) outside direct-LOS `diveDistance`,
+  //   enters a dynamic pull-up cushion proportional to descent steepness and smoothly curves
+  //   into level ground-skimming flight (`z = 0`) at `minGroundClearance` instead of impacting ground.
+  // - If already below `minGroundClearance` (e.g. cast downward near feet or rising slope ahead),
+  //   lifts smoothly back up to `minGroundClearance` and levels out.
   inline Flight::Vec3 ApplyGroundClearance(
     const Flight::Vec3&    desiredDirUnit,
     float                  groundAltitude,
@@ -184,11 +187,15 @@ export namespace Firebird::Navigation
     bool                   hasDirectLosToTarget,
     const AvoidanceParams& params,
     bool&                  outEnforced,
-    bool                   skyCast = false,
-    bool                   hasLockedTarget = false) noexcept
+    [[maybe_unused]] bool  skyCast = false,
+    [[maybe_unused]] bool  hasLockedTarget = false,
+    bool*                  outUrgentPullUp = nullptr) noexcept
   {
     outEnforced = false;
-    if (params.minGroundClearance <= 0.0f) {
+    if (outUrgentPullUp) {
+      *outUrgentPullUp = false;
+    }
+    if (params.minGroundClearance <= 0.0f || !std::isfinite(groundAltitude)) {
       return desiredDirUnit;
     }
 
@@ -209,57 +216,46 @@ export namespace Firebird::Navigation
       }.Normalized().value_or(desiredDirUnit);
     };
 
-    if (!std::isfinite(groundAltitude)) {
-      // Over deep drop-offs or cliffs: never climb on its own on non-skyward casts without a target.
-      if (!skyCast && !hasLockedTarget && desiredDirUnit.z > 0.03f) {
-        outEnforced = true;
-        return setDirZ(0.0f);
-      }
-      return desiredDirUnit;
-    }
+    const float floorAlt = params.minGroundClearance;
 
-    const float cruiseAlt = params.minGroundClearance;
-    const float bandWidth = std::clamp(cruiseAlt * 0.30f, 18.0f, 36.0f);
-    const float softTop = cruiseAlt + bandWidth;
-    const bool climbingToElevatedTarget = hasLockedTarget && desiredDirUnit.z > 0.12f;
-
-    // 1. Below configured altitude: lift smoothly back up to cruise height.
-    if (groundAltitude < cruiseAlt) {
-      const float deficit = std::clamp((cruiseAlt - groundAltitude) / std::max(16.0f, cruiseAlt), 0.0f, 1.0f);
-      const float minAllowedZ = 0.06f + 0.54f * deficit;
+    // 1. Below ground-skim floor: lift smoothly back up to floorAlt so the bird skims terrain instead of exploding.
+    if (groundAltitude < floorAlt) {
+      const float deficit = std::clamp((floorAlt - groundAltitude) / std::max(24.0f, floorAlt), 0.0f, 1.0f);
+      const float minAllowedZ = 0.05f + 0.50f * deficit;
       if (desiredDirUnit.z < minAllowedZ) {
         outEnforced = true;
+        if (outUrgentPullUp) {
+          *outUrgentPullUp = (groundAltitude < floorAlt * 0.85f) || (desiredDirUnit.z < -0.15f);
+        }
         return setDirZ(minAllowedZ);
       }
       return desiredDirUnit;
     }
 
-    // 2. Inside cruise altitude band [cruiseAlt, softTop]: prevent floor crossing AND level upward drift.
-    if (groundAltitude <= softTop) {
-      if (desiredDirUnit.z < 0.0f) {
-        const float bufferRatio = std::clamp((softTop - groundAltitude) / std::max(8.0f, bandWidth), 0.0f, 1.0f);
-        const float minAllowedZ = 0.04f * bufferRatio;
-        outEnforced = true;
-        return setDirZ(minAllowedZ);
-      }
-      if (!skyCast && !climbingToElevatedTarget && desiredDirUnit.z > 0.03f) {
-        outEnforced = true;
-        return setDirZ(0.0f);
-      }
+    // 2. At or above ground-skim floor and flying level or upward: zero intervention (normal fireball flight).
+    if (desiredDirUnit.z >= -0.005f) {
       return desiredDirUnit;
     }
 
-    // 3. Above cruise band: skyward casts fly freely; normal casts gently settle back to cruise altitude
-    // unless actively climbing toward a genuinely elevated target.
-    if (skyCast || climbingToElevatedTarget) {
+    // 3. Descending toward terrain: only engage a smooth pull-up cushion once close enough to need leveling out.
+    const float descentSin = std::clamp(-desiredDirUnit.z, 0.0f, 1.0f);
+    const float baseBuffer = std::clamp(floorAlt * 0.45f, 35.0f, 65.0f);
+    const float pullUpMargin = descentSin * descentSin * 190.0f;
+    const float cushionWidth = baseBuffer + pullUpMargin;
+    const float cushionTop = floorAlt + cushionWidth;
+
+    if (groundAltitude >= cushionTop) {
       return desiredDirUnit;
     }
 
-    const float excess = groundAltitude - softTop;
-    const float desiredDescentZ = -std::clamp(0.06f + excess / 260.0f, 0.06f, 0.42f);
-    if (desiredDirUnit.z > desiredDescentZ + 0.02f) {
+    const float ratio = std::clamp((groundAltitude - floorAlt) / std::max(16.0f, cushionWidth), 0.0f, 1.0f);
+    const float minAllowedZ = desiredDirUnit.z * (ratio * ratio);
+    if (desiredDirUnit.z < minAllowedZ - 0.005f) {
       outEnforced = true;
-      return setDirZ(desiredDescentZ);
+      if (outUrgentPullUp) {
+        *outUrgentPullUp = (descentSin >= 0.30f && ratio < 0.70f);
+      }
+      return setDirZ(minAllowedZ);
     }
     return desiredDirUnit;
   }
@@ -309,6 +305,7 @@ export namespace Firebird::Navigation
     Flight::Vec3      direction{};
     bool              avoiding{ false };
     AvoidanceManeuver maneuver{ AvoidanceManeuver::None };
+    bool              urgentGroundPullUp{ false };
   };
 
   // Physical minimum turning radius R_min = v / omega_max for horizontal Dubins kinematics.
@@ -524,7 +521,7 @@ export namespace Firebird::Navigation
     float                                       distToTarget = std::numeric_limits<float>::infinity(),
     bool                                        hasDirectLosToTarget = false,
     float                                       birdSpeed = 900.0f,
-    float                                       turnRateDegPerSec = 240.0f,
+    float                                       turnRateDegPerSec = 125.0f,
     const VerticalVaultProbe&                   vaultProbe = {},
     bool                                        skyCast = false) noexcept
   {
@@ -571,15 +568,16 @@ export namespace Firebird::Navigation
 
     if (hasLosToGoal && forwardSafe && goalRaySafe && !dubinsNeedsExtend) {
       bool floorEnforced = false;
+      bool urgentGround = false;
       const Flight::Vec3 safeDir = ApplyGroundClearance(
-        toGoal, groundAltitude, distToTarget, hasDirectLosToTarget, params, floorEnforced, skyCast, true);
+        toGoal, groundAltitude, distToTarget, hasDirectLosToTarget, params, floorEnforced, skyCast, true, &urgentGround);
       state.vaultTimer = 0.0f;
       state.dubinsExtendTimer = 0.0f;
       state.activeManeuver = AvoidanceManeuver::None;
       state.activelyAvoiding = floorEnforced;
       state.cachedSteerDir = safeDir;
       state.hasCachedSteer = true;
-      return { safeDir, floorEnforced, AvoidanceManeuver::None };
+      return { safeDir, floorEnforced, AvoidanceManeuver::None, urgentGround };
     }
 
     // Layer A: Ceiling-Aware Vertical Vault (soar over obstacle when overhead space permits).
@@ -698,8 +696,9 @@ export namespace Firebird::Navigation
     }
 
     bool floorEnforced = false;
+    bool urgentGround = false;
     chosenDir = ApplyGroundClearance(
-      chosenDir, groundAltitude, distToTarget, hasDirectLosToTarget, params, floorEnforced, skyCast, true);
+      chosenDir, groundAltitude, distToTarget, hasDirectLosToTarget, params, floorEnforced, skyCast, true, &urgentGround);
 
     const float chosenSideProj = chosenDir.Dot(basis.right);
     if (std::abs(chosenSideProj) > 0.22f) {
@@ -711,7 +710,7 @@ export namespace Firebird::Navigation
     state.activelyAvoiding = true;
     state.cachedSteerDir = chosenDir;
     state.hasCachedSteer = true;
-    return { chosenDir, true, AvoidanceManeuver::ContextSteer };
+    return { chosenDir, true, AvoidanceManeuver::ContextSteer, urgentGround };
   }
 
   // ---- Pure-Domain NavMesh A* Pathfinder ----
