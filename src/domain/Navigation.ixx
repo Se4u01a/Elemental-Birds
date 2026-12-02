@@ -83,6 +83,7 @@ export namespace Firebird::Navigation
     AvoidanceManeuver         activeManeuver{ AvoidanceManeuver::None };
     bool                      hasCachedSteer{ false };
     bool                      activelyAvoiding{ false };
+    bool                      cachedUrgentGround{ false };
 
     void Reset() noexcept
     {
@@ -99,6 +100,7 @@ export namespace Firebird::Navigation
       activeManeuver = AvoidanceManeuver::None;
       hasCachedSteer = false;
       activelyAvoiding = false;
+      cachedUrgentGround = false;
     }
 
     void ClearPath() noexcept
@@ -170,16 +172,16 @@ export namespace Firebird::Navigation
     };
   }
 
-  // Protects the bird from exploding into terrain/floor while letting it fly like a normal
-  // fireball projectile whenever it is safely above the ground cushion:
-  // - NEVER pulls the bird downward from above (zero top-down ground magnet).
-  // - When flying level or upward (`desiredDirUnit.z >= 0`) at/above `minGroundClearance`,
-  //   returns `desiredDirUnit` untouched (`outEnforced = false`).
-  // - When descending toward terrain (`desiredDirUnit.z < 0`) outside direct-LOS `diveDistance`,
-  //   enters a dynamic pull-up cushion proportional to descent steepness and smoothly curves
-  //   into level ground-skimming flight (`z = 0`) at `minGroundClearance` instead of impacting ground.
-  // - If already below `minGroundClearance` (e.g. cast downward near feet or rising slope ahead),
-  //   lifts smoothly back up to `minGroundClearance` and levels out.
+  // Two-phase fireball + latched ground-skim terrain following:
+  // - Phase 1 (before leveling cushion engages, `*ioGroundSkimLatched == false`):
+  //   Flies freely like a normal fireball projectile with ZERO top-down ground magnet.
+  // - Cushion transition: when descending into the dynamic leveling cushion or dropping below
+  //   `minGroundClearance` (outside direct-LOS `diveDistance`), smoothly levels out to `minGroundClearance`
+  //   instead of exploding into the floor and latches `*ioGroundSkimLatched = true` (unless `skyCast`).
+  // - Phase 2 (after leveling cushion engages, `*ioGroundSkimLatched == true`):
+  //   Hugs terrain contours smoothly at `minGroundClearance`: climbs over rising slopes and gently
+  //   pulls downward over hills/downhill slopes (yielding cleanly to terminal dive, `skyCast`/`VerticalVault`,
+  //   or climbing toward an elevated locked target).
   inline Flight::Vec3 ApplyGroundClearance(
     const Flight::Vec3&    desiredDirUnit,
     float                  groundAltitude,
@@ -187,9 +189,10 @@ export namespace Firebird::Navigation
     bool                   hasDirectLosToTarget,
     const AvoidanceParams& params,
     bool&                  outEnforced,
-    [[maybe_unused]] bool  skyCast = false,
-    [[maybe_unused]] bool  hasLockedTarget = false,
-    bool*                  outUrgentPullUp = nullptr) noexcept
+    bool                   skyCast = false,
+    bool                   hasLockedTarget = false,
+    bool*                  outUrgentPullUp = nullptr,
+    bool*                  ioGroundSkimLatched = nullptr) noexcept
   {
     outEnforced = false;
     if (outUrgentPullUp) {
@@ -218,8 +221,11 @@ export namespace Firebird::Navigation
 
     const float floorAlt = params.minGroundClearance;
 
-    // 1. Below ground-skim floor: lift smoothly back up to floorAlt so the bird skims terrain instead of exploding.
+    // 1. Below ground-skim floor: lift smoothly back up to floorAlt and latch terrain-hugging skim mode.
     if (groundAltitude < floorAlt) {
+      if (ioGroundSkimLatched && !skyCast) {
+        *ioGroundSkimLatched = true;
+      }
       const float deficit = std::clamp((floorAlt - groundAltitude) / std::max(24.0f, floorAlt), 0.0f, 1.0f);
       const float minAllowedZ = 0.05f + 0.50f * deficit;
       if (desiredDirUnit.z < minAllowedZ) {
@@ -232,30 +238,54 @@ export namespace Firebird::Navigation
       return desiredDirUnit;
     }
 
-    // 2. At or above ground-skim floor and flying level or upward: zero intervention (normal fireball flight).
-    if (desiredDirUnit.z >= -0.005f) {
-      return desiredDirUnit;
-    }
+    // 2. Descending toward terrain: engage smooth pull-up cushion once close enough to level out,
+    //    and latch ground-skim mode so terrain-hugging activates after the cushion levels the bird.
+    if (desiredDirUnit.z < -0.005f) {
+      const float descentSin = std::clamp(-desiredDirUnit.z, 0.0f, 1.0f);
+      const float baseBuffer = std::clamp(floorAlt * 0.45f, 35.0f, 65.0f);
+      const float pullUpMargin = descentSin * descentSin * 190.0f;
+      const float cushionWidth = baseBuffer + pullUpMargin;
+      const float cushionTop = floorAlt + cushionWidth;
 
-    // 3. Descending toward terrain: only engage a smooth pull-up cushion once close enough to need leveling out.
-    const float descentSin = std::clamp(-desiredDirUnit.z, 0.0f, 1.0f);
-    const float baseBuffer = std::clamp(floorAlt * 0.45f, 35.0f, 65.0f);
-    const float pullUpMargin = descentSin * descentSin * 190.0f;
-    const float cushionWidth = baseBuffer + pullUpMargin;
-    const float cushionTop = floorAlt + cushionWidth;
-
-    if (groundAltitude >= cushionTop) {
-      return desiredDirUnit;
-    }
-
-    const float ratio = std::clamp((groundAltitude - floorAlt) / std::max(16.0f, cushionWidth), 0.0f, 1.0f);
-    const float minAllowedZ = desiredDirUnit.z * (ratio * ratio);
-    if (desiredDirUnit.z < minAllowedZ - 0.005f) {
-      outEnforced = true;
-      if (outUrgentPullUp) {
-        *outUrgentPullUp = (descentSin >= 0.30f && ratio < 0.70f);
+      if (groundAltitude < cushionTop) {
+        if (ioGroundSkimLatched && !skyCast) {
+          *ioGroundSkimLatched = true;
+        }
+        const float ratio = std::clamp((groundAltitude - floorAlt) / std::max(16.0f, cushionWidth), 0.0f, 1.0f);
+        const float minAllowedZ = desiredDirUnit.z * (ratio * ratio);
+        if (desiredDirUnit.z < minAllowedZ - 0.005f) {
+          outEnforced = true;
+          if (outUrgentPullUp) {
+            *outUrgentPullUp = (descentSin >= 0.30f && ratio < 0.70f);
+          }
+          return setDirZ(minAllowedZ);
+        }
+        return desiredDirUnit;
       }
-      return setDirZ(minAllowedZ);
+    }
+
+    // 3. Post-cushion terrain hugging: once latched in ground-skim mode, gently pull downward over
+    //    downhill slopes / hill crests to stay hugged to `floorAlt`, unless climbing to an elevated target or vaulting.
+    const bool skimLatched = ioGroundSkimLatched != nullptr && *ioGroundSkimLatched;
+    if (!skimLatched || skyCast) {
+      return desiredDirUnit;
+    }
+    if (hasLockedTarget && desiredDirUnit.z > 0.08f) {
+      return desiredDirUnit;
+    }
+
+    constexpr float kHugDeadband = 10.0f;
+    const float excess = groundAltitude - floorAlt;
+    if (excess <= kHugDeadband) {
+      return desiredDirUnit;
+    }
+
+    const float pullSpan = std::max(90.0f, floorAlt * 1.4f);
+    const float pullFrac = std::clamp((excess - kHugDeadband) / pullSpan, 0.0f, 1.0f);
+    const float desiredHugZ = -0.42f * pullFrac;
+    if (desiredDirUnit.z > desiredHugZ + 0.005f) {
+      outEnforced = true;
+      return setDirZ(desiredHugZ);
     }
     return desiredDirUnit;
   }
@@ -523,7 +553,8 @@ export namespace Firebird::Navigation
     float                                       birdSpeed = 900.0f,
     float                                       turnRateDegPerSec = 125.0f,
     const VerticalVaultProbe&                   vaultProbe = {},
-    bool                                        skyCast = false) noexcept
+    bool                                        skyCast = false,
+    bool*                                       ioGroundSkimLatched = nullptr) noexcept
   {
     const auto basis = BuildSteeringBasis(currentDirUnit);
     const Flight::Vec3 toGoalRaw = goalPoint - currentPos;
@@ -570,7 +601,7 @@ export namespace Firebird::Navigation
       bool floorEnforced = false;
       bool urgentGround = false;
       const Flight::Vec3 safeDir = ApplyGroundClearance(
-        toGoal, groundAltitude, distToTarget, hasDirectLosToTarget, params, floorEnforced, skyCast, true, &urgentGround);
+        toGoal, groundAltitude, distToTarget, hasDirectLosToTarget, params, floorEnforced, skyCast, true, &urgentGround, ioGroundSkimLatched);
       state.vaultTimer = 0.0f;
       state.dubinsExtendTimer = 0.0f;
       state.activeManeuver = AvoidanceManeuver::None;
@@ -618,7 +649,7 @@ export namespace Firebird::Navigation
           allowDive)) {
       bool floorEnforced = false;
       const Flight::Vec3 safeExtend = ApplyGroundClearance(
-        *extendDir, groundAltitude, distToTarget, hasDirectLosToTarget, params, floorEnforced, skyCast, true);
+        *extendDir, groundAltitude, distToTarget, hasDirectLosToTarget, params, floorEnforced, skyCast, true, nullptr, ioGroundSkimLatched);
       state.activeManeuver = AvoidanceManeuver::DubinsExtend;
       state.activelyAvoiding = true;
       state.cachedSteerDir = safeExtend;
@@ -698,7 +729,7 @@ export namespace Firebird::Navigation
     bool floorEnforced = false;
     bool urgentGround = false;
     chosenDir = ApplyGroundClearance(
-      chosenDir, groundAltitude, distToTarget, hasDirectLosToTarget, params, floorEnforced, skyCast, true, &urgentGround);
+      chosenDir, groundAltitude, distToTarget, hasDirectLosToTarget, params, floorEnforced, skyCast, true, &urgentGround, ioGroundSkimLatched);
 
     const float chosenSideProj = chosenDir.Dot(basis.right);
     if (std::abs(chosenSideProj) > 0.22f) {

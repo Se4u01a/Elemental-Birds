@@ -63,6 +63,7 @@ export namespace Firebird::Config
   struct GhostTrailConfig
   {
     bool                      enabled{ false };
+    bool                      hideBaseMesh{ false };
     Coverage::GhostTrailMode  mode{ Coverage::GhostTrailMode::SmoothPhantom };
     float                     interval{ 0.055f };
     float                     lifetime{ 0.45f };
@@ -863,6 +864,8 @@ export namespace Firebird::Config
         }
         auto enabled = detail::ReadBool(*ghostObj, "enabled", false);
         if (!enabled) return std::unexpected(enabled.error());
+        auto hideBaseMesh = detail::ReadBool(*ghostObj, "hideBaseMesh", profile.ghostTrail.hideBaseMesh);
+        if (!hideBaseMesh) return std::unexpected(hideBaseMesh.error());
         if (const auto modeIt = ghostObj->find("mode"); modeIt != ghostObj->end()) {
           const auto* modeStr = modeIt->second.AsString();
           if (!modeStr) {
@@ -902,6 +905,7 @@ export namespace Firebird::Config
         if (!rimPower) return std::unexpected(rimPower.error());
 
         profile.ghostTrail.enabled = *enabled;
+        profile.ghostTrail.hideBaseMesh = *hideBaseMesh;
         profile.ghostTrail.interval = *interval;
         profile.ghostTrail.lifetime = *lifetime;
         profile.ghostTrail.poolSlots = *poolSlots;
@@ -1089,6 +1093,7 @@ export namespace Firebird::Config
 
       out += "      \"ghostTrail\": {\n";
       out += std::string("        \"enabled\": ") + (p.ghostTrail.enabled ? "true" : "false") + ",\n";
+      out += std::string("        \"hideBaseMesh\": ") + (p.ghostTrail.hideBaseMesh ? "true" : "false") + ",\n";
       out += "        \"mode\": " + detail::EscapeJsonString(detail::GhostTrailModeToString(p.ghostTrail.mode)) + ",\n";
       out += "        \"interval\": " + detail::FormatFloat(p.ghostTrail.interval) + ",\n";
       out += "        \"lifetime\": " + detail::FormatFloat(p.ghostTrail.lifetime) + ",\n";

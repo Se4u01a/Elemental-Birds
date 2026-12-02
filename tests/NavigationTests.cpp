@@ -210,14 +210,46 @@ namespace
     Check(!highDiveEnforced && std::abs(highDive.z - downCast.z) < 1.0e-4f,
       "downward cast high above ground flies freely like a normal fireball until approaching ground");
 
-    // 4. Same downward cast entering pull-up cushion (135 u) -> smoothly curves toward horizontal ground skim
+    // 4. Same downward cast entering pull-up cushion (135 u) -> smoothly curves toward level skim AND latches ground skim
     bool cushionEnforced = false;
     bool cushionUrgent = false;
+    bool skimLatched = false;
     const auto curvingOut = Nav::ApplyGroundClearance(
-      downCast, 135.0f, std::numeric_limits<float>::infinity(), false, params, cushionEnforced, false, false, &cushionUrgent);
+      downCast, 135.0f, std::numeric_limits<float>::infinity(), false, params, cushionEnforced, false, false, &cushionUrgent, &skimLatched);
     Check(cushionEnforced && cushionUrgent, "steep downward cast near ground triggers urgent pull-up cushion");
     Check(curvingOut.z > downCast.z + 0.30f && curvingOut.z <= 0.0f,
       "pull-up cushion bends steep downward cast smoothly toward level skimming");
+    Check(skimLatched, "engaging the leveling cushion latches ground-skim terrain-following mode");
+
+    // 5. After cushion latches: flying level over downhill terrain (200 u) gently pulls downward to hug ground!
+    bool hugEnforced = false;
+    bool hugUrgent = true;
+    const auto hugged = Nav::ApplyGroundClearance(
+      Flight::Vec3{ 0.0f, 1.0f, 0.0f }, 200.0f, std::numeric_limits<float>::infinity(), false, params, hugEnforced, false, false, &hugUrgent, &skimLatched);
+    Check(hugEnforced && !hugUrgent, "post-cushion terrain hugging gently pulls bird downward without urgent jerk");
+    Check(hugged.z < -0.15f && hugged.z > -0.45f, "post-cushion pull-down follows downhill slope smoothly");
+
+    // 6. Within deadband above minGroundClearance (105 u) while latched: zero jitter
+    bool deadbandEnforced = true;
+    const auto steady = Nav::ApplyGroundClearance(
+      Flight::Vec3{ 0.0f, 1.0f, 0.0f }, 105.0f, std::numeric_limits<float>::infinity(), false, params, deadbandEnforced, false, false, nullptr, &skimLatched);
+    Check(!deadbandEnforced && std::abs(steady.z) < 1.0e-4f, "latched ground skim holds steady within deadband");
+
+    // 7. Latched bird chasing an elevated locked target (desired.z = +0.25) is allowed to climb freely
+    const Flight::Vec3 climbToEnemy = Flight::Vec3{ 0.0f, 0.968f, 0.25f }.Normalized().value();
+    bool climbTargetEnforced = true;
+    const auto climbTarget = Nav::ApplyGroundClearance(
+      climbToEnemy, 200.0f, 900.0f, true, params, climbTargetEnforced, false, true, nullptr, &skimLatched);
+    Check(!climbTargetEnforced && std::abs(climbTarget.z - climbToEnemy.z) < 1.0e-4f,
+      "latched ground skim yields when climbing toward an elevated locked target");
+
+    // 8. Unlatched level flight with skimLatched pointer still stays unlatched and untouched
+    bool neverLatched = false;
+    bool unlatchedEnforced = true;
+    const auto freeHigh = Nav::ApplyGroundClearance(
+      Flight::Vec3{ 0.0f, 1.0f, 0.0f }, 220.0f, std::numeric_limits<float>::infinity(), false, params, unlatchedEnforced, false, false, nullptr, &neverLatched);
+    Check(!unlatchedEnforced && !neverLatched && std::abs(freeHigh.z) < 1.0e-4f,
+      "before leveling cushion triggers, bird stays unlatched with zero top-down ground pull");
   }
 
   void TestNavMeshLShapedCorridorPath()

@@ -329,7 +329,8 @@ export namespace Firebird
             avoidCfg,
             bird.navState,
             delta,
-            bird.skyCast);
+            bird.skyCast,
+            &bird.groundSkimLatched);
           bird.steeringDir = nav.steerDirection;
           bird.avoidingObstacle = nav.avoiding;
           bird.urgentGroundPullUp = nav.urgentGroundPullUp;
@@ -352,7 +353,8 @@ export namespace Firebird
             avoidCfg,
             bird.navState,
             delta,
-            bird.skyCast);
+            bird.skyCast,
+            &bird.groundSkimLatched);
           bird.steeringDir = nav.steerDirection;
           bird.avoidingObstacle = nav.avoiding;
           bird.urgentGroundPullUp = nav.urgentGroundPullUp;
@@ -384,7 +386,8 @@ export namespace Firebird
           avoidCfg,
           bird.navState,
           delta,
-          bird.skyCast);
+          bird.skyCast,
+          &bird.groundSkimLatched);
 
         bird.steeringDir = nav.steerDirection;
         bird.avoidingObstacle = nav.avoiding;
@@ -468,23 +471,36 @@ export namespace Firebird
           continue;
         }
         const auto& ghostCfg = profile->config.ghostTrail;
+        const auto ref = bird.projectileHandle.get();
+        auto* proj = ref ? ref->AsProjectile() : nullptr;
+        if (!proj || IsProjectileFinished(proj->GetProjectileRuntimeData())) {
+          if (!ghostCfg.enabled) {
+            silhouettes.DetachPhantomsForBird(birdKey);
+          }
+          continue;
+        }
+
+        auto* root3d = proj->Get3D(false);
+        auto* rootNode = root3d ? root3d->AsNode() : nullptr;
+        const bool hideBase = ghostCfg.enabled && ghostCfg.hideBaseMesh;
+        if (rootNode) {
+          rootNode->GetFlags().set(hideBase, RE::NiAVObject::Flag::kHidden);
+        }
+
         if (!ghostCfg.enabled) {
           silhouettes.DetachPhantomsForBird(birdKey);
           continue;
         }
+        if (!rootNode) {
+          continue;
+        }
+
+        if (hideBase && !profile->config.wingAnimation.params.enabled) {
+          RE::NiUpdateData updateData{ 0.0f, RE::NiUpdateData::Flag::kNone };
+          rootNode->Update(updateData);
+        }
 
         if (ghostCfg.mode == Coverage::GhostTrailMode::SmoothPhantom) {
-          const auto ref = bird.projectileHandle.get();
-          auto* proj = ref ? ref->AsProjectile() : nullptr;
-          if (!proj || IsProjectileFinished(proj->GetProjectileRuntimeData())) {
-            continue;
-          }
-          auto* root3d = proj->Get3D(false);
-          auto* rootNode = root3d ? root3d->AsNode() : nullptr;
-          if (!rootNode) {
-            continue;
-          }
-
           silhouettes.UpdateSmoothPhantom(
             birdKey,
             bird.projectileBaseId,
@@ -505,17 +521,6 @@ export namespace Firebird
         silhouettes.DetachPhantomsForBird(birdKey);
 
         if (!bird.ghostCadence.ConsumeDue(gameTime, ghostCfg.interval)) {
-          continue;
-        }
-
-        const auto ref = bird.projectileHandle.get();
-        auto* proj = ref ? ref->AsProjectile() : nullptr;
-        if (!proj || IsProjectileFinished(proj->GetProjectileRuntimeData())) {
-          continue;
-        }
-        auto* root3d = proj->Get3D(false);
-        auto* rootNode = root3d ? root3d->AsNode() : nullptr;
-        if (!rootNode) {
           continue;
         }
 
@@ -588,6 +593,7 @@ export namespace Firebird
       float                       lastYawRate{};
       bool                        avoidingObstacle{ false };
       bool                        urgentGroundPullUp{ false };
+      bool                        groundSkimLatched{ false };
       bool                        skyCast{ false };
     };
 

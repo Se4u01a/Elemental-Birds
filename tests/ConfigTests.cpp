@@ -220,6 +220,7 @@ namespace
     orig.fireTrail.stepDistance = 125.0f;
     orig.fireTrail.maxDrops = 0u;
     orig.ghostTrail.enabled = true;
+    orig.ghostTrail.hideBaseMesh = true;
     orig.ghostTrail.mode = Firebird::Coverage::GhostTrailMode::SmoothPhantom;
     orig.ghostTrail.interval = 0.055f;
     orig.ghostTrail.lifetime = 0.5f;
@@ -261,6 +262,7 @@ namespace
       Check(p.fireTrail.enabled && p.fireTrail.spell == orig.fireTrail.spell && p.fireTrail.maxDrops == 0u,
         "round-trip preserves unlimited fireTrail (maxDrops=0)");
       Check(p.ghostTrail.enabled &&
+              p.ghostTrail.hideBaseMesh &&
               p.ghostTrail.mode == Firebird::Coverage::GhostTrailMode::SmoothPhantom &&
               Near(p.ghostTrail.interval, 0.055f) && p.ghostTrail.poolSlots == 12u &&
               p.ghostTrail.phantomCount == 3u && Near(p.ghostTrail.phantomBaseDelay, 0.04f) &&

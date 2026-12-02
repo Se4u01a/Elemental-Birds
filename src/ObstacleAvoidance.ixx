@@ -501,8 +501,8 @@ export namespace Firebird::ObstacleAvoidance
     }
   }  // namespace detail
 
-  // Protects the projectile from exploding into terrain during Launch or targetless flight
-  // without ever pulling it downward from above (normal fireball trajectory until approaching ground).
+  // Two-phase fireball + latched ground-skim control during Launch or targetless flight:
+  // flies freely until entering the leveling cushion, then latches terrain-hugging at `minGroundClearance`.
   // Must run strictly on the main thread from FrameUpdate (outside Havok physics step).
   inline NavigationResult UpdateGroundClearanceOnly(
     RE::Projectile*                    projectile,
@@ -513,10 +513,12 @@ export namespace Firebird::ObstacleAvoidance
     const Navigation::AvoidanceParams& params,
     Navigation::AvoidanceState&        state,
     float                              deltaSeconds,
-    bool                               skyCast = false)
+    bool                               skyCast = false,
+    bool*                              ioGroundSkimLatched = nullptr)
   {
     if (!params.enabled || params.minGroundClearance <= 0.0f || !projectile) {
       state.activelyAvoiding = false;
+      state.cachedUrgentGround = false;
       state.hasCachedSteer = false;
       return {};
     }
@@ -537,20 +539,24 @@ export namespace Firebird::ObstacleAvoidance
 
     if (state.probeCooldown > 0.0f && state.hasCachedSteer && birdDirUnit.z > -0.25f) {
       return state.activelyAvoiding
-        ? NavigationResult{ state.cachedSteerDir, true, false }
+        ? NavigationResult{ state.cachedSteerDir, state.cachedUrgentGround, state.cachedUrgentGround }
         : NavigationResult{};
     }
 
+    const bool skimLatchedBefore = ioGroundSkimLatched != nullptr && *ioGroundSkimLatched;
     float groundAltitude = std::numeric_limits<float>::infinity();
     {
       RE::BSReadLockGuard lock{ world->worldLock };
-      const float maxDepth = std::max(700.0f, params.minGroundClearance * 5.0f);
+      const float maxDepth = skimLatchedBefore
+        ? std::max(900.0f, params.minGroundClearance * 6.0f)
+        : std::max(700.0f, params.minGroundClearance * 5.0f);
       groundAltitude = detail::ProbeGroundAltitudeLocked(
         world, birdPos, maxDepth, projectile, shooter, nullptr, birdDirUnit, birdSpeed);
     }
 
     const bool nearOrDescending =
       birdDirUnit.z < -0.10f ||
+      skimLatchedBefore ||
       (std::isfinite(groundAltitude) && groundAltitude < params.minGroundClearance + 220.0f);
     state.probeCooldown = nearOrDescending ? std::min(params.probeInterval, 0.02f) : params.probeInterval;
 
@@ -565,13 +571,15 @@ export namespace Firebird::ObstacleAvoidance
       enforced,
       skyCast,
       false,
-      &urgentPullUp);
+      &urgentPullUp,
+      ioGroundSkimLatched);
 
     state.activelyAvoiding = enforced;
+    state.cachedUrgentGround = urgentPullUp;
     state.cachedSteerDir = safeDir;
     state.hasCachedSteer = true;
     if (enforced) {
-      return { safeDir, true, urgentPullUp };
+      return { safeDir, urgentPullUp, urgentPullUp };
     }
     return { std::nullopt, false, false };
   }
@@ -591,7 +599,8 @@ export namespace Firebird::ObstacleAvoidance
     const Navigation::AvoidanceParams& params,
     Navigation::AvoidanceState&        state,
     float                              deltaSeconds,
-    bool                               skyCast = false)
+    bool                               skyCast = false,
+    bool*                              ioGroundSkimLatched = nullptr)
   {
     if (!params.enabled || !projectile || !target) {
       return {};
@@ -619,7 +628,9 @@ export namespace Firebird::ObstacleAvoidance
 
     if (state.probeCooldown > 0.0f && state.hasCachedSteer) {
       if (state.activelyAvoiding) {
-        return { state.cachedSteerDir, true };
+        const bool boostTurn =
+          state.activeManeuver != Navigation::AvoidanceManeuver::None || state.cachedUrgentGround;
+        return { state.cachedSteerDir, boostTurn, state.cachedUrgentGround };
       }
       if (activeWaypoint) {
         const auto toWp = (*activeWaypoint - birdPos).Normalized();
@@ -643,7 +654,10 @@ export namespace Firebird::ObstacleAvoidance
         hasDirectLos = !losHit.hit || losHit.fraction >= 0.96f;
       }
       if (params.minGroundClearance > 0.0f) {
-        const float maxDepth = std::max(700.0f, params.minGroundClearance * 5.0f);
+        const bool skimLatched = ioGroundSkimLatched != nullptr && *ioGroundSkimLatched;
+        const float maxDepth = skimLatched
+          ? std::max(900.0f, params.minGroundClearance * 6.0f)
+          : std::max(700.0f, params.minGroundClearance * 5.0f);
         groundAltitude = detail::ProbeGroundAltitudeLocked(
           world, birdPos, maxDepth, projectile, shooter, target, birdDirUnit, birdSpeed);
       }
@@ -789,10 +803,14 @@ export namespace Firebird::ObstacleAvoidance
       birdSpeed,
       turnRateDegPerSec,
       vaultProbe,
-      skyCast);
+      skyCast,
+      ioGroundSkimLatched);
 
+    state.cachedUrgentGround = steering.urgentGroundPullUp;
     if (steering.avoiding) {
-      return { steering.direction, true, steering.urgentGroundPullUp };
+      const bool boostTurn =
+        steering.maneuver != Navigation::AvoidanceManeuver::None || steering.urgentGroundPullUp;
+      return { steering.direction, boostTurn, steering.urgentGroundPullUp };
     }
     if (activeWaypoint) {
       return { steering.direction, false, false };

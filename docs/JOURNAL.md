@@ -327,3 +327,29 @@
 - `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check` — `EXIT 0` (`[INVARIANT OK]` 42 файла, все 4 набора unit-тестов `FlightMathTests`/`CoverageTests`/`NavigationTests`/`ConfigTests`, `Firebird.dll` Release без предупреждений под `/W4 /WX`, `compile_commands.json`).
 - `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 build -Diagnostics` — `EXIT 0` (диагностическая сборка `FIREBIRD_DIAGNOSTICS` без предупреждений под `/W4 /WX`).
 - `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 build` + `deploy` + `package` — `EXIT 0` (`D:\Games\stb\[F9] Mod Organizer\mods\Firebird` и `dist\Firebird-0.1.0-Release.zip`).
+## 2026-12-02 — Этап 7.9: Двухфазный Ground Skim, прогрессивный доворот вблизи и пресеты «Классический / Только GhostTrails»
+
+### Контекст и расследование
+- После ручного прогона Этапа 7.8 пользователь подтвердил улучшение плавности и подушки выравнивания и сформулировал 3 точечных требования:
+  1. После срабатывания подушки выравнивания должно включаться притягивание к земле, чтобы птица следовала рельефу на спусках, но до касания подушки по-прежнему летела как обычный фаербол;
+  2. Способность доворачивать должна прогрессивно усиливаться по мере приближения к цели, чтобы птица не могла промахнуться или уйти в орбиту;
+  3. Вернуть в SKSE Menu Framework возможность включить самый первый удачный вариант «только GhostTrails».
+- Проверка `src/SilhouettePool.ixx` показала, что `NodeSlot::ignoreSourceHidden = (source == &liveRoot)` уже реализован и для `Stepped`, и для `SmoothPhantom` — значит выставление `Flag::kHidden` на живом `rootNode` снаряда чисто скрывает твёрдую модель ястреба, сохраняя полную видимость светящихся 3D-силуэтов GhostTrails.
+
+### Что сделано и принятые решения
+- **Двухфазный Ground Skim с защёлкой следования рельефу (`groundSkimLatched`):**
+  - `src/domain/Navigation.ixx`: `ApplyGroundClearance` получила параметр `bool* ioGroundSkimLatched = nullptr` (проброшен через `EvaluateContextSteering`, `ObstacleAvoidance::UpdateGroundClearanceOnly` / `UpdateBirdNavigation` и `ActiveBird::groundSkimLatched`). Пока флаг `false`, притягивание сверху полностью выключено (чистый фаербол); как только срабатывает нижний подъём или подушка выравнивания (не при `skyCast`), флаг защёлкивается в `true`, после чего на спусках/гребнях холмов (вне мёртвой зоны `10 u`) включается мягкое притягивание вниз (`desiredHugZ = -0.42 * pullFrac`, без флага `urgentPullUp`), уступающее финальному пикированию, `VerticalVault` и набору высоты к высокой цели.
+  - `src/ObstacleAvoidance.ixx`: при защёлкнутом `groundSkimLatched` глубина нижнего луча увеличивается до `max(900, minGroundClearance * 6)`, а плавное следование рельефу отделено от `avoidanceTurnBoost` (`boostTurn` активируется только при обходе препятствий или `urgentGroundPullUp`, кэшируемом в `AvoidanceState::cachedUrgentGround`).
+- **Прогрессивное усиление доворота + геометрический анти-промах:**
+  - `src/domain/FlightMath.ixx`: на дистанции `>= 3 * meleeEngageDistance` (`780 u`) сохраняется плавная базовая дуга `125°/с` с smoothstep-входом и мягким `< 20°` затуханием; в зоне `260..780 u` темп доворота непрерывно растёт до `meleeTurnMultiplier`, а внутри `meleeEngageDistance` (`< 260 u`) — до `meleeTurnMultiplier * 3.8x`.
+  - Первая попытка 60 Гц регрессионной симуляции против быстро стрейфящей боковой цели выявила пролёт мимо на `1400 u/s` при стандартном замедлении `1800 u/s^2` и потолке `2.8x`. Добавлены: геометрический порог анти-промаха $\omega_{\text{geom}} = 2.1\text{–}2.2 \cdot v \sin\theta / d$ (обеспечивающий радиус виража $R < d / (2\sin\theta)$), плавное снятие far-range демпфирования при сближении и ускоренное `2.2x` аэродинамическое торможение (`brakingForTightTurn`) на резком вираже вблизи — после чего 60 Гц симуляция перехвата стабильно даёт прямое попадание (`dist <= 35 u`).
+- **Классический GhostTrails и «Только GhostTrails» (`hideBaseMesh`) в SKSE Menu Framework:**
+  - `src/domain/Config.ixx`: добавлено опциональное поле `GhostTrailConfig::hideBaseMesh` (дефолт `false`) с поддержкой JSON-парсинга и `SerializeProfilesJson`.
+  - `src/BirdRuntime.ixx`: `EmitGhostTrails` выставляет `Flag::kHidden` на живом `rootNode` при `enabled && hideBaseMesh` и снимает его в остальных режимах.
+  - `src/SettingsMenu.ixx`: вкладка `Wings & Trails` реорганизована в 2 компактных ряда 1-кликовых пресетов без обрезки справа (`Классический GhostTrails (18/с)` — исходный `Stepped` `0.055s`/`0.45s`/`16` слотов, `Только GhostTrails (без меша)` с `hideBaseMesh = true`, `Плавный Smooth (3)`, `Редкий (4/с)`, `Без шлейфа (0)`), добавлен чекбокс `Скрыть базовую модель (только силуэты GhostTrails)`, комбобокс `Stepped` переименован в `Классический GhostTrails (Stepped)`, а «Применить шлейф ко всем птицам» синхронизирует также `hideBaseMesh` и `poolSlots`.
+- **Тесты и документация:** добавлен `TestProgressiveProximityHomingCannotMiss` в `tests/FlightMathTests.cpp`, расширены `tests/NavigationTests.cpp` (5 новых проверок двухфазного Ground Skim) и `tests/ConfigTests.cpp` (round-trip `hideBaseMesh`), обновлены все 6 проектных документов и `README.md`.
+
+### Фактически запущенные проверки
+- `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check` — `EXIT 0` (`[INVARIANT OK]` 42 файла, все 4 набора unit-тестов `FlightMathTests`/`CoverageTests`/`NavigationTests`/`ConfigTests`, `Firebird.dll` Release без предупреждений под `/W4 /WX`, `compile_commands.json`).
+- `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 build -Diagnostics` — `EXIT 0` (диагностическая сборка `FIREBIRD_DIAGNOSTICS` без предупреждений под `/W4 /WX`).
+- `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 build` + `deploy` + `package` — `EXIT 0` (`D:\Games\stb\[F9] Mod Organizer\mods\Firebird` и `dist\Firebird-0.1.0-Release.zip`).

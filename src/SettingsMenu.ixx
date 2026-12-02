@@ -474,10 +474,10 @@ export namespace Firebird::SettingsMenu
 
       DrawSliderFloat(
         ru,
-        "Множитель поворота в мили##meleeTurn",
-        "Melee Turn Multiplier##meleeTurn",
-        "Во сколько раз ускоряется разворот рядом с врагом, чтобы исключить кружение вокруг цели.",
-        "Multiplies turn rate at close range to prevent orbiting around melee enemies.",
+        "Множитель поворота при сближении##meleeTurn",
+        "Close-Range Turn Multiplier##meleeTurn",
+        "Прогрессивно усиливает способность доворачивать по мере приближения к цели (до 2.8x от этого значения вплотную), чтобы птица не могла промахнуться.",
+        "Progressively ramps turn authority as the bird closes in (up to 2.8x this multiplier at point-blank) so it cannot overshoot or miss.",
         cfg.flight.meleeTurnMultiplier,
         1.0f,
         5.0f,
@@ -537,10 +537,10 @@ export namespace Firebird::SettingsMenu
 
       DrawSliderFloat(
         ru,
-        "Мин. высота над землёй (u)##minGround",
-        "Min Ground Skim Height (u)##minGround",
-        "Птица летит как обычный фаербол и не притягивается к земле сверху; при приближении к земле не взрывается, а плавно скользит над ней на этом уровне (70 u ~= 1 м).",
-        "Flies like a normal fireball without being pulled down; when approaching terrain, levels out smoothly to skim at this height instead of exploding (70 u ~= 1 m).",
+        "Высота бреющего полёта над землёй (u)##minGround",
+        "Ground-Skim Height (u)##minGround",
+        "Вначале птица летит как обычный фаербол без магнита; после срабатывания подушки выравнивания у земли включается плавное притягивание к рельефу на этом уровне (70 u ~= 1 м).",
+        "Starts like a normal fireball with zero top-down pull; after the leveling cushion engages near terrain, smoothly hugs downhill and uphill slopes at this height (70 u ~= 1 m).",
         a.minGroundClearance,
         0.0f,
         350.0f,
@@ -918,6 +918,9 @@ export namespace Firebird::SettingsMenu
       if (g_menu.api.Checkbox(
             Loc(ru, "Включить 3D-шлейф силуэтов##gtEn", "Enable 3D Ghost Trail##gtEn"),
             &g.enabled)) {
+        if (!g.enabled) {
+          g.hideBaseMesh = false;
+        }
         changed = true;
         commitSave = true;
       }
@@ -926,17 +929,51 @@ export namespace Firebird::SettingsMenu
         "Снимите галочку или нажмите «Без шлейфа (0)», чтобы увидеть чистую птицу вообще без Ghost Trails.",
         "Uncheck or click 'No Trail (0)' to preview the bird with zero Ghost Trails.");
 
-      // Quick 1-click A/B presets for comparing no-trail, Smooth, sparse, and dense trails.
-      if (g_menu.api.Button(Loc(ru, "Без шлейфа (0)##gtPresetOff", "No Trail (0)##gtPresetOff"), ImVec2{ 0.0f, 0.0f })) {
-        g.enabled = false;
+      const std::uint32_t maxSlotsUint = std::max(1u, g_menu.draft.limits.slotsPerProjectile);
+
+      // Quick 1-click A/B presets in 2 compact rows so buttons never clip off the right side of SMF.
+      if (g_menu.api.Button(
+            Loc(ru, "Классический GhostTrails (18/с)##gtPresetClassic", "Classic GhostTrails (18/s)##gtPresetClassic"),
+            ImVec2{ 0.0f, 0.0f })) {
+        g.enabled = true;
+        g.mode = Coverage::GhostTrailMode::Stepped;
+        g.hideBaseMesh = false;
+        g.interval = 0.055f;
+        g.lifetime = 0.45f;
+        g.poolSlots = std::min(16u, maxSlotsUint);
         changed = true;
         commitSave = true;
       }
+      Tooltip(
+        ru,
+        "Самый первый классический вариант: череда светящихся силуэтов GhostTrails (18/с, 0.45 с) без Smooth-фантомов.",
+        "Original classic variant: stepped glowing GhostTrails silhouettes (18/s, 0.45s) without Smooth phantom echoes.");
       g_menu.api.SameLine(0.0f, 8.0f);
-      if (g_menu.api.Button(Loc(ru, "Smooth (3)##gtPresetSmooth", "Smooth (3)##gtPresetSmooth"), ImVec2{ 0.0f, 0.0f })) {
+      if (g_menu.api.Button(
+            Loc(ru, "Только GhostTrails (без меша)##gtPresetOnly", "GhostTrails Only (No Mesh)##gtPresetOnly"),
+            ImVec2{ 0.0f, 0.0f })) {
+        g.enabled = true;
+        g.mode = Coverage::GhostTrailMode::Stepped;
+        g.hideBaseMesh = true;
+        g.interval = 0.055f;
+        g.lifetime = 0.45f;
+        g.poolSlots = std::min(16u, maxSlotsUint);
+        changed = true;
+        commitSave = true;
+      }
+      Tooltip(
+        ru,
+        "Классический GhostTrails (18/с) со скрытой базовой моделью птицы — видны только светящиеся силуэты.",
+        "Classic GhostTrails (18/s) with the solid bird mesh hidden so only the glowing silhouettes are visible.");
+
+      if (g_menu.api.Button(Loc(ru, "Плавный Smooth (3)##gtPresetSmooth", "Smooth Phantom (3)##gtPresetSmooth"), ImVec2{ 0.0f, 0.0f })) {
         g.enabled = true;
         g.mode = Coverage::GhostTrailMode::SmoothPhantom;
+        g.hideBaseMesh = false;
         g.phantomCount = 3;
+        g.phantomBaseDelay = 0.045f;
+        g.phantomDelayStep = 0.050f;
+        g.phantomFadeOut = 0.30f;
         changed = true;
         commitSave = true;
       }
@@ -944,15 +981,16 @@ export namespace Firebird::SettingsMenu
       if (g_menu.api.Button(Loc(ru, "Редкий (4/с)##gtPresetSparse", "Sparse (4/s)##gtPresetSparse"), ImVec2{ 0.0f, 0.0f })) {
         g.enabled = true;
         g.mode = Coverage::GhostTrailMode::Stepped;
+        g.hideBaseMesh = false;
         g.interval = 0.25f;
+        g.lifetime = 0.45f;
         changed = true;
         commitSave = true;
       }
       g_menu.api.SameLine(0.0f, 8.0f);
-      if (g_menu.api.Button(Loc(ru, "Частый (18/с)##gtPresetDense", "Dense (18/s)##gtPresetDense"), ImVec2{ 0.0f, 0.0f })) {
-        g.enabled = true;
-        g.mode = Coverage::GhostTrailMode::Stepped;
-        g.interval = 0.055f;
+      if (g_menu.api.Button(Loc(ru, "Без шлейфа (0)##gtPresetOff", "No Trail (0)##gtPresetOff"), ImVec2{ 0.0f, 0.0f })) {
+        g.enabled = false;
+        g.hideBaseMesh = false;
         changed = true;
         commitSave = true;
       }
@@ -964,9 +1002,11 @@ export namespace Firebird::SettingsMenu
           for (auto& entry : g_menu.draft.profiles) {
             auto& dst = entry.config.ghostTrail;
             dst.enabled = g.enabled;
+            dst.hideBaseMesh = g.hideBaseMesh;
             dst.mode = g.mode;
             dst.interval = g.interval;
             dst.lifetime = g.lifetime;
+            dst.poolSlots = g.poolSlots;
             dst.phantomCount = g.phantomCount;
             dst.phantomBaseDelay = g.phantomBaseDelay;
             dst.phantomDelayStep = g.phantomDelayStep;
@@ -989,17 +1029,28 @@ export namespace Firebird::SettingsMenu
         }
         Tooltip(
           ru,
-          "Копирует включение, режим (Smooth/Stepped), частоту, время жизни и фантомы во все профили птиц, не меняя цвета стихий.",
-          "Copies enabled state, mode (Smooth/Stepped), frequency, lifetime, and phantom settings to every bird while keeping elemental colors.");
+          "Копирует включение, режим (Классический GhostTrails / Smooth), скрытие меша, частоту, время жизни и фантомы во все профили птиц, не меняя цвета стихий.",
+          "Copies enabled state, mode (Classic GhostTrails / Smooth), hide-mesh option, frequency, lifetime, and phantom settings to every bird while keeping elemental colors.");
         if (!g_menu.trailStatusMessage.empty()) {
           TextLine(g_menu.trailStatusMessage.c_str());
         }
       }
 
       g_menu.api.BeginDisabled(!g.enabled);
+      if (g_menu.api.Checkbox(
+            Loc(ru, "Скрыть базовую модель (только силуэты GhostTrails)##gtHideBase", "Hide Base Bird Mesh (GhostTrails Only)##gtHideBase"),
+            &g.hideBaseMesh)) {
+        changed = true;
+        commitSave = true;
+      }
+      Tooltip(
+        ru,
+        "Скрывает твёрдую модель птицы, оставляя только светящиеся 3D-силуэты GhostTrails.",
+        "Hides the solid live bird mesh so only the glowing 3D GhostTrails silhouettes remain visible.");
+
       {
-        const char* gtModeRu[] = { "Дискретные силуэты (Stepped)", "Плавные фантомы-эхо (SmoothPhantom)" };
-        const char* gtModeEn[] = { "Stepped Snapshots", "Smooth Phantom Echoes (Dreamsleeve)" };
+        const char* gtModeRu[] = { "Классический GhostTrails (Stepped)", "Плавные фантомы-эхо (SmoothPhantom)" };
+        const char* gtModeEn[] = { "Classic GhostTrails (Stepped)", "Smooth Phantom Echoes (Dreamsleeve)" };
         int gtModeIdx = static_cast<int>(g.mode);
         g_menu.api.SetNextItemWidth(310.0f);
         if (g_menu.api.Combo(

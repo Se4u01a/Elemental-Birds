@@ -375,6 +375,7 @@ export namespace Firebird::Flight
       Vec3 newDir = *currentDir;
       float newSpeed = speed;
       float desiredSpeed = params.accelerateToSpeed;
+      bool brakingForTightTurn = false;
 
       if (phase_ == FlightPhase::Homing) {
         homingElapsed_ += deltaSeconds;
@@ -388,35 +389,73 @@ export namespace Firebird::Flight
             const float alignment = std::clamp(currentDir->Dot(*toTarget), -1.0f, 1.0f);
             const float angleRad = std::acos(alignment);
 
-            const bool inMelee =
-              hasLockedTarget && params.meleeEngageDistance > kEpsilon && effectiveDist < params.meleeEngageDistance;
+            const float meleeDist = std::max(0.0f, params.meleeEngageDistance);
+            const float proxOuterDist = meleeDist * 3.0f;
+            const bool hasProxScaling = hasLockedTarget && meleeDist > kEpsilon;
+            const bool inMelee = hasProxScaling && effectiveDist < meleeDist;
 
-            // Adaptive melee maneuvering: boost turn rate and trim off-axis speed so
-            // minimum turning radius stays strictly smaller than distance to close enemies.
+            // Continuous progressive proximity turn authority:
+            // - Far away (>= 3 * meleeEngageDistance): gentle base turn rate + smooth entry ramp.
+            // - Closing in (meleeEngageDistance .. 3 * meleeEngageDistance): smoothly ramps up to meleeTurnMultiplier
+            //   and gently blends in geometric intercept authority so birds curve cleanly without overshooting.
+            // - Terminal range (< meleeEngageDistance): ramps strongly up and ensures turning radius
+            //   R = v / omega stays strictly smaller than geometric intercept radius d / (2 * sin(theta)).
             if (inMelee) {
-              const float closeFactor = std::clamp(1.0f - (effectiveDist / params.meleeEngageDistance), 0.0f, 1.0f);
+              const float closeFactor = std::clamp(1.0f - (effectiveDist / meleeDist), 0.0f, 1.0f);
               const float mult = std::max(1.0f, params.meleeTurnMultiplier);
-              effectiveTurnRate *= (1.0f + (mult - 1.0f) * (0.35f + 0.65f * closeFactor));
+              const float terminalPeak = std::max(mult, mult * 3.8f);
+              const float closeCurve = closeFactor * (0.45f + 0.55f * closeFactor);
+              effectiveTurnRate *= (mult + (terminalPeak - mult) * closeCurve);
 
-              if (desiredSpeed > 0.0f && params.meleeMinSpeed > params.minSpeedThreshold && alignment < 0.88f) {
-                const float offAxis = std::clamp((0.88f - alignment) / 1.88f, 0.0f, 1.0f);
-                const float minMeleeSpd = std::min(desiredSpeed, params.meleeMinSpeed);
-                desiredSpeed = desiredSpeed - (desiredSpeed - minMeleeSpd) * offAxis * (0.45f + 0.55f * closeFactor);
+              // Geometric anti-miss floor: circular arc hitting target at distance d and angle theta
+              // requires omega >= 2 * v * sin(theta) / d.
+              const float sinAngle = std::sin(std::min(angleRad, kHalfPi));
+              const float geomTurnDeg = (2.2f * speed * sinAngle / std::max(effectiveDist, 45.0f)) * kRadToDeg;
+              const float maxTerminalDeg = std::max(params.turnRateDegPerSec * 6.5f, 780.0f);
+              const float geomBlend = 0.55f + 0.45f * closeFactor;
+              effectiveTurnRate = std::max(effectiveTurnRate, std::min(geomTurnDeg * geomBlend, maxTerminalDeg));
+
+              if (desiredSpeed > 0.0f && params.meleeMinSpeed > params.minSpeedThreshold && alignment < 0.90f) {
+                const float offAxis = std::clamp((0.90f - alignment) / 1.90f, 0.0f, 1.0f);
+                const float terminalFloor =
+                  closeFactor > 0.30f ? std::min(params.meleeMinSpeed, 460.0f) : params.meleeMinSpeed;
+                const float minMeleeSpd = std::min(desiredSpeed, std::max(params.minSpeedThreshold, terminalFloor));
+                desiredSpeed = desiredSpeed - (desiredSpeed - minMeleeSpd) * offAxis * (0.50f + 0.50f * closeFactor);
+                brakingForTightTurn = true;
               }
-            } else if (!urgentAvoidance) {
-              // Smooth homing ramp after a delayed Launch so birds arc gently out of a fireball-like cast.
-              constexpr float kHomingRampSeconds = 0.35f;
-              if (launchedWithDelay_ && homingElapsed_ < kHomingRampSeconds) {
-                const float t = std::clamp(homingElapsed_ / kHomingRampSeconds, 0.0f, 1.0f);
-                const float smooth = t * t * (3.0f - 2.0f * t);
-                effectiveTurnRate *= (0.28f + 0.72f * smooth);
+            } else {
+              float midProximity = 0.0f;
+              if (hasProxScaling && effectiveDist < proxOuterDist) {
+                midProximity = std::clamp((proxOuterDist - effectiveDist) / (proxOuterDist - meleeDist), 0.0f, 1.0f);
+                const float mult = std::max(1.0f, params.meleeTurnMultiplier);
+                const float proxCurve = midProximity * std::sqrt(midProximity);  // midProximity^1.5
+                effectiveTurnRate *= (1.0f + (mult - 1.0f) * proxCurve);
+
+                const float sinAngle = std::sin(std::min(angleRad, kHalfPi));
+                const float geomTurnDeg = (2.1f * speed * sinAngle / std::max(effectiveDist, 60.0f)) * kRadToDeg;
+                const float maxMidDeg = std::max(params.turnRateDegPerSec * 4.0f, 480.0f);
+                const float geomBlend = midProximity * midProximity * 0.55f;
+                effectiveTurnRate = std::max(effectiveTurnRate, std::min(geomTurnDeg * geomBlend, maxMidDeg));
               }
 
-              // Soft small-angle ease-out (< 20 deg) eliminates abrupt nose snapping on minor corrections.
-              constexpr float kSoftEaseAngleRad = 20.0f * kDegToRad;
-              if (angleRad < kSoftEaseAngleRad) {
-                const float ease = std::clamp(angleRad / kSoftEaseAngleRad, 0.38f, 1.0f);
-                effectiveTurnRate *= ease;
+              if (!urgentAvoidance) {
+                const float farBlend = 1.0f - midProximity;
+                // Smooth homing ramp after a delayed Launch so birds arc gently out of a fireball-like cast.
+                constexpr float kHomingRampSeconds = 0.35f;
+                if (launchedWithDelay_ && homingElapsed_ < kHomingRampSeconds && farBlend > kEpsilon) {
+                  const float t = std::clamp(homingElapsed_ / kHomingRampSeconds, 0.0f, 1.0f);
+                  const float smooth = t * t * (3.0f - 2.0f * t);
+                  const float rampFactor = 0.28f + 0.72f * smooth;
+                  effectiveTurnRate *= (1.0f - (1.0f - rampFactor) * farBlend);
+                }
+
+                // Soft small-angle ease-out (< 20 deg) far away, fading out as proximity closes so
+                // final lock-on onto moving targets stays crisp and never lags behind.
+                constexpr float kSoftEaseAngleRad = 20.0f * kDegToRad;
+                if (angleRad < kSoftEaseAngleRad && farBlend > kEpsilon) {
+                  const float ease = std::clamp(angleRad / kSoftEaseAngleRad, 0.38f, 1.0f);
+                  effectiveTurnRate *= (1.0f - (1.0f - ease) * farBlend);
+                }
               }
             }
 
@@ -426,8 +465,9 @@ export namespace Firebird::Flight
         }
 
         if (desiredSpeed > 0.0f && deltaSeconds > 0.0f) {
-          const float accelRate = params.accelerationPerSec > 0.0f ? params.accelerationPerSec : 1800.0f;
+          const float baseAccel = params.accelerationPerSec > 0.0f ? params.accelerationPerSec : 1800.0f;
           const float diff = desiredSpeed - newSpeed;
+          const float accelRate = (diff < 0.0f && brakingForTightTurn) ? (baseAccel * 2.2f) : baseAccel;
           const float maxStep = accelRate * deltaSeconds;
           if (std::abs(diff) <= maxStep) {
             newSpeed = desiredSpeed;

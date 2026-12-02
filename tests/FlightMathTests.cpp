@@ -393,6 +393,65 @@ namespace
       "downward cast pulls nose upward during Launch when ground skim triggers");
   }
 
+  void TestProgressiveProximityHomingCannotMiss()
+  {
+    // Given smooth default homing params (turnRate=125, meleeEngageDistance=260, meleeTurnMultiplier=1.60)
+    // When measuring angular turn per step at 1000 u, 450 u, 180 u, and 80 u to a 90-deg off-axis target
+    // Then turn authority increases strictly monotonically as distance shrinks
+    F::FlightParams params{};
+    params.launchDelay = 0.0f;
+    params.launchPitchOffsetDeg = 0.0f;
+    params.turnRateDegPerSec = 125.0f;
+    params.meleeEngageDistance = 260.0f;
+    params.meleeTurnMultiplier = 1.60f;
+    params.meleeMinSpeed = 620.0f;
+    params.accelerateToSpeed = 1400.0f;
+
+    const auto measureTurnDeg = [&](float dist) -> float {
+      F::FlightController c;
+      auto init = c.Initialize({ 0.0f, 1400.0f, 0.0f }, params);
+      const auto s = c.Step(0.05f, { 0.0f, 0.0f, 0.0f }, init.velocity, F::Vec3{ dist, 0.0f, 0.0f }, params, dist, true);
+      return std::acos(std::clamp(init.direction.Dot(s.direction), -1.0f, 1.0f)) * F::kRadToDeg;
+    };
+
+    const float turn1000 = measureTurnDeg(1000.0f);
+    const float turn450 = measureTurnDeg(450.0f);
+    const float turn180 = measureTurnDeg(180.0f);
+    const float turn80 = measureTurnDeg(80.0f);
+    Check(turn1000 < turn450 && turn450 < turn180 && turn180 < turn80,
+      "homing turn rate ramps up strictly monotonically as bird approaches target");
+    Check(turn80 > turn1000 * 2.5f,
+      "terminal proximity turn authority is strongly amplified so bird cannot miss");
+
+    // Full 60 Hz 3D intercept simulation against a strafing enemy starting 90 deg off-axis:
+    // Bird launches along +Y with launchDelay=0.22s; enemy starts at (+550, +250, 120) and strafes at 220 u/s.
+    F::FlightParams chaseParams{};
+    F::FlightController chase;
+    F::Vec3 pos{ 0.0f, 0.0f, 120.0f };
+    F::Vec3 vel{ 0.0f, 900.0f, 0.0f };
+    auto st = chase.Initialize(vel, chaseParams);
+    vel = st.velocity;
+
+    F::Vec3 enemyPos{ 550.0f, 250.0f, 120.0f };
+    const F::Vec3 enemyVel{ -60.0f, 210.0f, 0.0f };
+    bool impacted = false;
+    float minDist = 1.0e9f;
+    constexpr float kDt = 1.0f / 60.0f;
+    for (int frame = 0; frame < 180; ++frame) {
+      enemyPos = enemyPos + enemyVel * kDt;
+      const float dist = F::Distance(pos, enemyPos);
+      minDist = std::min(minDist, dist);
+      if (dist <= 35.0f) {
+        impacted = true;
+        break;
+      }
+      st = chase.Step(kDt, pos, vel, enemyPos, chaseParams, dist, true);
+      vel = st.velocity;
+      pos = pos + vel * kDt;
+    }
+    Check(impacted, "progressive proximity homing cleanly intercepts a strafing off-axis enemy without orbiting");
+  }
+
   void TestTargetPriorityCombatAndForwardCone()
   {
     // Given an active combat enemy at 1400 u vs a non-combat neutral fox at 280 u straight ahead
@@ -480,6 +539,7 @@ int main()
   TestFireTrailOriginAndVariableSpeed();
   TestWingFlapKinematics();
   TestSmoothHomingRampAndLaunchGroundSkim();
+  TestProgressiveProximityHomingCannotMiss();
   TestTargetPriorityCombatAndForwardCone();
 
   if (failures != 0) {
