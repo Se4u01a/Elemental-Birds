@@ -1,8 +1,8 @@
 # Status — Firebird (2026-12-02)
 
 ## Быстрое восстановление контекста (Handover)
-- **Текущая фаза / веха:** Этап 7.5b (`DONE`) — реализованы плавные живые фантомы-эхо в духе `Dreamsleeve` (`SmoothPhantom`, кольцевой буфер поз + `lerp`/`slerp` + `previousWorld` без TAA-строба + пост-ударное долетание), 2-е игровые заклинания **`Firebird (Smooth)`** и **`Frost Owl (Smooth)`** в `FirebirdSpell.esp` (24 записи, ESL `0x0200`), а также математический облёт препятствий **Vertical Vault** (потолочный перелёт) + **Dubins Overshoot & Re-Entry** ($R_{\min} = v / \omega_{\max}$) и полные настройки в SKSE Menu Framework.
-- **Активная задача:** нет (все пункты плана `7.5b` завершены; ожидает полевой проверки в Skyrim SE 1.5.97).
+- **Текущая фаза / веха:** Этап 7.6 (`DONE`) — добавлены 1-кликовые пресеты 3D-шлейфа (`Без шлейфа (0)`, `Smooth (3)`, `Редкий (4/с)`, `Частый (18/с)`) и слайдер частоты `Силуэтов в секунду (0.5..40 /с)` в SKSE Menu Framework, умный приоритет целей (`ScoreTargetCandidate`: враги в бою строго приоритетнее мирной дичи/нейтралов + предпочтение целям по прямому курсу `forwardDot`) и Clairvoyance-навигация в данжах (`RE::Pathing` + `BSPathingLocation` резолвер, `TriangleFlag::kPreferred` в A*, алгоритм «Воронки» `FunnelSmoothCorridor` по 3D-порталам и буст A* до `>= 3072` узлов в интерьерах).
+- **Активная задача:** ручной прогон в Skyrim SE 1.5.97 (MO2) кейсов `TEST-07` .. `TEST-17`.
 - **Единая команда проверки:** `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check`
 - **Блокеры:** нет.
 
@@ -17,23 +17,26 @@
   - `src/SilhouettePool.ixx`: клонированные `RE::BSValueNode` отсоединяются от `ghost.root`.
 - **Этап 7.5b (Smooth Phantom Echoes + Vertical Vault + Dubins Overshoot):**
   - `src/domain/Coverage.ixx` + `src/SilhouettePool.ixx` + `src/BirdRuntime.ixx`: режим `GhostTrailMode::SmoothPhantom` — кольцевой буфер поз `PoseHistory`, поузловая интерполяция (`MixVec3` + shortest-arc `SlerpQuat` + `CoverBound`), обновление `previousWorld` / `world` / `local` + сброс `skin->frameID` на каждом кадре, мягкое появление `EchoBirthRamp` и пост-ударное долетание/затухание в `Tick`;
-  - `src/domain/Navigation.ixx` + `src/ObstacleAvoidance.ixx`: 3-слойный облёт — **Vertical Vault** (3 лёгких Havok-луча проверки потолка/дуги/верха под единым `BSReadLockGuard`, взлёт над стенами/камнями при свободном потолке и автоматическое подавление в низких пещерах), **Dubins Overshoot & Re-Entry** (`ComputeTurnRadius`, `IsInsideTurningCircle` — пролёт по чистой касательной, когда цель внутри $R_{\min}$, с последующим широким доворотом) и 15-лучевой 3D Context Steering + `BSNavmesh` A*;
-  - `tools/BuildEsp.py` -> `content/FirebirdSpell.esp` (6,036 Б, ESL `0x0200`, 24 записи): добавлены 2-е игровые заклинания **`Firebird (Smooth)`** (`0x01000840..0x01000843`) и **`Frost Owl (Smooth)`** (`0x01000850..0x01000853`), прежние `0x800..0x834` не затронуты;
-  - `config/Firebird/FirebirdSpell.json`: 4 профиля (`0x800`, `0x820` в режиме `Stepped`; `0x840`, `0x850` в режиме `SmoothPhantom` с 3 фантомами); все 4 профиля включены в `SettingsMenu.ixx` с новыми контролами Vertical Vault, Dubins Overshoot и `GhostTrailMode`.
+  - `src/domain/Navigation.ixx` + `src/ObstacleAvoidance.ixx`: 3-слойный облёт — **Vertical Vault**, **Dubins Overshoot & Re-Entry** и 15-лучевой 3D Context Steering + `BSNavmesh` A*;
+  - `tools/BuildEsp.py` -> `content/FirebirdSpell.esp` (6,036 Б, ESL `0x0200`, 24 записи): 4 боевых заклинания (`Firebird`, `Frost Owl`, `Firebird (Smooth)`, `Frost Owl (Smooth)`).
+- **Этап 7.6 (UI шлейфа, умный приоритет целей, Clairvoyance в данжах):**
+  - `src/SettingsMenu.ixx`: 1-кликовые пресеты 3D-шлейфа (`Без шлейфа (0)`, `Smooth (3)`, `Редкий (4/с)`, `Частый (18/с)`), слайдер `Силуэтов в секунду (0.5..40 /с)` (синхронизирован с `interval = 1 / rate`) и расширенный диапазон `interval` (`0.015..2.00 s`);
+  - `src/domain/FlightMath.ixx` + `src/Targeting.ixx` + `src/BirdRuntime.ixx`: чистый скоринг `ScoreTargetCandidate` (Tier 0: враги в бою -> Tier 1: не в бою враги / в бою -> Tier 2: нейтралы; угловой множитель `forwardDot` со смягчением в ближнем бою `< 220 u`; бонус за агрессию на кастера);
+  - `src/domain/Navigation.ixx` + `src/ObstacleAvoidance.ixx`: Clairvoyance-навигация в данжах — нативный движковый резолвер `RE::Pathing::GetSingleton()` + `BSPathingLocation` (SE/AE с fallback на `FindNearestNavNode`), `BSNavmeshTriangle::TriangleFlag::kPreferred` (`0.78x` в A*), алгоритм «Воронки» `FunnelSmoothCorridor` по 3D-портальным рёбрам с отступом от стен/косяков и буст лимита узлов A* до `>= 3072` в интерьерах (`IsInteriorCell()`).
 
 ## Подтверждено в реальной / ручной проверке
 - **Базовый ручной тест MVP в Skyrim SE 1.5.97 (2026-12-02):** плагин загружается, все хуки установлены, заклинание работает.
-- **Ручной прогон Этапов 7.1–7.4 (2026-12-02):** замечания по морозным VFX, плавному полёту и облёту препятствий реализованы в Этапах `7.5a` и `7.5b`.
+- **Ручной прогон Этапов 7.1–7.5b (2026-12-02):** плавный режим `Smooth` одобрен как основной кандидат; запрошены пресеты/частота шлейфа в SMF, умный приоритет целей (бой + курс) и Clairvoyance-навигация в данжах (реализовано в Этапе `7.6`).
 
 ## Ожидает реальной / ручной проверки
-- Прогон в Skyrim SE 1.5.97 (`TEST-07` .. `TEST-14`):
-  - **Frost Owl VFX (`7.5a`):** чистый морозный наземный след `IceHazard01.nif` (без сосулек) + морозный шлейф позади самой совы (`AddOnNode15` + `AddOnNode18`);
-  - **Smooth Variants (`7.5b`):** заклинания **`Firebird (Smooth)`** (`help "Firebird (Smooth)" 4`) и **`Frost Owl (Smooth)`** (`help "Frost Owl (Smooth)" 4`) — плавные живые фантомы-эхо без дискретных «ступенек», отсутствие строба TAA, мягкое долетание и растворение после взрыва;
-  - **Vertical Vault & Dubins Overshoot (`7.5b`):** взлёт птицы вверх над стеной/камнем на открытой местности, отсутствие врезания в низкий потолок пещер, пролёт чуть дальше и чистый широкий разворот в цель при резком боковом заходе;
-  - **SKSE Menu Framework (`F1`):** переключение всех 4 профилей, живой переключатель `Stepped` / `SmoothPhantom` и ползунки Vertical Vault / Dubins Overshoot.
+- Прогон в Skyrim SE 1.5.97 (`TEST-15` .. `TEST-17` и повторная проверка `TEST-07` .. `TEST-14`):
+  - **SKSE Menu Framework (`F1`, `TEST-15`):** кнопки `Без шлейфа (0)`, `Smooth (3)`, `Редкий (4/с)`, `Частый (18/с)` и слайдер `Силуэтов в секунду (0.5..40 /с)` для сравнения чистой птицы без Ghost Trails и редких/плавных шлейфов;
+  - **Умный приоритет целей (`TEST-16`):** враг в бою на средней дистанции выбирается раньше мирной лисички/нейтрала под ногами; среди врагов в бою цель по прямой траектории полёта выбирается раньше чуть более близкого врага сбоку/за спиной;
+  - **Clairvoyance-навигация в данжах (`TEST-17`):** в многоуровневом подземелье/форте с коридорами и поворотами птица прокладывает гладкий сглаженный маршрут через проходы по `BSPathingLocation` + `kPreferred` + Funnel без зигзагов и цепляния углов.
 
 ## Известные ограничения
 - MSVC 14.44 C++23 modules: `src/PCH.h` не включает `<expected>`, а `Materials.ixx` и `SilhouettePool.ixx` используют value-result структуры вместо `std::expected`, чтобы избежать ICE `C2028`.
+- Нативный резолвер `RE::Pathing` + `BSPathingLocation` активен на SE/AE (`!REL::Module::IsVR()`); на VR автоматически используется `FindNearestNavNode`.
 
 ## Следующие шаги
-1. Проверить в Skyrim SE 1.5.97 (MO2) все 4 заклинания (`Firebird`, `Frost Owl`, `Firebird (Smooth)`, `Frost Owl (Smooth)`, кейсы `TEST-07` .. `TEST-14`) и зафиксировать результат в `docs/STATUS.md` и `docs/JOURNAL.md`.
+1. Проверить в Skyrim SE 1.5.97 (MO2) обновлённый билд (`TEST-15` .. `TEST-17`) и зафиксировать результат в `docs/STATUS.md` и `docs/JOURNAL.md`.

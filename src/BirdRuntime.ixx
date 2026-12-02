@@ -652,12 +652,21 @@ export namespace Firebird
       const auto pos = projectile->GetPosition();
       const Flight::Vec3 spawnPos{ pos.x, pos.y, pos.z };
 
+      const Flight::Vec3 initialVel{
+        runtime.linearVelocity.x,
+        runtime.linearVelocity.y,
+        runtime.linearVelocity.z
+      };
+      const Flight::Vec3 launchFwd =
+        initialVel.Normalized().value_or(Flight::DirectionFromAngles(projectile->data.angle.z, projectile->data.angle.x));
+
       // Check for an immediate melee enemy at launch: if present, skip the upward launch pitch
       // offset and engage Homing right away so close-range casts never fly over the enemy's head.
       Flight::FlightParams initParams = profile->config.flight;
       if (initParams.meleeEngageDistance > 0.0f) {
         const float probeRadius = std::min(initParams.searchRadius, initParams.meleeEngageDistance);
-        const auto meleeHandle = Targeting::FindTarget(projectile, caster, profile->config.targetMode, probeRadius);
+        const auto meleeHandle =
+          Targeting::FindTarget(projectile, caster, profile->config.targetMode, probeRadius, launchFwd);
         if (const auto meleeTarget = meleeHandle.get()) {
           bird.targetHandle = meleeHandle;
           initParams.launchDelay = 0.0f;
@@ -665,11 +674,6 @@ export namespace Firebird
         }
       }
 
-      const Flight::Vec3 initialVel{
-        runtime.linearVelocity.x,
-        runtime.linearVelocity.y,
-        runtime.linearVelocity.z
-      };
       const auto init = bird.controller.Initialize(initialVel, initParams);
       if (init.Finished()) {
         return;
@@ -725,7 +729,15 @@ export namespace Firebird
       }
 
       bird.targetRescanCooldown = kTargetRescanIntervalSeconds;
-      bird.targetHandle = Targeting::FindTarget(projectile, caster, mode, radius);
+      const auto& runtime = projectile->GetProjectileRuntimeData();
+      const Flight::Vec3 curVel{
+        runtime.linearVelocity.x,
+        runtime.linearVelocity.y,
+        runtime.linearVelocity.z
+      };
+      const Flight::Vec3 curFwd =
+        curVel.Normalized().value_or(Flight::DirectionFromAngles(bird.lastYaw, bird.lastPitch));
+      bird.targetHandle = Targeting::FindTarget(projectile, caster, mode, radius, curFwd);
       if (const auto acquired = bird.targetHandle.get()) {
 #ifdef FIREBIRD_DIAGNOSTICS
         logger::debug(

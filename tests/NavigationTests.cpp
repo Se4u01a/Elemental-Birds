@@ -320,6 +320,106 @@ namespace
     }
   }
 
+  void TestClairvoyanceFunnelPullsStraightThroughWideCorridorAndRoundsCorners()
+  {
+    // 1. Straight wide corridor with staggered portals (left-shifted then right-shifted, still enclosing x=0):
+    // Funnel must pull straight through to just the goal without zigzagging.
+    const std::vector<Nav::NavPortal> straightPortals{
+      Nav::NavPortal{ { -140.0f, 200.0f, 0.0f }, { 80.0f, 200.0f, 0.0f } },
+      Nav::NavPortal{ { -80.0f, 400.0f, 0.0f }, { 140.0f, 400.0f, 0.0f } },
+      Nav::NavPortal{ { -120.0f, 600.0f, 0.0f }, { 120.0f, 600.0f, 0.0f } }
+    };
+    const auto straightOut = Nav::FunnelSmoothCorridor(
+      { 0.0f, 0.0f, 0.0f },
+      { 0.0f, 800.0f, 0.0f },
+      straightPortals,
+      25.0f);
+    Check(straightOut.size() == 1 && std::abs(straightOut[0].y - 800.0f) < 1.0f,
+      "funnel pulls straight through staggered wide corridor with zero zigzag");
+
+    // 2. 90-degree right-turn dungeon corridor with inner wall corner at (100, 200):
+    // Portal 0 (north entry): left=(0, 200), right=(100, 200) -> shrunk right=(75, 200) with wallMargin=25
+    // Portal 1 (east exit):   left=(100, 300), right=(100, 200) -> shrunk right=(100, 225)
+    // Funnel emits a smooth corner inset away from the solid inner wall at (100, 200).
+    const std::vector<Nav::NavPortal> lTurnPortals{
+      Nav::NavPortal{ { 100.0f, 200.0f, 0.0f }, { 0.0f, 200.0f, 0.0f } },   // deliberately flipped winding to test auto-fix
+      Nav::NavPortal{ { 100.0f, 300.0f, 0.0f }, { 100.0f, 200.0f, 0.0f } }
+    };
+    const auto lOut = Nav::FunnelSmoothCorridor(
+      { 50.0f, 0.0f, 0.0f },
+      { 300.0f, 250.0f, 0.0f },
+      lTurnPortals,
+      25.0f);
+    Check(lOut.size() >= 2, "L-turn dungeon corridor emits corner waypoint plus goal");
+    if (lOut.size() >= 2) {
+      const auto& corner = lOut[0];
+      const float distFromInnerWall = Flight::Distance(corner, { 100.0f, 200.0f, 0.0f });
+      Check(distFromInnerWall >= 20.0f && distFromInnerWall <= 45.0f,
+        "funnel rounds inner corner with wing-clearance wallMargin");
+      Check(std::abs(lOut.back().x - 300.0f) < 1.0f && std::abs(lOut.back().y - 250.0f) < 1.0f,
+        "funnel path ends cleanly at target position");
+    }
+  }
+
+  void TestNavMeshPreferredCorridorTakesCenterPath()
+  {
+    // Diamond graph from Start (0,0) to Goal (600,0):
+    // Branch A (upper, y=+200): preferred = true (kPreferred center hall)
+    // Branch B (lower, y=-200): preferred = false (equal geometric length, cluttered side aisle)
+    std::unordered_map<std::uint64_t, Nav::NavTriangleInfo> graph;
+    const Nav::NavNodeId nStart{ 7u, 0u };
+    const Nav::NavNodeId nPref{ 7u, 1u };
+    const Nav::NavNodeId nNorm{ 7u, 2u };
+    const Nav::NavNodeId nGoal{ 7u, 3u };
+
+    Nav::NavTriangleInfo tStart{};
+    tStart.centroid = { 0.0f, 0.0f, 0.0f };
+    tStart.neighbors[0] = nPref;
+    tStart.edgeMidpoints[0] = { 150.0f, 150.0f, 0.0f };
+    tStart.neighbors[1] = nNorm;
+    tStart.edgeMidpoints[1] = { 150.0f, -150.0f, 0.0f };
+    tStart.neighborCount = 2;
+
+    Nav::NavTriangleInfo tPref{};
+    tPref.centroid = { 300.0f, 200.0f, 0.0f };
+    tPref.preferred = true;
+    tPref.neighbors[0] = nGoal;
+    tPref.edgeMidpoints[0] = { 450.0f, 150.0f, 0.0f };
+    tPref.neighborCount = 1;
+
+    Nav::NavTriangleInfo tNorm{};
+    tNorm.centroid = { 300.0f, -200.0f, 0.0f };
+    tNorm.preferred = false;
+    tNorm.neighbors[0] = nGoal;
+    tNorm.edgeMidpoints[0] = { 450.0f, -150.0f, 0.0f };
+    tNorm.neighborCount = 1;
+
+    Nav::NavTriangleInfo tGoal{};
+    tGoal.centroid = { 600.0f, 0.0f, 0.0f };
+    tGoal.neighborCount = 0;
+
+    graph[Nav::PackNavNodeKey(nStart)] = tStart;
+    graph[Nav::PackNavNodeKey(nPref)] = tPref;
+    graph[Nav::PackNavNodeKey(nNorm)] = tNorm;
+    graph[Nav::PackNavNodeKey(nGoal)] = tGoal;
+
+    const auto path = Nav::FindNavPath(
+      nStart,
+      { 0.0f, 0.0f, 0.0f },
+      nGoal,
+      { 600.0f, 0.0f, 0.0f },
+      64u,
+      [&](Nav::NavNodeId id) -> std::optional<Nav::NavTriangleInfo> {
+        if (const auto it = graph.find(Nav::PackNavNodeKey(id)); it != graph.end()) {
+          return it->second;
+        }
+        return std::nullopt;
+      });
+
+    Check(path.size() >= 2 && path[0].y > 50.0f,
+      "A* prefers BSNavmeshTriangle::kPreferred main corridor over equal-length non-preferred side branch");
+  }
+
   void TestAdvanceWaypointProgressesAndSkips()
   {
     Nav::AvoidanceState state{};
@@ -449,6 +549,8 @@ int main()
   TestNavMeshLShapedCorridorPath();
   TestNavMeshCrossMeshPortal();
   TestNavMeshUnreachableBoundedAndPartialProgress();
+  TestClairvoyanceFunnelPullsStraightThroughWideCorridorAndRoundsCorners();
+  TestNavMeshPreferredCorridorTakesCenterPath();
   TestAdvanceWaypointProgressesAndSkips();
   TestVerticalVaultSoarsOverObstacleWhenCeilingOpen();
   TestDubinsTurnCircleOvershootAndReentry();

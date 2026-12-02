@@ -93,10 +93,11 @@ export namespace Firebird::Targeting
   }
 
   inline RE::ActorHandle FindTarget(
-    RE::Projectile*    projectile,
-    RE::Actor*         caster,
-    Config::TargetMode mode,
-    float              searchRadius)
+    RE::Projectile*     projectile,
+    RE::Actor*          caster,
+    Config::TargetMode  mode,
+    float               searchRadius,
+    const Flight::Vec3& forwardDir = {})
   {
     if (!projectile || searchRadius <= 0.0f) {
       return {};
@@ -119,20 +120,48 @@ export namespace Firebird::Targeting
       }
     }
 
+    const Flight::Vec3 unitFwd =
+      forwardDir.Normalized().value_or(Flight::DirectionFromAngles(projectile->data.angle.z, projectile->data.angle.x));
+
     RE::Actor* bestTarget = nullptr;
-    float bestDistSq = radiusSq;
+    Flight::TargetScore bestScore{};
 
     tes->ForEachReferenceInRange(projectile, searchRadius, [&](RE::TESObjectREFR* ref) {
       if (!ref || ref->GetFormType() != RE::FormType::ActorCharacter) {
         return RE::BSContainer::ForEachResult::kContinue;
       }
       auto* actor = ref->As<RE::Actor>();
-      if (!IsValidTarget(actor, caster, mode, origin, bestDistSq)) {
+      if (!IsValidTarget(actor, caster, mode, origin, radiusSq)) {
         return RE::BSContainer::ForEachResult::kContinue;
       }
-      const float distSq = origin.GetSquaredDistance(actor->GetPosition());
-      if (distSq < bestDistSq) {
-        bestDistSq = distSq;
+
+      const auto actorPos = actor->GetPosition();
+      const float distSq = origin.GetSquaredDistance(actorPos);
+      const Flight::Vec3 delta{
+        actorPos.x - origin.x,
+        actorPos.y - origin.y,
+        actorPos.z - origin.z
+      };
+      const auto toActor = delta.Normalized();
+      const float forwardDot = toActor ? unitFwd.Dot(*toActor) : 1.0f;
+
+      const bool inCombat = actor->IsInCombat();
+      const bool hostileToCaster = IsHostileRelation(actor, caster);
+      const auto combatTarget = actor->GetActorRuntimeData().currentCombatTarget.get();
+      const bool targetingCaster =
+        (combatTarget && combatTarget.get() == caster) ||
+        (caster && caster->IsPlayerRef() && actor->IsAngryWithPlayer());
+
+      const auto score = Flight::ScoreTargetCandidate(Flight::TargetCandidateInfo{
+        .distance = std::sqrt(std::max(0.0f, distSq)),
+        .forwardDot = forwardDot,
+        .inCombat = inCombat,
+        .hostileToCaster = hostileToCaster,
+        .targetingCaster = targetingCaster
+      });
+
+      if (!bestTarget || score.IsBetterThan(bestScore)) {
+        bestScore = score;
         bestTarget = actor;
       }
       return RE::BSContainer::ForEachResult::kContinue;

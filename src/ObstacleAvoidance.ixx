@@ -271,6 +271,45 @@ export namespace Firebird::ObstacleAvoidance
       return bestNode;
     }
 
+    // Clairvoyance-style native BSPathing spatial-grid triangle lookup (SE/AE) with
+    // safe fallback to FindNearestNavNode (for VR or high-altitude aerial positions).
+    inline std::optional<Navigation::NavNodeId> ResolveNavNodeClairvoyance(
+      const RE::TESObjectCELL* cell,
+      const Flight::Vec3&      pos) noexcept
+    {
+      if (!cell) {
+        return std::nullopt;
+      }
+
+      if (!REL::Module::IsVR()) {
+        if (auto* pathing = RE::Pathing::GetSingleton()) {
+          const RE::NiPoint3 niPos{ pos.x, pos.y, pos.z };
+          RE::BSTSmartPointer<RE::BSPathingCell> pathCell{};
+          auto* mutableCell = const_cast<RE::TESObjectCELL*>(cell);
+          auto* worldSpace = cell->GetRuntimeData().worldSpace;
+          if (pathing->GetPathingCell(niPos, mutableCell, worldSpace, pathCell) && pathCell) {
+            RE::BSPathingLocation loc(niPos, pathCell);
+            if (loc.ResolveToClosestNavmeshAndTriangle(pathing->defaultTriangleFilter)) {
+              RE::BSTSmartPointer<RE::BSNavmesh> nav{};
+              std::uint16_t triIndex = 0xFFFFu;
+              if (loc.GetNavMeshAndTriangle(nav, triIndex) && nav) {
+                const std::uint32_t meshId = nav->QNavmeshID();
+                if (meshId != 0 && triIndex < nav->triangles.size()) {
+                  const auto& tri = nav->triangles[triIndex];
+                  if (!tri.triangleFlags.any(RE::BSNavmeshTriangle::TriangleFlag::kDeleted) &&
+                      !IsClosedDoorTriangle(*nav, triIndex)) {
+                    return Navigation::NavNodeId{ meshId, triIndex };
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      return FindNearestNavNode(cell, pos);
+    }
+
     inline std::vector<Flight::Vec3> BuildNavWaypoints(
       const RE::TESObjectCELL*           birdCell,
       const RE::TESObjectCELL*           targetCell,
@@ -283,14 +322,14 @@ export namespace Firebird::ObstacleAvoidance
       const RE::TESObjectREFR*           ignoreShooter,
       const RE::TESObjectREFR*           ignoreTarget)
     {
-      const auto startNode = FindNearestNavNode(birdCell, birdPos);
+      const auto startNode = ResolveNavNodeClairvoyance(birdCell, birdPos);
       if (!startNode) {
         return {};
       }
       const auto* resolvedTargetCell = targetCell ? targetCell : birdCell;
-      auto goalNode = FindNearestNavNode(resolvedTargetCell, targetFeetPos);
+      auto goalNode = ResolveNavNodeClairvoyance(resolvedTargetCell, targetFeetPos);
       if (!goalNode) {
-        goalNode = FindNearestNavNode(resolvedTargetCell, rawAimPoint);
+        goalNode = ResolveNavNodeClairvoyance(resolvedTargetCell, rawAimPoint);
       }
       if (!goalNode) {
         return {};
@@ -335,6 +374,8 @@ export namespace Firebird::ObstacleAvoidance
 
         Navigation::NavTriangleInfo info{};
         info.centroid = (v[0] + v[1] + v[2]) * (1.0f / 3.0f);
+        info.preferred = tri.triangleFlags.any(RE::BSNavmeshTriangle::TriangleFlag::kPreferred);
+        info.hasPortals = true;
 
         static constexpr std::array<RE::BSNavmeshTriangle::TriangleFlag, 3> kEdgeLinkFlags{
           RE::BSNavmeshTriangle::TriangleFlag::kEdge0_Link,
@@ -343,7 +384,9 @@ export namespace Firebird::ObstacleAvoidance
         };
 
         for (std::uint8_t e = 0; e < 3; ++e) {
-          const Flight::Vec3 edgeMid = (v[e] + v[(e + 1) % 3]) * 0.5f;
+          const Flight::Vec3& edgeA = v[e];
+          const Flight::Vec3& edgeB = v[(e + 1) % 3];
+          const Flight::Vec3 edgeMid = (edgeA + edgeB) * 0.5f;
           if (tri.triangleFlags.any(kEdgeLinkFlags[e])) {
             const std::uint16_t extraIdx = tri.triangles[e];
             if (extraIdx < nav->extraEdgeInfo.size()) {
@@ -353,11 +396,14 @@ export namespace Firebird::ObstacleAvoidance
                 edgeType == RE::EDGE_EXTRA_INFO_TYPE::kPortal ||
                 edgeType == RE::EDGE_EXTRA_INFO_TYPE::kEnableDisablePortal;
               if (isPortal && extra.portal.otherMeshID != 0 && extra.portal.triangle != 0xFFFFu) {
-                info.neighbors[info.neighborCount] = Navigation::NavNodeId{
+                const std::uint8_t slot = info.neighborCount;
+                info.neighbors[slot] = Navigation::NavNodeId{
                   extra.portal.otherMeshID,
                   extra.portal.triangle
                 };
-                info.edgeMidpoints[info.neighborCount] = edgeMid;
+                info.edgeMidpoints[slot] = edgeMid;
+                info.portalLeft[slot] = edgeA;
+                info.portalRight[slot] = edgeB;
                 ++info.neighborCount;
               }
             }
@@ -367,8 +413,11 @@ export namespace Firebird::ObstacleAvoidance
               const auto& nb = nav->triangles[nbTri];
               if (!nb.triangleFlags.any(RE::BSNavmeshTriangle::TriangleFlag::kDeleted) &&
                   !IsClosedDoorTriangle(*nav, nbTri)) {
-                info.neighbors[info.neighborCount] = Navigation::NavNodeId{ id.meshId, nbTri };
-                info.edgeMidpoints[info.neighborCount] = edgeMid;
+                const std::uint8_t slot = info.neighborCount;
+                info.neighbors[slot] = Navigation::NavNodeId{ id.meshId, nbTri };
+                info.edgeMidpoints[slot] = edgeMid;
+                info.portalLeft[slot] = edgeA;
+                info.portalRight[slot] = edgeB;
                 ++info.neighborCount;
               }
             }
@@ -378,19 +427,26 @@ export namespace Firebird::ObstacleAvoidance
         return info;
       };
 
+      const std::uint32_t effectiveMaxNodes =
+        (birdCell && birdCell->IsInteriorCell())
+          ? std::max(params.navmeshMaxNodes, 3072u)
+          : params.navmeshMaxNodes;
+      const float funnelMargin = std::clamp(params.clearanceRadius * 0.55f, 18.0f, 44.0f);
+
       auto waypoints = Navigation::FindNavPath(
         *startNode,
         birdPos,
         *goalNode,
         rawAimPoint,
-        params.navmeshMaxNodes,
-        lookupTri);
+        effectiveMaxNodes,
+        lookupTri,
+        funnelMargin);
 
       if (waypoints.size() <= 1) {
         return waypoints;
       }
 
-      // Lift intermediate floor-level portal midpoints to at least `minGroundClearance + 20`,
+      // Lift intermediate floor-level funnel waypoints to at least `minGroundClearance + 20`,
       // clamping cleanly beneath ceilings and door lintels.
       const float desiredLift = std::max(params.navmeshFlightHeight, params.minGroundClearance + 20.0f);
       const float headClearance = std::max(28.0f, params.clearanceRadius * 0.75f);
@@ -563,7 +619,7 @@ export namespace Firebird::ObstacleAvoidance
         return { std::nullopt, false };
       }
     } else if (params.navmeshEnabled && state.repathCooldown <= 0.0f) {
-      // 2. Target is behind a wall/corner: compute/refresh BSNavmesh A* corridor path.
+      // 2. Target is behind a wall/corner: compute/refresh Clairvoyance BSNavmesh A* + Funnel corridor path.
       state.repathCooldown = params.navmeshRepathInterval;
       auto* targetCell = target->GetParentCell();
       auto path = detail::BuildNavWaypoints(

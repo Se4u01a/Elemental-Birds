@@ -320,6 +320,80 @@ namespace
     const auto offPose = levelCtrl.Step(0.05f, 0.0f, 1.0f, false, params);
     Check(Near(offPose.rightInnerRad, 0.0f) && Near(offPose.bodyBankRad, 0.0f), "disabled wing animation outputs neutral pose");
   }
+
+  void TestTargetPriorityCombatAndForwardCone()
+  {
+    // Given an active combat enemy at 1400 u vs a non-combat neutral fox at 280 u straight ahead
+    // Then active combat enemy strictly wins (tier 0 < tier 2)
+    const auto combatEnemy = F::ScoreTargetCandidate(F::TargetCandidateInfo{
+      .distance = 1400.0f,
+      .forwardDot = 0.2f,
+      .inCombat = true,
+      .hostileToCaster = true,
+      .targetingCaster = false
+    });
+    const auto nearbyFox = F::ScoreTargetCandidate(F::TargetCandidateInfo{
+      .distance = 280.0f,
+      .forwardDot = 1.0f,
+      .inCombat = false,
+      .hostileToCaster = false,
+      .targetingCaster = false
+    });
+    Check(combatEnemy.IsBetterThan(nearbyFox), "active combat enemy beats closer non-combat fox");
+
+    // Given an active combat hostile at 1300 u vs an unalerted non-combat hostile at 350 u
+    // Then active combat hostile wins (tier 0 < tier 1)
+    const auto unalertedBandit = F::ScoreTargetCandidate(F::TargetCandidateInfo{
+      .distance = 350.0f,
+      .forwardDot = 1.0f,
+      .inCombat = false,
+      .hostileToCaster = true,
+      .targetingCaster = false
+    });
+    Check(combatEnemy.IsBetterThan(unalertedBandit), "in-combat hostile beats closer unalerted hostile");
+
+    // Within same combat tier: target straight ahead at 900 u beats slightly closer target at 90 deg (650 u) or behind (520 u)
+    const auto forwardCombat = F::ScoreTargetCandidate(F::TargetCandidateInfo{
+      .distance = 900.0f,
+      .forwardDot = 0.99f,
+      .inCombat = true,
+      .hostileToCaster = true,
+      .targetingCaster = false
+    });
+    const auto sideCombat = F::ScoreTargetCandidate(F::TargetCandidateInfo{
+      .distance = 650.0f,
+      .forwardDot = 0.0f,
+      .inCombat = true,
+      .hostileToCaster = true,
+      .targetingCaster = false
+    });
+    const auto behindCombat = F::ScoreTargetCandidate(F::TargetCandidateInfo{
+      .distance = 520.0f,
+      .forwardDot = -0.8f,
+      .inCombat = true,
+      .hostileToCaster = true,
+      .targetingCaster = false
+    });
+    Check(forwardCombat.IsBetterThan(sideCombat), "straight-ahead combat target beats closer 90-deg off-axis target");
+    Check(forwardCombat.IsBetterThan(behindCombat), "straight-ahead combat target beats closer behind target");
+
+    // Point-blank melee hostile at 120 u off-axis still beats distant straight-ahead hostile at 1400 u
+    const auto pointBlankMelee = F::ScoreTargetCandidate(F::TargetCandidateInfo{
+      .distance = 120.0f,
+      .forwardDot = 0.0f,
+      .inCombat = true,
+      .hostileToCaster = true,
+      .targetingCaster = true
+    });
+    const auto farForward = F::ScoreTargetCandidate(F::TargetCandidateInfo{
+      .distance = 1400.0f,
+      .forwardDot = 1.0f,
+      .inCombat = true,
+      .hostileToCaster = true,
+      .targetingCaster = false
+    });
+    Check(pointBlankMelee.IsBetterThan(farForward), "point-blank melee hostile beats distant forward target");
+  }
 }
 
 int main()
@@ -333,6 +407,7 @@ int main()
   TestFireTrailDistanceCadence();
   TestFireTrailOriginAndVariableSpeed();
   TestWingFlapKinematics();
+  TestTargetPriorityCombatAndForwardCone();
 
   if (failures != 0) {
     std::fprintf(stderr, "FlightMathTests: %d failure(s)\n", failures);

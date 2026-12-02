@@ -650,4 +650,58 @@ export namespace Firebird::Flight
     std::uint32_t dropsEmitted_{};
     bool          initialized_{ false };
   };
+
+  // ---- Pure-Domain Target Priority Scoring ----
+  // Prioritizes active combat enemies over non-combat wildlife/neutrals and prefers
+  // targets aligned with the bird's forward flight direction over slightly closer off-axis targets.
+  struct TargetCandidateInfo
+  {
+    float distance{ 0.0f };
+    float forwardDot{ 1.0f };       // [-1, +1] dot(birdForward, dirToTarget)
+    bool  inCombat{ false };
+    bool  hostileToCaster{ false };
+    bool  targetingCaster{ false };
+  };
+
+  struct TargetScore
+  {
+    std::uint8_t tier{ 2 };              // 0 = active hostile in combat, 1 = hostile or in combat, 2 = non-combat neutral
+    float        effectiveDistance{ 1.0e9f };
+
+    [[nodiscard]] constexpr bool IsBetterThan(const TargetScore& other) const noexcept
+    {
+      if (tier != other.tier) {
+        return tier < other.tier;
+      }
+      return effectiveDistance < other.effectiveDistance;
+    }
+  };
+
+  inline TargetScore ScoreTargetCandidate(
+    const TargetCandidateInfo& info,
+    float                      angleWeight = 0.85f) noexcept
+  {
+    TargetScore out{};
+    if (info.inCombat && (info.hostileToCaster || info.targetingCaster)) {
+      out.tier = 0;
+    } else if (info.inCombat || info.hostileToCaster || info.targetingCaster) {
+      out.tier = 1;
+    } else {
+      out.tier = 2;
+    }
+
+    const float safeDist =
+      (std::isfinite(info.distance) && info.distance > 0.0f) ? info.distance : 1.0e6f;
+    const float align =
+      std::isfinite(info.forwardDot) ? std::clamp(info.forwardDot, -1.0f, 1.0f) : 0.0f;
+    const float safeWeight =
+      (std::isfinite(angleWeight) && angleWeight >= 0.0f) ? angleWeight : 0.85f;
+
+    // Soften angular penalty at point-blank melee range so enemies right beside the caster are not ignored.
+    const float meleeBlend = std::clamp(safeDist / 220.0f, 0.25f, 1.0f);
+    const float turnMultiplier = 1.0f + (safeWeight * meleeBlend) * (1.0f - align);
+    const float aggroBonus = info.targetingCaster ? 0.88f : 1.0f;
+    out.effectiveDistance = safeDist * turnMultiplier * aggroBonus;
+    return out;
+  }
 }

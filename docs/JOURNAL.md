@@ -243,3 +243,30 @@
   - `tools/BuildEsp.py` + `content/FirebirdSpell.esp` (6,036 Б, ESL `0x0200`, 24 записи): добавлены `0x01000840..0x01000843` (`Firebird (Smooth)`) и `0x01000850..0x01000853` (`Frost Owl (Smooth)`), все старые FormID `0x800..0x834` не изменены.
   - `config/Firebird/FirebirdSpell.json`: 4 боевых профиля (`0x800`/`0x820` `Stepped`, `0x840`/`0x850` `SmoothPhantom`).
 - **Тесты и доки:** расширены `CoverageTests`, `NavigationTests`, `ConfigTests` (включая проверку боевого `FirebirdSpell.json`), синхронизированы `PLAN.md`, `STATUS.md`, `ARCHITECTURE.md`, `TESTING.md`, `README.md`.
+
+## 2026-12-02 — Этап 7.6: UI-пресеты/частота шлейфа, умный приоритет целей и Clairvoyance-навигация в данжах
+
+### Контекст и факты
+- После ручного прогона Этапа 7.5b пользователь отметил, что `Smooth` вероятно станет основным режимом, и запросил 3 доработки:
+  1. Удобное управление в SKSE Menu Framework для сравнения чистой птицы без Ghost Trails (`enabled = false`) и с меньшим числом силуэтов в секунду;
+  2. Умный захват цели: приоритет врагам в бою (`IsInCombat()`) над мирной дичью (условной лисичкой поблизости) и приоритет целям по прямой траектории полёта (`forwardDot`) над чуть более близкими целями, требующими большого доворота;
+  3. Применение приёмов ванильного «Ясновидения» (`Clairvoyance` / `BSPathing`) для навигации в данжах.
+- По реальным заголовкам `CommonLibSSE-NG` (`RE/P/Pathing.h`, `RE/B/BSPathingLocation.h`, `RE/B/BSPathing.h`, `RE/B/BSNavmesh.h`, `RE/A/Actor.h`) подтверждено:
+  - `BSPathBuilder` не имеет релоцированных конструкторов, но нативный движковый резолвер `RE::Pathing::GetSingleton()` + `GetPathingCell` + `RE::BSPathingLocation::ResolveToClosestNavmeshAndTriangle(defaultTriangleFilter)` + `GetNavMeshAndTriangle` полностью релоцирован на SE/AE (с безопасным fallback на `FindNearestNavNode` для VR и высоколетящих птиц);
+  - `RE::BSNavmesh::QNavmeshID()` (vtable `01`, не-`const`) возвращает `FormID` `RE::NavMesh`, а `BSNavmeshTriangle::TriangleFlag::kPreferred` (`1 << 6`) помечает приоритетные коридоры данжей.
+
+### Что сделано и принятые решения
+- **Умный приоритет целей:**
+  - `src/domain/FlightMath.ixx`: добавлены `TargetCandidateInfo`, `TargetScore` и `ScoreTargetCandidate` (Tier 0: активный враг в бою -> Tier 1: враг или в бою -> Tier 2: неагрессивный нейтрал; угловой штраф по `forwardDot` со смягчением в ближнем бою `< 220 u` и бонусом `0.88x` за агрессию на кастера).
+  - `src/Targeting.ixx` и `src/BirdRuntime.ixx`: `FindTarget` принимает `forwardDir`, сканирует полный `radiusSq` и ранжирует кандидатов через `ScoreTargetCandidate` по `IsInCombat()`, `IsHostileRelation()`, `currentCombatTarget`/`IsAngryWithPlayer()` и `forwardDot`.
+- **Clairvoyance-навигация в данжах:**
+  - `src/domain/Navigation.ixx`: добавлены `NavPortal`, поля `portalLeft`/`portalRight`/`hasPortals`/`preferred` в `NavTriangleInfo`, алгоритм «Воронки» `FunnelSmoothCorridor` с автовыравниванием обхода порталов и отступом `wallMargin` от косяков/стен, а также весовой коэффициент `kPreferredStepFactor = 0.78` (`kHeuristicFactor = 0.75`) в `FindNavPath`.
+  - `src/ObstacleAvoidance.ixx`: добавлен `ResolveNavNodeClairvoyance` (нативный `RE::Pathing` + `BSPathingLocation` на SE/AE с fallback на `FindNearestNavNode`), заполнение `preferred` и 3D-порталов в `lookupTri` и буст бюджета A* до `>= 3072` узлов в интерьерах (`IsInteriorCell()`).
+- **SKSE Menu Framework (`src/SettingsMenu.ixx`):**
+  - На вкладке `Wings & Trails` добавлены 4 быстрых 1-кликовых пресета (`Без шлейфа (0)`, `Smooth (3)`, `Редкий (4/с)`, `Частый (18/с)`), слайдер частоты `Силуэтов в секунду (0.5..40 /с)` (синхронизирован с `interval = 1 / rate`) и расширен диапазон `interval` до `2.00 s`.
+- **Тесты и документация:** добавлены 3 новых BDD-теста в `tests/FlightMathTests.cpp` и `tests/NavigationTests.cpp`, синхронизированы `docs/PLAN.md`, `docs/STATUS.md`, `docs/ARCHITECTURE.md`, `docs/TESTING.md`, `docs/JOURNAL.md` и `README.md`.
+
+### Фактически запущенные проверки
+- `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check` — `EXIT 0` (`[INVARIANT OK]` 44 файла, все 4 набора unit-тестов `FlightMathTests`/`CoverageTests`/`NavigationTests`/`ConfigTests`, `Firebird.dll` Release без предупреждений под `/W4 /WX`, `compile_commands.json`).
+- `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 build -Diagnostics` — `EXIT 0` (диагностическая сборка `FIREBIRD_DIAGNOSTICS` без предупреждений под `/W4 /WX`).
+- `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 build` + `deploy` + `package` — `EXIT 0` (`D:\Games\stb\[F9] Mod Organizer\mods\Firebird` и `dist\Firebird-0.1.0-Release.zip`).

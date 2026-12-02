@@ -169,3 +169,21 @@
   - Все 4 набора нативных unit-тестов (`FlightMathTests`, `CoverageTests`, `NavigationTests`, `ConfigTests`, включая проверку боевого `FirebirdSpell.json` на 4 профиля) проходят с кодом 0;
   - `FirebirdSpell.esp` (24 записи, ESL `0x0200`) проходит `BuildEsp.py --check`, `espscan.py` и `CheckInvariants.py`;
   - `.\tools\Dev.ps1 check` и `.\tools\Dev.ps1 build -Diagnostics` проходят с кодом 0 под `/W4 /WX`.
+
+### 7.6. UI пресеты/частота шлейфа, умный приоритет целей (бой + курс) и Clairvoyance-навигация в данжах
+- **Статус:** `DONE`
+- **Зависимости:** `7.5b`
+- **Цель:**
+  1. Добавить в SKSE Menu Framework удобное управление 3D-шлейфом для быстрого сравнения: быстрые пресеты (`Без шлейфа (0)`, `Smooth (3)`, `Редкий (4/с)`, `Частый (18/с)`), слайдер частоты `Силуэтов в секунду (0.5..40 /с)` в режиме `Stepped` и расширенный диапазон `interval` до `2.0` с;
+  2. Перевести выбор цели на чистую доменную функцию скоринга `ScoreTargetCandidate`: приоритет активным врагам в бою (`IsInCombat()`) над мирными/неагрессивными целями (условной лисичкой поблизости) + приоритет целям по прямой траектории полёта (угловой штраф `forwardDot`) над чуть более близкими целями сбоку/сзади;
+  3. Усилить навигацию в данжах приёмами ванильного «Ясновидения» (`Clairvoyance` / `BSPathing`): нативный движковый резолвер треугольников `RE::Pathing` + `BSPathingLocation` (с fallback на `FindNearestNavNode`), учёт `TriangleFlag::kPreferred` в A*, алгоритм «Воронки» (`FunnelSmoothCorridor`) по реальным портальным рёбрам с отступом от косяков/стен и расширенный бюджет узлов A* в интерьерах.
+- **Изменения:**
+  - `src/domain/FlightMath.ixx`: `TargetCandidateInfo`, `TargetScore` (`tier` 0/1/2 + `effectiveDistance`), `ScoreTargetCandidate` (приоритет боя, угловой штраф `forwardDot` со смягчением в мили `< 220 u`, бонус за агрессию на кастера);
+  - `src/Targeting.ixx` и `src/BirdRuntime.ixx`: передача `forwardDir` в `FindTarget`, полный проход по `radiusSq`, скоринг кандидатов по `IsInCombat()`, `IsHostileRelation()`, `currentCombatTarget`/`IsAngryWithPlayer()` и `forwardDot`;
+  - `src/domain/Navigation.ixx`: `NavPortal`, поля `portalLeft`/`portalRight`/`hasPortals`/`preferred` в `NavTriangleInfo`, алгоритм «Воронки» `FunnelSmoothCorridor` с автовыравниванием обхода порталов и inward-отступом `wallMargin`, весовой коэффициент `kPreferredStepFactor = 0.78` в `FindNavPath`;
+  - `src/ObstacleAvoidance.ixx`: `ResolveNavNodeClairvoyance` через `RE::Pathing::GetSingleton()` + `GetPathingCell` + `BSPathingLocation::ResolveToClosestNavmeshAndTriangle` + `GetNavMeshAndTriangle` (SE/AE с fallback на `FindNearestNavNode`), передача `kPreferred` и 3D-порталов в `FindNavPath`, буст лимита узлов A* до `>= 3072` в интерьерах (`IsInteriorCell()`);
+  - `src/SettingsMenu.ixx`: 4 быстрых пресета 3D-шлейфа в 1 клик, слайдер `Силуэтов в секунду (0.5..40 /с)` (синхронизирован с `interval = 1 / rate`) и расширенный диапазон `interval` (`0.015..2.00 s`);
+  - `tests/FlightMathTests.cpp` и `tests/NavigationTests.cpp`: 3 новых BDD-теста (`TestTargetPriorityCombatAndForwardCone`, `TestClairvoyanceFunnelPullsStraightThroughWideCorridorAndRoundsCorners`, `TestNavMeshPreferredCorridorTakesCenterPath`).
+- **Критерии приёмки:**
+  - `.\tools\Dev.ps1 check` и `.\tools\Dev.ps1 build -Diagnostics` проходят с кодом 0 под `/W4 /WX`, все 4 набора unit-тестов и авто-инварианты зелёные;
+  - Деплой в MO2 и релизный архив обновлены (`deploy` + `package`).

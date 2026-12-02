@@ -334,8 +334,8 @@ export namespace Firebird::SettingsMenu
         }
         Tooltip(
           ru,
-          "Ближайший враг — только враждебные цели; Ближайший актёр — любой живой актёр рядом.",
-          "Nearest Hostile targets enemies only; Nearest Actor targets any living actor.");
+          "Ближайший враг — приоритет врагам в бою и по курсу полёта; Ближайший актёр — любой живой актёр рядом.",
+          "Nearest Hostile prioritizes in-combat enemies along flight cone; Nearest Actor targets any living actor.");
       }
 
       DrawSliderFloat(
@@ -661,7 +661,7 @@ export namespace Firebird::SettingsMenu
       g_menu.api.EndDisabled();
 
       g_menu.api.Spacing();
-      g_menu.api.SeparatorText(Loc(ru, "Поиск проходов по NavMesh (A*)", "NavMesh Corridor Pathing (A*)"));
+      g_menu.api.SeparatorText(Loc(ru, "Поиск проходов по NavMesh (Clairvoyance / A*)", "NavMesh Corridor Pathing (Clairvoyance / A*)"));
 
       if (g_menu.api.Checkbox(
             Loc(ru, "Использовать NavMesh для обхода стен и комнат##navEn", "Enable NavMesh Corridor Routing##navEn"),
@@ -671,8 +671,8 @@ export namespace Firebird::SettingsMenu
       }
       Tooltip(
         ru,
-        "Если враг за стеной или в соседней комнате, прокладывает путь через дверные проёмы и коридоры.",
-        "Routes through doorways and corridors when the target is behind walls.");
+        "Использует нативный поиск BSPathing (как в Ясновидении), приоритетные коридоры и Funnel-сглаживание углов в подземельях.",
+        "Uses native BSPathing lookup (Clairvoyance-style), preferred corridors, and Funnel corner smoothing in dungeons.");
 
       g_menu.api.BeginDisabled(!a.navmeshEnabled);
       DrawSliderFloat(
@@ -705,8 +705,8 @@ export namespace Firebird::SettingsMenu
         ru,
         "Макс. узлов A* за расчёт##navNodes",
         "Max A* Expanded Nodes##navNodes",
-        "Лимит треугольников NavMesh на один поиск пути (больше = находит длиннее коридоры).",
-        "Triangle expansion budget per A* query (higher finds longer dungeon routes).",
+        "Лимит треугольников NavMesh на один поиск пути (в подземельях автоматически повышается минимум до 3072).",
+        "Triangle expansion budget per A* query (automatically boosted to at least 3072 inside dungeon interiors).",
         a.navmeshMaxNodes,
         64,
         4096,
@@ -910,6 +910,41 @@ export namespace Firebird::SettingsMenu
         changed = true;
         commitSave = true;
       }
+      Tooltip(
+        ru,
+        "Снимите галочку или нажмите «Без шлейфа (0)», чтобы увидеть чистую птицу вообще без Ghost Trails.",
+        "Uncheck or click 'No Trail (0)' to preview the bird with zero Ghost Trails.");
+
+      // Quick 1-click A/B presets for comparing no-trail, Smooth, sparse, and dense trails.
+      if (g_menu.api.Button(Loc(ru, "Без шлейфа (0)##gtPresetOff", "No Trail (0)##gtPresetOff"), ImVec2{ 0.0f, 0.0f })) {
+        g.enabled = false;
+        changed = true;
+        commitSave = true;
+      }
+      g_menu.api.SameLine(0.0f, 8.0f);
+      if (g_menu.api.Button(Loc(ru, "Smooth (3)##gtPresetSmooth", "Smooth (3)##gtPresetSmooth"), ImVec2{ 0.0f, 0.0f })) {
+        g.enabled = true;
+        g.mode = Coverage::GhostTrailMode::SmoothPhantom;
+        g.phantomCount = 3;
+        changed = true;
+        commitSave = true;
+      }
+      g_menu.api.SameLine(0.0f, 8.0f);
+      if (g_menu.api.Button(Loc(ru, "Редкий (4/с)##gtPresetSparse", "Sparse (4/s)##gtPresetSparse"), ImVec2{ 0.0f, 0.0f })) {
+        g.enabled = true;
+        g.mode = Coverage::GhostTrailMode::Stepped;
+        g.interval = 0.25f;
+        changed = true;
+        commitSave = true;
+      }
+      g_menu.api.SameLine(0.0f, 8.0f);
+      if (g_menu.api.Button(Loc(ru, "Частый (18/с)##gtPresetDense", "Dense (18/s)##gtPresetDense"), ImVec2{ 0.0f, 0.0f })) {
+        g.enabled = true;
+        g.mode = Coverage::GhostTrailMode::Stepped;
+        g.interval = 0.055f;
+        changed = true;
+        commitSave = true;
+      }
 
       g_menu.api.BeginDisabled(!g.enabled);
       {
@@ -985,15 +1020,35 @@ export namespace Firebird::SettingsMenu
           changed,
           commitSave);
       } else {
+        float ratePerSec = std::clamp(1.0f / std::max(0.015f, g.interval), 0.5f, 40.0f);
+        g_menu.api.SetNextItemWidth(280.0f);
+        if (g_menu.api.SliderFloat(
+              Loc(ru, "Силуэтов в секунду (шт/с)##gtRate", "Silhouettes Per Second (/s)##gtRate"),
+              &ratePerSec,
+              0.5f,
+              40.0f,
+              "%.1f /s",
+              0)) {
+          g.interval = std::clamp(1.0f / std::max(0.5f, ratePerSec), 0.015f, 2.0f);
+          changed = true;
+        }
+        if (g_menu.api.IsItemDeactivatedAfterEdit()) {
+          commitSave = true;
+        }
+        Tooltip(
+          ru,
+          "Частота появления силуэтов в секунду (меньше = реже шлейф; синхронизировано с интервалом).",
+          "Emission rate in silhouettes per second (lower = sparser trail; synced with interval).");
+
         DrawSliderFloat(
           ru,
           "Интервал силуэтов (с)##gtInt",
           "Silhouette Interval (s)##gtInt",
-          "Время между появлением огненных силуэтов позади птицы.",
-          "Interval between emitted fire silhouettes.",
+          "Время между появлением силуэтов позади птицы (больше = реже).",
+          "Interval between emitted silhouettes (higher = sparser).",
           g.interval,
           0.015f,
-          0.50f,
+          2.00f,
           "%.3f s",
           changed,
           commitSave);

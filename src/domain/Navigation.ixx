@@ -676,13 +676,148 @@ export namespace Firebird::Navigation
     return (static_cast<std::uint64_t>(id.meshId) << 16) | static_cast<std::uint64_t>(id.triIndex);
   }
 
+  struct NavPortal
+  {
+    Flight::Vec3 left{};
+    Flight::Vec3 right{};
+  };
+
   struct NavTriangleInfo
   {
     Flight::Vec3                centroid{};
     std::array<NavNodeId, 3>    neighbors{};
     std::array<Flight::Vec3, 3> edgeMidpoints{};
+    std::array<Flight::Vec3, 3> portalLeft{};
+    std::array<Flight::Vec3, 3> portalRight{};
     std::uint8_t                neighborCount{ 0 };
+    bool                        hasPortals{ false };
+    bool                        preferred{ false };
   };
+
+  namespace detail
+  {
+    inline float TriArea2XY(const Flight::Vec3& a, const Flight::Vec3& b, const Flight::Vec3& c) noexcept
+    {
+      return (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+    }
+
+    inline bool SamePointXY(const Flight::Vec3& a, const Flight::Vec3& b) noexcept
+    {
+      const float dx = a.x - b.x;
+      const float dy = a.y - b.y;
+      return (dx * dx + dy * dy) <= 1.0e-2f;
+    }
+  }
+
+  // Clairvoyance / Recast-style Simple Stupid Funnel Algorithm over a sequence of 3D NavMesh portal edges.
+  // Pulls the corridor tight into the shortest smooth path while shrinking each portal inward by `wallMargin`
+  // so wings never clip dungeon walls or doorway jambs.
+  inline std::vector<Flight::Vec3> FunnelSmoothCorridor(
+    const Flight::Vec3&           startPos,
+    const Flight::Vec3&           goalPos,
+    const std::vector<NavPortal>& rawPortals,
+    float                         wallMargin = 28.0f)
+  {
+    if (rawPortals.empty()) {
+      return { goalPos };
+    }
+
+    std::vector<NavPortal> portals;
+    portals.reserve(rawPortals.size() + 2u);
+    portals.push_back(NavPortal{ startPos, startPos });
+
+    Flight::Vec3 prevAnchor = startPos;
+    const float safeMargin = std::max(0.0f, wallMargin);
+    for (const auto& raw : rawPortals) {
+      Flight::Vec3 l = raw.left;
+      Flight::Vec3 r = raw.right;
+      const Flight::Vec3 mid = (l + r) * 0.5f;
+
+      // Guarantee consistent XY left/right winding relative to corridor traversal direction.
+      if (detail::TriArea2XY(prevAnchor, mid, l) < detail::TriArea2XY(prevAnchor, mid, r)) {
+        std::swap(l, r);
+      }
+
+      // Pull portal endpoints inward so the bird keeps wing clearance from wall corners and lintels.
+      const Flight::Vec3 edge = r - l;
+      const float edgeLen = edge.Length();
+      if (edgeLen > 4.0f && safeMargin > 0.0f) {
+        const float shrink = std::min(safeMargin, edgeLen * 0.35f);
+        const Flight::Vec3 unitEdge = edge / edgeLen;
+        l = l + unitEdge * shrink;
+        r = r - unitEdge * shrink;
+      }
+
+      portals.push_back(NavPortal{ l, r });
+      prevAnchor = mid;
+    }
+    portals.push_back(NavPortal{ goalPos, goalPos });
+
+    std::vector<Flight::Vec3> out;
+    out.reserve(portals.size());
+
+    Flight::Vec3 apex = startPos;
+    Flight::Vec3 funnelLeft = startPos;
+    Flight::Vec3 funnelRight = startPos;
+    std::size_t apexIndex = 0;
+    std::size_t leftIndex = 0;
+    std::size_t rightIndex = 0;
+
+    std::size_t safety = 0;
+    const std::size_t maxSteps = portals.size() * 4u + 16u;
+
+    for (std::size_t i = 1; i < portals.size() && safety < maxSteps; ++i, ++safety) {
+      const Flight::Vec3& left = portals[i].left;
+      const Flight::Vec3& right = portals[i].right;
+
+      // Update right vertex
+      if (detail::TriArea2XY(apex, funnelRight, right) >= 0.0f) {
+        if (detail::SamePointXY(apex, funnelRight) || detail::TriArea2XY(apex, funnelLeft, right) < 0.0f) {
+          funnelRight = right;
+          rightIndex = i;
+        } else {
+          // Right crossed over left: emit left corner and restart funnel from it.
+          if (out.empty() || Flight::Distance(out.back(), funnelLeft) > 8.0f) {
+            out.push_back(funnelLeft);
+          }
+          apex = funnelLeft;
+          apexIndex = leftIndex;
+          funnelLeft = apex;
+          funnelRight = apex;
+          leftIndex = apexIndex;
+          rightIndex = apexIndex;
+          i = apexIndex;
+          continue;
+        }
+      }
+
+      // Update left vertex
+      if (detail::TriArea2XY(apex, funnelLeft, left) <= 0.0f) {
+        if (detail::SamePointXY(apex, funnelLeft) || detail::TriArea2XY(apex, funnelRight, left) > 0.0f) {
+          funnelLeft = left;
+          leftIndex = i;
+        } else {
+          // Left crossed over right: emit right corner and restart funnel from it.
+          if (out.empty() || Flight::Distance(out.back(), funnelRight) > 8.0f) {
+            out.push_back(funnelRight);
+          }
+          apex = funnelRight;
+          apexIndex = rightIndex;
+          funnelLeft = apex;
+          funnelRight = apex;
+          leftIndex = apexIndex;
+          rightIndex = apexIndex;
+          i = apexIndex;
+          continue;
+        }
+      }
+    }
+
+    if (out.empty() || Flight::Distance(out.back(), goalPos) > 4.0f) {
+      out.push_back(goalPos);
+    }
+    return out;
+  }
 
   // Simplifies a raw waypoint sequence by removing redundant nearly-collinear or closely spaced points.
   inline std::vector<Flight::Vec3> SimplifyWaypoints(
@@ -734,7 +869,8 @@ export namespace Firebird::Navigation
     NavNodeId           goalNode,
     const Flight::Vec3& goalPos,
     std::uint32_t       maxExpandedNodes,
-    LookupFn&&          lookupFn)
+    LookupFn&&          lookupFn,
+    float               funnelWallMargin = 28.0f)
   {
     if (startNode.meshId == 0 || goalNode.meshId == 0 || maxExpandedNodes == 0) {
       return {};
@@ -760,22 +896,28 @@ export namespace Firebird::Navigation
     {
       NavNodeId    parent{};
       Flight::Vec3 portalMidpoint{};
+      Flight::Vec3 portalLeft{};
+      Flight::Vec3 portalRight{};
       bool         hasParent{ false };
+      bool         hasPortalEdge{ false };
     };
 
     const std::uint64_t startKey = PackNavNodeKey(startNode);
     const std::uint64_t goalKey = PackNavNodeKey(goalNode);
     const float initialDist = Flight::Distance(startPos, goalPos);
 
+    constexpr float kPreferredStepFactor = 0.78f;  // Mirrors Skyrim BSPathing preferredCostFactor
+    constexpr float kHeuristicFactor = 0.75f;      // Strictly <= kPreferredStepFactor to keep A* admissible
+
     std::priority_queue<OpenEntry, std::vector<OpenEntry>, CompareOpen> open;
     std::unordered_map<std::uint64_t, float> bestG;
     std::unordered_map<std::uint64_t, ParentLink> cameFrom;
-    bestG.reserve(std::min<std::size_t>(maxExpandedNodes * 2u, 4096u));
-    cameFrom.reserve(std::min<std::size_t>(maxExpandedNodes * 2u, 4096u));
+    bestG.reserve(std::min<std::size_t>(maxExpandedNodes * 2u, 6144u));
+    cameFrom.reserve(std::min<std::size_t>(maxExpandedNodes * 2u, 6144u));
 
     bestG[startKey] = 0.0f;
-    cameFrom[startKey] = ParentLink{ {}, startPos, false };
-    open.push(OpenEntry{ initialDist, 0.0f, startNode });
+    cameFrom[startKey] = ParentLink{ {}, startPos, startPos, startPos, false, false };
+    open.push(OpenEntry{ initialDist * kHeuristicFactor, 0.0f, startNode });
 
     std::uint32_t expanded = 0;
     bool found = false;
@@ -815,6 +957,7 @@ export namespace Firebird::Navigation
         }
       }
 
+      const float costWeight = triInfo->preferred ? kPreferredStepFactor : 1.0f;
       const std::uint8_t count = std::min<std::uint8_t>(triInfo->neighborCount, 3u);
       for (std::uint8_t e = 0; e < count; ++e) {
         const NavNodeId nextNode = triInfo->neighbors[e];
@@ -823,7 +966,7 @@ export namespace Firebird::Navigation
         }
         const std::uint64_t nextKey = PackNavNodeKey(nextNode);
         const Flight::Vec3 edgeMid = triInfo->edgeMidpoints[e];
-        const float stepCost = std::max(1.0f, Flight::Distance(currEntryPos, edgeMid));
+        const float stepCost = std::max(1.0f, Flight::Distance(currEntryPos, edgeMid)) * costWeight;
         const float tentativeG = current.gScore + stepCost;
 
         const auto prevG = bestG.find(nextKey);
@@ -832,8 +975,15 @@ export namespace Firebird::Navigation
         }
 
         bestG[nextKey] = tentativeG;
-        cameFrom[nextKey] = ParentLink{ current.node, edgeMid, true };
-        const float h = Flight::Distance(edgeMid, goalPos);
+        cameFrom[nextKey] = ParentLink{
+          current.node,
+          edgeMid,
+          triInfo->hasPortals ? triInfo->portalLeft[e] : edgeMid,
+          triInfo->hasPortals ? triInfo->portalRight[e] : edgeMid,
+          true,
+          triInfo->hasPortals
+        };
+        const float h = Flight::Distance(edgeMid, goalPos) * kHeuristicFactor;
         open.push(OpenEntry{ tentativeG + h, tentativeG, nextNode });
       }
     }
@@ -846,10 +996,9 @@ export namespace Firebird::Navigation
       endKey = closestKey;
     }
 
-    std::vector<Flight::Vec3> reversed;
-    if (found) {
-      reversed.push_back(goalPos);
-    }
+    std::vector<Flight::Vec3> reversedMidpoints;
+    std::vector<NavPortal> reversedPortals;
+    bool allHavePortals = true;
 
     std::uint64_t cursor = endKey;
     std::uint32_t safety = 0;
@@ -858,16 +1007,31 @@ export namespace Firebird::Navigation
       if (it == cameFrom.end() || !it->second.hasParent) {
         break;
       }
-      reversed.push_back(it->second.portalMidpoint);
+      reversedMidpoints.push_back(it->second.portalMidpoint);
+      if (it->second.hasPortalEdge) {
+        reversedPortals.push_back(NavPortal{ it->second.portalLeft, it->second.portalRight });
+      } else {
+        allHavePortals = false;
+      }
       cursor = PackNavNodeKey(it->second.parent);
       ++safety;
     }
 
-    if (reversed.empty()) {
-      return {};
+    if (reversedMidpoints.empty()) {
+      return found ? std::vector<Flight::Vec3>{ goalPos } : std::vector<Flight::Vec3>{};
     }
 
-    std::reverse(reversed.begin(), reversed.end());
-    return SimplifyWaypoints(reversed);
+    const Flight::Vec3 finalPos = found ? goalPos : reversedMidpoints.front();
+    if (allHavePortals && !reversedPortals.empty()) {
+      std::reverse(reversedPortals.begin(), reversedPortals.end());
+      const auto smoothed = FunnelSmoothCorridor(startPos, finalPos, reversedPortals, funnelWallMargin);
+      return SimplifyWaypoints(smoothed, 45.0f, 28u);
+    }
+
+    if (found) {
+      reversedMidpoints.insert(reversedMidpoints.begin(), goalPos);
+    }
+    std::reverse(reversedMidpoints.begin(), reversedMidpoints.end());
+    return SimplifyWaypoints(reversedMidpoints);
   }
 }
