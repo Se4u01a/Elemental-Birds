@@ -203,8 +203,8 @@ export namespace Firebird::Flight
   struct FlightParams
   {
     float gravityScale{ 0.0f };
-    float launchDelay{ 0.25f };
-    float launchPitchOffsetDeg{ -18.0f };
+    float launchDelay{ 0.12f };
+    float launchPitchOffsetDeg{ 0.0f };
     float maxFlightTime{ 8.0f };
     float noTargetTimeout{ 3.0f };
     float searchRadius{ 3000.0f };
@@ -276,7 +276,7 @@ export namespace Firebird::Flight
       };
     }
 
-    // Allows close-range melee targets to immediately break out of the upward Launch arc.
+    // Allows close-range melee targets to immediately break out of the Launch phase.
     void EngageHomingEarly() noexcept
     {
       if (phase_ == FlightPhase::Launch) {
@@ -594,10 +594,12 @@ export namespace Firebird::Flight
       initialized_ = true;
     }
 
+    // maxDrops == 0 means unlimited drops for the entire flight while older ground hazards expire naturally.
     FireTrailBatch Advance(const Vec3& currentPosition, float stepDistance, std::uint32_t maxDrops) noexcept
     {
       FireTrailBatch batch{};
-      if (stepDistance <= kEpsilon || maxDrops == 0 || dropsEmitted_ >= maxDrops) {
+      const bool capped = maxDrops > 0u;
+      if (stepDistance <= kEpsilon || (capped && dropsEmitted_ >= maxDrops)) {
         lastPosition_ = currentPosition;
         initialized_ = true;
         return batch;
@@ -617,7 +619,9 @@ export namespace Firebird::Flight
       const float startAccum = accumulatedDistance_;
       accumulatedDistance_ += segmentLength;
 
-      while (accumulatedDistance_ >= stepDistance && dropsEmitted_ < maxDrops && batch.count < kMaxDropsPerStep) {
+      while (accumulatedDistance_ >= stepDistance &&
+             (!capped || dropsEmitted_ < maxDrops) &&
+             batch.count < kMaxDropsPerStep) {
         const float distAlongSegment = stepDistance - startAccum + static_cast<float>(batch.count) * stepDistance;
         const float t = std::clamp(distAlongSegment / segmentLength, 0.0f, 1.0f);
         batch.positions[batch.count++] = lastPosition_ + delta * t;

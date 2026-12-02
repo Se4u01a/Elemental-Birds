@@ -5,8 +5,8 @@
       "casterFilter": "Both",
       "flight": {
         "gravityScale": 0.0,
-        "launchDelay": 0.25,
-        "launchPitchOffsetDeg": -18.0,
+        "launchDelay": 0.12,
+        "launchPitchOffsetDeg": 0.0,
         "maxFlightTime": 8.0,
         "noTargetTimeout": 3.0,
         "targetMode": "NearestHostile",
@@ -21,11 +21,11 @@
         "enabled": true,
         "spell": "FirebirdSpell.esp|0x000810",
         "stepDistance": 140.0,
-        "maxDrops": 24
+        "maxDrops": 0
       },
       "ghostTrail": {
         "enabled": true,
-        "mode": "Stepped",
+        "mode": "SmoothPhantom",
         "interval": 0.055,
         "lifetime": 0.45,
         "poolSlots": 16,
@@ -62,7 +62,7 @@
         "clearanceRadius": 52.0,
         "probeInterval": 0.05,
         "avoidanceTurnBoost": 1.85,
-        "minGroundClearance": 70.0,
+        "minGroundClearance": 100.0,
         "diveDistance": 260.0,
         "navmeshEnabled": true,
         "navmeshFlightHeight": 105.0,
@@ -75,12 +75,12 @@
       }
     },
     {
-      "projectile": "FirebirdSpell.esp|0x000820",
+      "projectile": "FirebirdSpell.esp|0x000860",
       "casterFilter": "Both",
       "flight": {
         "gravityScale": 0.0,
-        "launchDelay": 0.25,
-        "launchPitchOffsetDeg": -18.0,
+        "launchDelay": 0.12,
+        "launchPitchOffsetDeg": 0.0,
         "maxFlightTime": 8.0,
         "noTargetTimeout": 3.0,
         "targetMode": "NearestHostile",
@@ -95,11 +95,11 @@
         "enabled": true,
         "spell": "FirebirdSpell.esp|0x000830",
         "stepDistance": 140.0,
-        "maxDrops": 24
+        "maxDrops": 0
       },
       "ghostTrail": {
         "enabled": true,
-        "mode": "Stepped",
+        "mode": "SmoothPhantom",
         "interval": 0.055,
         "lifetime": 0.45,
         "poolSlots": 16,
@@ -112,80 +112,6 @@
         "startIntensity": 3.5,
         "endIntensity": 0.9,
         "rimPower": 2.2
-      },
-      "wingAnimation": {
-        "enabled": true,
-        "axis": "Y",
-        "frequencyHz": 1.96,
-        "climbFrequencyBoost": 1.35,
-        "innerAmplitudeDeg": 44.0,
-        "outerAmplitudeDeg": 28.0,
-        "outerBiasDeg": 8.0,
-        "outerPhaseLagDeg": 42.0,
-        "glideDivePitchDeg": 38.0,
-        "bankMaxDeg": 35.0,
-        "bodyNode": "OwlBody",
-        "leftInnerNode": "OwlWingLInner",
-        "leftOuterNode": "OwlWingLOuter",
-        "rightInnerNode": "OwlWingRInner",
-        "rightOuterNode": "OwlWingROuter"
-      },
-      "avoidance": {
-        "enabled": true,
-        "probeDistance": 420.0,
-        "clearanceRadius": 52.0,
-        "probeInterval": 0.05,
-        "avoidanceTurnBoost": 1.85,
-        "minGroundClearance": 70.0,
-        "diveDistance": 260.0,
-        "navmeshEnabled": true,
-        "navmeshFlightHeight": 105.0,
-        "navmeshRepathInterval": 0.30,
-        "navmeshMaxNodes": 1536,
-        "verticalVaultEnabled": true,
-        "vaultMinCeiling": 170.0,
-        "dubinsOvershootEnabled": true,
-        "dubinsTurnMargin": 1.05
-      }
-    },
-    {
-      "projectile": "FirebirdSpell.esp|0x000840",
-      "casterFilter": "Both",
-      "flight": {
-        "gravityScale": 0.0,
-        "launchDelay": 0.25,
-        "launchPitchOffsetDeg": -18.0,
-        "maxFlightTime": 8.0,
-        "noTargetTimeout": 3.0,
-        "targetMode": "NearestHostile",
-        "searchRadius": 3000.0,
-        "turnRateDegPerSec": 240.0,
-        "accelerateToSpeed": 1400.0,
-        "meleeEngageDistance": 360.0,
-        "meleeTurnMultiplier": 2.5,
-        "meleeMinSpeed": 650.0
-      },
-      "fireTrail": {
-        "enabled": true,
-        "spell": "FirebirdSpell.esp|0x000810",
-        "stepDistance": 140.0,
-        "maxDrops": 24
-      },
-      "ghostTrail": {
-        "enabled": true,
-        "mode": "SmoothPhantom",
-        "interval": 0.055,
-        "lifetime": 0.45,
-        "poolSlots": 12,
-        "phantomCount": 3,
-        "phantomBaseDelay": 0.045,
-        "phantomDelayStep": 0.050,
-        "phantomFadeOut": 0.30,
-        "startColor": [1.0, 0.85, 0.25, 0.65],
-        "endColor": [0.9, 0.12, 0.02, 0.0],
-        "startIntensity": 3.5,
-        "endIntensity": 0.8,
-        "rimPower": 2.0
       },
       "wingAnimation": {
         "enabled": true,
@@ -210,7 +136,7 @@
         "clearanceRadius": 52.0,
         "probeInterval": 0.05,
         "avoidanceTurnBoost": 1.85,
-        "minGroundClearance": 70.0,
+        "minGroundClearance": 100.0,
         "diveDistance": 260.0,
         "navmeshEnabled": true,
         "navmeshFlightHeight": 105.0,
@@ -223,12 +149,12 @@
       }
     },
     {
-      "projectile": "FirebirdSpell.esp|0x000850",
+      "projectile": "FirebirdSpell.esp|0x000870",
       "casterFilter": "Both",
       "flight": {
         "gravityScale": 0.0,
-        "launchDelay": 0.25,
-        "launchPitchOffsetDeg": -18.0,
+        "launchDelay": 0.12,
+        "launchPitchOffsetDeg": 0.0,
         "maxFlightTime": 8.0,
         "noTargetTimeout": 3.0,
         "targetMode": "NearestHostile",
@@ -241,42 +167,42 @@
       },
       "fireTrail": {
         "enabled": true,
-        "spell": "FirebirdSpell.esp|0x000830",
+        "spell": "FirebirdSpell.esp|0x000880",
         "stepDistance": 140.0,
-        "maxDrops": 24
+        "maxDrops": 0
       },
       "ghostTrail": {
         "enabled": true,
         "mode": "SmoothPhantom",
         "interval": 0.055,
         "lifetime": 0.45,
-        "poolSlots": 12,
+        "poolSlots": 16,
         "phantomCount": 3,
         "phantomBaseDelay": 0.045,
         "phantomDelayStep": 0.050,
         "phantomFadeOut": 0.30,
-        "startColor": [0.75, 0.95, 1.0, 0.70],
-        "endColor": [0.08, 0.30, 0.95, 0.0],
-        "startIntensity": 3.5,
-        "endIntensity": 0.9,
-        "rimPower": 2.2
+        "startColor": [0.78, 0.90, 1.0, 0.72],
+        "endColor": [0.32, 0.14, 0.95, 0.0],
+        "startIntensity": 3.8,
+        "endIntensity": 0.95,
+        "rimPower": 2.4
       },
       "wingAnimation": {
         "enabled": true,
         "axis": "Y",
         "frequencyHz": 1.96,
         "climbFrequencyBoost": 1.35,
-        "innerAmplitudeDeg": 44.0,
-        "outerAmplitudeDeg": 28.0,
-        "outerBiasDeg": 8.0,
+        "innerAmplitudeDeg": 50.0,
+        "outerAmplitudeDeg": 32.0,
+        "outerBiasDeg": 10.0,
         "outerPhaseLagDeg": 42.0,
         "glideDivePitchDeg": 38.0,
         "bankMaxDeg": 35.0,
-        "bodyNode": "OwlBody",
-        "leftInnerNode": "OwlWingLInner",
-        "leftOuterNode": "OwlWingLOuter",
-        "rightInnerNode": "OwlWingRInner",
-        "rightOuterNode": "OwlWingROuter"
+        "bodyNode": "BirdOPreyBody01",
+        "leftInnerNode": "bopWingL05",
+        "leftOuterNode": "bopWingL06",
+        "rightInnerNode": "bopWingR05",
+        "rightOuterNode": "bopWingR06"
       },
       "avoidance": {
         "enabled": true,
@@ -284,7 +210,7 @@
         "clearanceRadius": 52.0,
         "probeInterval": 0.05,
         "avoidanceTurnBoost": 1.85,
-        "minGroundClearance": 70.0,
+        "minGroundClearance": 100.0,
         "diveDistance": 260.0,
         "navmeshEnabled": true,
         "navmeshFlightHeight": 105.0,

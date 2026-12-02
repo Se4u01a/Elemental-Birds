@@ -1047,6 +1047,16 @@ export namespace Firebird::Silhouettes
       scratchNodes_.clear();
     }
 
+    void DetachPhantomsForBird(std::uint32_t birdHandle) noexcept
+    {
+      if (const auto it = phantoms_.find(birdHandle); it != phantoms_.end()) {
+        if (const auto poolIt = pools_.find(it->second.baseProjectileId); poolIt != pools_.end()) {
+          poolIt->second.DetachPhantomsForBird(birdHandle);
+        }
+        phantoms_.erase(it);
+      }
+    }
+
     void Tick(double now, float idlePoolSeconds)
     {
       // Advance smooth phantom records: active birds will refresh `updatedThisFrame` in EmitGhostTrails;

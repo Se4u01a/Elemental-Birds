@@ -1,6 +1,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <optional>
 #include <string_view>
 #include <unordered_map>
@@ -157,7 +158,7 @@ namespace
     Check(enforced, "low ground altitude far from target enforces ground clearance");
     Check(lifted.z > 0.25f, "ground clearance pulls bird upward above 1 m");
 
-    // Near buffer band (85 u, between 70 and 101.5 u): levels out smoothly
+    // Near buffer band (85 u, between 70 and 91 u): levels out smoothly
     bool bufferEnforced = false;
     const auto leveled = Nav::ApplyGroundClearance(divingDir, 85.0f, 800.0f, true, params, bufferEnforced);
     Check(bufferEnforced && leveled.z >= 0.0f, "soft band prevents diving below 1 m");
@@ -171,6 +172,45 @@ namespace
     bool blockedDiveEnforced = false;
     const auto blockedLift = Nav::ApplyGroundClearance(divingDir, 40.0f, 180.0f, false, params, blockedDiveEnforced);
     Check(blockedDiveEnforced && blockedLift.z > 0.25f, "keeps 1 m clearance if LOS is blocked even at close distance");
+  }
+
+  void TestCruiseAltitudeHoldAndSkywardCast()
+  {
+    // Skyward cast detection threshold (~21.7 deg, z >= 0.37)
+    Check(!Nav::IsSkywardCast(Flight::Vec3{ 0.0f, 1.0f, 0.0f }), "horizontal cast is not skyward");
+    Check(!Nav::IsSkywardCast(Flight::Vec3{ 0.0f, 0.96f, 0.28f }.Normalized().value()), "shallow 16-deg cast is not skyward");
+    Check(Nav::IsSkywardCast(Flight::Vec3{ 0.0f, 0.85f, 0.52f }.Normalized().value()), "31-deg upward cast is classified skyward");
+
+    Nav::AvoidanceParams params{};
+    params.minGroundClearance = 100.0f;
+    params.diveDistance = 260.0f;
+
+    // 1. Normal cast drifting upward inside cruise band (112 u) without target -> leveled to z = 0
+    const Flight::Vec3 gentleClimb = Flight::Vec3{ 0.0f, 0.98f, 0.18f }.Normalized().value();
+    bool bandEnforced = false;
+    const auto flattened = Nav::ApplyGroundClearance(
+      gentleClimb, 112.0f, std::numeric_limits<float>::infinity(), false, params, bandEnforced, false, false);
+    Check(bandEnforced && std::abs(flattened.z) < 0.02f, "normal cast damps unsolicited upward drift inside cruise band");
+
+    // 2. Normal cast above cruise altitude (260 u) -> settles gently back down toward 100 u
+    bool highEnforced = false;
+    const auto settled = Nav::ApplyGroundClearance(
+      Flight::Vec3{ 0.0f, 1.0f, 0.0f }, 260.0f, std::numeric_limits<float>::infinity(), false, params, highEnforced, false, false);
+    Check(highEnforced && settled.z < -0.10f, "normal cast above configured height descends smoothly toward cruise altitude");
+
+    // 3. Skyward cast above cruise altitude (260 u) climbing into the sky -> NOT pulled down
+    const Flight::Vec3 skyClimb = Flight::Vec3{ 0.0f, 0.80f, 0.60f }.Normalized().value();
+    bool skyEnforced = true;
+    const auto skyFree = Nav::ApplyGroundClearance(
+      skyClimb, 260.0f, std::numeric_limits<float>::infinity(), false, params, skyEnforced, true, false);
+    Check(!skyEnforced && skyFree.z > 0.55f, "skyward cast flies freely into the sky without being pulled down");
+
+    // 4. Normal cast chasing an elevated locked target (e.g. dragon/archer on balcony) -> allowed to climb
+    const Flight::Vec3 climbToTarget = Flight::Vec3{ 0.0f, 0.88f, 0.45f }.Normalized().value();
+    bool elevatedEnforced = true;
+    const auto chaseUp = Nav::ApplyGroundClearance(
+      climbToTarget, 220.0f, 900.0f, true, params, elevatedEnforced, false, true);
+    Check(!elevatedEnforced && chaseUp.z > 0.40f, "normal cast may climb when actively chasing an elevated locked target");
   }
 
   void TestNavMeshLShapedCorridorPath()
@@ -546,6 +586,7 @@ int main()
   TestSymmetricPillarDoesNotOscillate();
   TestLowWallClimbsOver();
   TestGroundClearancePriorityAndTerminalDive();
+  TestCruiseAltitudeHoldAndSkywardCast();
   TestNavMeshLShapedCorridorPath();
   TestNavMeshCrossMeshPortal();
   TestNavMeshUnreachableBoundedAndPartialProgress();

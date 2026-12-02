@@ -53,6 +53,11 @@ namespace
 
   void TestLaunchPhaseAndPitchOffset()
   {
+    // Default FlightParams must fly level on launch (no unsolicited climb)
+    const F::FlightParams defaultParams{};
+    Check(Near(defaultParams.launchPitchOffsetDeg, 0.0f), "default launchPitchOffsetDeg is 0.0 (level cast)");
+    Check(Near(defaultParams.launchDelay, 0.12f), "default launchDelay is 0.12s");
+
     // Given a horizontal launch along +Y with launchPitchOffsetDeg = -18 and launchDelay = 0.25s
     // When initialized and stepped for 0.10s
     // Then velocity pitches upward (+Z > 0) and phase stays Launch without homing turn
@@ -238,6 +243,16 @@ namespace
 
     const auto b5 = tracker.Advance({ 0.0f, 2000.0f, 0.0f }, 140.0f, 5);
     Check(b5.count == 0 && tracker.DropsEmitted() == 5, "no further drops emitted after maxDrops reached");
+
+    // maxDrops == 0 means unlimited continuous trail over the entire flight
+    F::FireTrailTracker unlimited;
+    unlimited.Reset({ 0.0f, 0.0f, 0.0f });
+    std::size_t emitted = 0;
+    for (int i = 1; i <= 50; ++i) {
+      emitted += unlimited.Advance({ 0.0f, static_cast<float>(i) * 100.0f, 0.0f }, 140.0f, 0).count;
+    }
+    Check(emitted == 35 && unlimited.DropsEmitted() == 35,
+      "maxDrops=0 emits continuous trail past legacy 24-drop limit (5000 u / 140 u = 35 drops)");
   }
 
   void TestFireTrailOriginAndVariableSpeed()

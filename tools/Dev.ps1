@@ -131,6 +131,18 @@ function Run-Deploy {
     }
     Copy-ContentAssets -TargetRoot $DeployDir
 
+    $archivedAssets = @(
+        "meshes\Firebird\FrostOwl.nif",
+        "textures\Firebird\FrostOwl.dds",
+        "textures\Firebird\FrostOwl_n.dds"
+    )
+    foreach ($relAsset in $archivedAssets) {
+        $stalePath = Join-Path $DeployDir $relAsset
+        if (Test-Path -LiteralPath $stalePath) {
+            Remove-Item -LiteralPath $stalePath -Force
+        }
+    }
+
     Write-Host "Deployed Firebird to: $DeployDir"
 }
 

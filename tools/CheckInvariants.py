@@ -21,6 +21,7 @@ SKIP_FILES = {
 SKIP_DIRS = {
     ".git",
     ".xmake",
+    "archive",
     "build",
     "dist",
     "__pycache__",
@@ -272,7 +273,7 @@ def check_esp_and_formid_sync(errors: list[str]) -> None:
     # Run SkyrimTools espscan.py when available in the local environment.
     if SKYRIM_TOOLS_ESPSCAN.is_file():
         found_edids: set[str] = set()
-        for prefix in ("Firebird", "FrostOwl"):
+        for prefix in ("Firebird", "FrostBird", "LightningBird"):
             proc = subprocess.run(
                 [sys.executable, str(SKYRIM_TOOLS_ESPSCAN), str(esp_path), "text", prefix],
                 capture_output=True,
@@ -289,50 +290,39 @@ def check_esp_and_formid_sync(errors: list[str]) -> None:
                 errors.append(f"espscan.py did not find expected record '{edid}' in FirebirdSpell.esp")
 
 
-def check_hawk_nif(errors: list[str]) -> None:
-    nif_path = ROOT / "content" / "meshes" / "Firebird" / "FirebirdHawk.nif"
+def check_hawk_nifs(errors: list[str]) -> None:
     build_nif = load_module("BuildHawkNif.py", "firebird_build_hawk_nif")
     if build_nif is None:
         errors.append("Cannot import tools/BuildHawkNif.py")
         return
-    if not nif_path.is_file():
-        errors.append("Missing content/meshes/Firebird/FirebirdHawk.nif (run 'python tools/BuildHawkNif.py')")
-        return
-    actual = nif_path.read_bytes()
-    for err in build_nif.verify_nif_blob(actual):
-        errors.append(err)
-    if build_nif.DEFAULT_BSA.is_file():
-        expected = build_nif.build_hawk_nif(build_nif.DEFAULT_BSA)
-        if actual != expected:
+
+    src_parsed = (
+        build_nif.parse_nif(build_nif.read_file_from_bsa(build_nif.DEFAULT_BSA, build_nif.SOURCE_NIF_PATH))
+        if build_nif.DEFAULT_BSA.is_file()
+        else None
+    )
+
+    for variant in build_nif.HAWK_VARIANTS:
+        nif_path = ROOT / "content" / "meshes" / "Firebird" / variant.filename
+        if not nif_path.is_file():
             errors.append(
-                f"content/meshes/Firebird/FirebirdHawk.nif is out of sync with tools/BuildHawkNif.py "
-                f"({len(actual)} vs {len(expected)} bytes)"
+                f"Missing content/meshes/Firebird/{variant.filename} (run 'python tools/BuildHawkNif.py')"
             )
-
-
-def check_owl_nif_and_textures(errors: list[str]) -> None:
-    nif_path = ROOT / "content" / "meshes" / "Firebird" / "FrostOwl.nif"
-    build_owl = load_module("BuildOwlNif.py", "firebird_build_owl_nif")
-    if build_owl is None:
-        errors.append("Cannot import tools/BuildOwlNif.py")
-        return
-    if not nif_path.is_file():
-        errors.append("Missing content/meshes/Firebird/FrostOwl.nif (run 'python tools/BuildOwlNif.py')")
-    else:
+            continue
         actual = nif_path.read_bytes()
-        for err in build_owl.verify_owl_nif_blob(actual):
+        for err in build_nif.verify_nif_blob(actual, variant):
             errors.append(err)
-        if build_owl.DEFAULT_SRC_NIF.is_file():
-            expected = build_owl.build_owl_nif(build_owl.DEFAULT_SRC_NIF)
+        if src_parsed is not None:
+            expected = build_nif.build_hawk_variant_nif(
+                variant,
+                bsa_path=build_nif.DEFAULT_BSA,
+                src_nif_parsed=src_parsed,
+            )
             if actual != expected:
                 errors.append(
-                    f"content/meshes/Firebird/FrostOwl.nif is out of sync with tools/BuildOwlNif.py "
+                    f"content/meshes/Firebird/{variant.filename} is out of sync with tools/BuildHawkNif.py "
                     f"({len(actual)} vs {len(expected)} bytes)"
                 )
-    for err in build_owl.verify_dds_file(build_owl.DEFAULT_OUT_DIFFUSE):
-        errors.append(err)
-    for err in build_owl.verify_dds_file(build_owl.DEFAULT_OUT_NORMAL):
-        errors.append(err)
 
 
 def check_xmake_version(errors: list[str]) -> None:
@@ -353,8 +343,7 @@ def main() -> int:
     check_encoding_and_eol(files, errors)
     check_configs(errors)
     check_esp_and_formid_sync(errors)
-    check_hawk_nif(errors)
-    check_owl_nif_and_textures(errors)
+    check_hawk_nifs(errors)
     check_xmake_version(errors)
 
     if errors:
@@ -364,7 +353,7 @@ def main() -> int:
 
     print(
         f"[INVARIANT OK] Checked {len(files)} files: domain isolation, UTF-8/EOL, PS5.1 ASCII, "
-        f"configs, ESP/FormID sync, FirebirdHawk.nif, FrostOwl.nif/DDS, xmake version"
+        f"configs, ESP/FormID sync, Firebird/FrostBird/LightningBird hawk NIFs, xmake version"
     )
     return 0
 

@@ -107,7 +107,7 @@
 
 ---
 
-## Этап 7 — Динамический полёт: взмахи крыльев, облёт препятствий, SKSE Menu и Frost Owl
+## Этап 7 — Динамический полёт: взмахи крыльев, облёт препятствий, SKSE Menu и стихийные ястребы
 
 ### 7.1. Анимация взмахов крыльев (`FirebirdHawk.nif` + процедурный аниматор в C++)
 - **Статус:** `DONE`
@@ -125,65 +125,42 @@
 - **Цель:** устранить сбои поиска пути и ближнего боя, автоматически убирать снаряд через 3 с без цели, удерживать высоту не ниже 1 м над землёй до финального пикирования, замедлить взмахи крыльев на 30% (`1.96` Гц) и добавить живые настройки мода в SKSE Menu Framework с сохранением в JSON/INI.
 
 ### 7.4. Ледяное заклинание «Frost Owl» (анимированная сова из Barn Owls, SSE NIF, ледяная полоса и 3D-шлейф)
-- **Статус:** `DONE`
+- **Статус:** `DONE` (архивировано в `archive/owl/` на этапе `7.7`)
 - **Зависимости:** `7.3`
-- **Цель:** добавить ледяной аналог заклинания `Firebird` на базе меша совы из локального ассета `barn owls` (`owl1go.nif` + `owl.dds`/`owl_n.dds`): конвертировать LE-меш (`user2=83`) в нативный скиновый SSE `BSTriShape` (`user=12, user2=100`, симметричные плавные веса крыльев, иерархические суставы `OwlBody -> OwlWingLInner -> OwlWingLOuter` / `OwlWingRInner -> OwlWingROuter`, морозная палитра текстур и свечение), добавить набор ледяных записей `0x01000820..0x01000834` в `FirebirdSpell.esp` (без изменения существующих FormID `0x800..0x814`), подключить профиль в `config/Firebird/FirebirdSpell.json` (ледяной градиент 3D-шлейфа, ледяной наземный след `FrostBarrier01.nif` + `HazardWallofFrostSpell`, облёт препятствий, таймаут 3 с, высота ≥ 1 м, крылья `1.96` Гц) и обеспечить автоматическую доставку текстур в `Dev.ps1` и проверку в `CheckInvariants.py`.
-- **Изменения:**
-  - `tools/BuildOwlNif.py` (`--check`): детерминированный конвертер LE `owl1go.nif` + DXT5-текстур в автономные `content/meshes/Firebird/FrostOwl.nif` (SSE `user2=100`, скиновый `BSTriShape` с `NiSkinInstance`/`NiSkinData`/`NiSkinPartition` + жёсткие светящиеся глаза `BSTriShape`), `content/textures/Firebird/FrostOwl.dds` (1024×1024 DXT5 с ледяным перекрасом) и `content/textures/Firebird/FrostOwl_n.dds` (1024×1024 DXT5);
-  - `tools/BuildEsp.py` и `content/FirebirdSpell.esp`: добавлены 9 ледяных записей (`FrostOwlProj` `0x820`, `FrostOwlExplosion` `0x821` `Magic\ExplosionFrost01.nif`, `FrostOwlEffect` `0x822` `DualValueModifier` Health+Stamina / `MagicDamageFrost` / `FrostResist=43`, `FrostOwlSpell` `0x823`, `FrostOwlTrailSpell` `0x830` .. `FrostOwlTrailHazard` `0x834` `Magic\FrostBarrier01.nif` + `HazardWallofFrostSpell` + `MAGFrostWallNodeLP`);
-  - `config/Firebird/FirebirdSpell.json`: добавлен профиль `FirebirdSpell.esp|0x000820` с ледяным шлейфом, узлами `OwlBody`/`OwlWing*`, облётом препятствий и `FrostOwlTrailSpell`;
-  - `tools/CheckInvariants.py`, `tools/Dev.ps1`, `tests/ConfigTests.cpp`: авто-инвариант для `FrostOwl.nif`/DDS и всех 18 записей ESP, деплой/упаковка `content/textures/`, мульти-профильный round-trip тест.
-- **Критерии приёмки:**
-  - `FrostOwl.nif` валиден как нативный SSE NIF (`user=12, user2=100`, ноль LE `NiTriShape`/`NiPathInterpolator`/`bhkCollisionObject`, скиновый `BSTriShape` с 5 иерархическими костями, автономные текстуры `textures\Firebird\FrostOwl*.dds`);
-  - `FirebirdSpell.esp` сохраняет без изменений все FormID `Firebird*` (`0x800..0x814`), проходит `BuildEsp.py --check` и `espscan.py` по всем 18 записям;
-  - `.\tools\Dev.ps1 check` и `.\tools\Dev.ps1 build -Diagnostics` проходят с кодом 0, а `deploy` и `package` включают меши и текстуры совы;
-  - в SKSE Menu Framework отображаются оба профиля (`Firebird` и `Frost Owl`) без изменений C++-кода.
+- **Цель:** добавить ледяной аналог заклинания `Firebird` на базе меша совы из локального ассета `barn owls` (`owl1go.nif` + `owl.dds`/`owl_n.dds`) с конвертацией в нативный скиновый SSE `BSTriShape`, морозной полосой и профилем в JSON.
 
 ### 7.5a. Полировка морозных эффектов «Frost Owl» (чистый морозный наземный след без сосулек + шлейф мороза на сове)
 - **Статус:** `DONE`
 - **Зависимости:** `7.4`
-- **Цель:** заменить наземный след из сосулек (`Magic\FrostBarrier01.nif`) на чистый морозный туман с искрами без торчащих ледяных шипов (`Magic\IceHazard01.nif` -> `AddOnNode26` `MPSFrostHazard.nif`) и добавить самой сове характерный для ванильных заклинаний холода морозный шлейф (`BSValueNode` `AddOnNode15` `MPSFrostMistTrail01.nif` + `AddOnNode18` `MPSFrostMAGIceSpray.nif`, `BSXFlags = 0x11`), безопасно отсекая клонированные `BSValueNode` в `SilhouettePool`.
-- **Изменения:**
-  - `tools/BuildEsp.py` и `content/FirebirdSpell.esp`: `FrostOwlTrailHazard` (`0x01000834`) переведён с `Magic\FrostBarrier01.nif` на `Magic\IceHazard01.nif` (чистый морозный туман + искры, нулевой `OBND` по образцу ванильного `HAZD 0x000130F5 IceHazard01`);
-  - `tools/BuildOwlNif.py` и `content/meshes/Firebird/FrostOwl.nif`: `BSXFlags` обновлён на `0x00000011` (`kAnimated | kAddon`), к корню `FrostOwl` добавлены два ванильных `BSValueNode` (`AddOnNode15` и `AddOnNode18` с проверенными матрицами из `iceprojectile01.nif`), усилена валидация `--check`;
-  - `src/SilhouettePool.ixx`: в `ProjectilePool::Grow` клонированные `RE::BSValueNode` скрываются и отсоединяются от клонированного графа `ghost.root`, чтобы 3D-силуэты шлейфа не дублировали `BSMasterParticleSystem`-эмиттеры.
-- **Критерии приёмки:**
-  - `FrostOwl.nif` содержит `BSXFlags = 0x11` и ровно 2 `BSValueNode` (`AddOnNode15`, `AddOnNode18`), проходит `BuildOwlNif.py --check`;
-  - `FirebirdSpell.esp` содержит `MODL = Magic\IceHazard01.nif` в `0x01000834`, проходит `BuildEsp.py --check` и `espscan.py`;
-  - `.\tools\Dev.ps1 check` проходит с кодом 0 (нуль предупреждений `/W4 /WX`, все авто-инварианты и 4 набора тестов).
+- **Цель:** заменить наземный след из сосулек (`Magic\FrostBarrier01.nif`) на чистый морозный туман с искрами (`Magic\IceHazard01.nif`) и добавить ванильные `BSValueNode` (`AddOnNode15` + `AddOnNode18`) с безопасным отсечением в `SilhouettePool`.
 
 ### 7.5b. Плавные фантомы-эхо (в духе `Dreamsleeve`), 2-е варианты заклинаний и математический облёт (Vertical Vault + Dubins Overshoot)
 - **Статус:** `DONE`
 - **Зависимости:** `7.5a`
-- **Цель:** реализовать второй режим 3D-шлейфа — непрерывные плавные фантомы-эхо с кольцевым буфером поз и покадровой интерполяцией (`lerp`/`slerp`, консервативные bounds, `previousWorld` без строба TAA, мягкое рождение и пост-ударное растворение), добавить 2-е игровые заклинания (`Firebird (Smooth)` и `Frost Owl (Smooth)`) и усилить математику облёта препятствий двумя слоями: потолочным перелётом (**Vertical Vault**) при свободном потолке и кинематическим **Dubins Overshoot & Re-Entry** по радиусу разворота $R_{\min} = v / \omega_{\max}$.
-- **Изменения:**
-  - `src/domain/Coverage.ixx`: `GhostTrailMode` (`Stepped` / `SmoothPhantom`), `PoseQuat` (`Mat3ToQuat` по Шепперду, `QuatToMat3`, shortest-arc `SlerpQuat`), `CoverBound`, `PoseSample`, `InterpolatePose`, кольцевой буфер `PoseHistory`, `EchoBirthRamp`, `SampleSmoothPhantomLook`;
-  - `src/domain/Navigation.ixx`: `AvoidanceManeuver`, `VerticalVaultProbe`, `ComputeTurnRadius`, `IsInsideTurningCircle`, `EvaluateVerticalVault`, `EvaluateDubinsOvershoot`, интеграция в `EvaluateContextSteering` + turn-radius padding углов;
-  - `src/domain/Config.ixx`: поля `ghostTrail.{mode,phantomCount,phantomBaseDelay,phantomDelayStep,phantomFadeOut}` и `avoidance.{verticalVaultEnabled,vaultMinCeiling,dubinsOvershootEnabled,dubinsTurnMargin}` с парсингом, валидацией и сериализацией;
-  - `src/SilhouettePool.ixx`: `PhantomOwner`, `GhostSlot::ApplyInterpolatedPose`, `PhantomTrailRecord`, `UpdateSmoothPhantom` и пост-ударное долетание/затухание в `Tick`;
-  - `src/ObstacleAvoidance.ixx` и `src/BirdRuntime.ixx`: 3 лёгких луча Vertical Vault под единым `BSReadLockGuard`, передача `turnRateDegPerSec`, ветвление `SmoothPhantom` (каждый кадр без `GhostCadence`) vs `Stepped`;
-  - `src/SettingsMenu.ixx`: секция `Vertical Vault & Dubins Overshoot` и переключатель `Stepped` / `SmoothPhantom` с ползунками фантомов в SKSE Menu Framework;
-  - `tools/BuildEsp.py` + `content/FirebirdSpell.esp` (24 записи, ESL `0x0200`): добавлены `FirebirdSmoothProj`/`Effect`/`Spell` (`0x01000840..0x01000843`, «Firebird (Smooth)») и `FrostOwlSmoothProj`/`Effect`/`Spell` (`0x01000850..0x01000853`, «Frost Owl (Smooth)») без изменения `0x800..0x834`;
-  - `config/Firebird/FirebirdSpell.json` + unit-тесты (`CoverageTests`, `NavigationTests`, `ConfigTests`).
-- **Критерии приёмки:**
-  - Все 4 набора нативных unit-тестов (`FlightMathTests`, `CoverageTests`, `NavigationTests`, `ConfigTests`, включая проверку боевого `FirebirdSpell.json` на 4 профиля) проходят с кодом 0;
-  - `FirebirdSpell.esp` (24 записи, ESL `0x0200`) проходит `BuildEsp.py --check`, `espscan.py` и `CheckInvariants.py`;
-  - `.\tools\Dev.ps1 check` и `.\tools\Dev.ps1 build -Diagnostics` проходят с кодом 0 под `/W4 /WX`.
+- **Цель:** реализовать второй режим 3D-шлейфа — непрерывные плавные фантомы-эхо с кольцевым буфером поз и покадровой интерполяцией (`lerp`/`slerp`, консервативные bounds, `previousWorld` без строба TAA, мягкое рождение и пост-ударное растворение), и усилить математику облёта препятствий двумя слоями: потолочным перелётом (**Vertical Vault**) и кинематическим **Dubins Overshoot & Re-Entry** по радиусу разворота $R_{\min} = v / \omega_{\max}$.
 
 ### 7.6. UI пресеты/частота шлейфа, умный приоритет целей (бой + курс) и Clairvoyance-навигация в данжах
 - **Статус:** `DONE`
 - **Зависимости:** `7.5b`
+- **Цель:** добавить 1-кликовые пресеты и слайдер частоты шлейфа в SKSE Menu Framework, перевести выбор цели на чистую доменную функцию скоринга `ScoreTargetCandidate` (враги в бою + курс полёта) и усилить навигацию в данжах через `RE::Pathing` + `BSPathingLocation` + `kPreferred` + `FunnelSmoothCorridor`.
+
+### 7.7. `FrostBird` и `LightningBird`, архивация совы, ровный полёт на заданной высоте, непрерывный наземный след и исправление UX частоты шлейфа
+- **Статус:** `DONE`
+- **Зависимости:** `7.6`
 - **Цель:**
-  1. Добавить в SKSE Menu Framework удобное управление 3D-шлейфом для быстрого сравнения: быстрые пресеты (`Без шлейфа (0)`, `Smooth (3)`, `Редкий (4/с)`, `Частый (18/с)`), слайдер частоты `Силуэтов в секунду (0.5..40 /с)` в режиме `Stepped` и расширенный диапазон `interval` до `2.0` с;
-  2. Перевести выбор цели на чистую доменную функцию скоринга `ScoreTargetCandidate`: приоритет активным врагам в бою (`IsInCombat()`) над мирными/неагрессивными целями (условной лисичкой поблизости) + приоритет целям по прямой траектории полёта (угловой штраф `forwardDot`) над чуть более близкими целями сбоку/сзади;
-  3. Усилить навигацию в данжах приёмами ванильного «Ясновидения» (`Clairvoyance` / `BSPathing`): нативный движковый резолвер треугольников `RE::Pathing` + `BSPathingLocation` (с fallback на `FindNearestNavNode`), учёт `TriangleFlag::kPreferred` в A*, алгоритм «Воронки» (`FunnelSmoothCorridor`) по реальным портальным рёбрам с отступом от косяков/стен и расширенный бюджет узлов A* в интерьерах.
+  1. Устранить причину «не меняющейся частоты Ghost Trails» (расхождение редактируемого профиля `0x800` и кастуемого дубликата `0x840`): консолидировать активный набор до 3 чистых стихийных заклинаний (`Firebird`, `FrostBird`, `LightningBird`, по умолчанию `SmoothPhantom`, с живым переключением в `Off` / `Stepped` / `SmoothPhantom` в SMF), добавить автовыбор последнего применённого игроком заклинания в SMF, мгновенный сброс активных фантомов при переключении режима и кнопку «Применить шлейф ко всем птицам»;
+  2. Создать `FrostBird` (ледяной ястреб `FrostBirdHawk.nif` с ледяным свечением и ванильным морозным шлейфом `AddOnNode15/18`, ледяной взрыв `ExplosionFrost01.nif`, чистый морозный наземный след `IceHazard01.nif`) и `LightningBird` (грозовой ястреб `LightningBirdHawk.nif` с электрическим свечением и искрами `AddOnNode33/72`, грозовой взрыв `ExplosionShockMass01.nif`, `DualValueModifier` Health+Magicka / `resistAV=42`, грозовой наземный след `ShockWallFX01.nif` + `HazardWallOfShockSpell`), а ассеты совы `Frost Owl` перенести в `archive/owl/`;
+  3. Убрать самопроизвольный набор высоты (`launchPitchOffsetDeg = 0.0`, `launchDelay = 0.12`, двустороннее удержание заданной высоты полёта над землёй `minGroundClearance = 100.0`), сохраняя свободный полёт вверх только если игрок сам бросил птицу в небо (`IsSkywardCast`, `z >= 0.37` / ~22°);
+  4. Сделать наземный след непрерывным на протяжении всего полёта, пока старые пятна плавно исчезают: `maxDrops == 0` означает безлимит в `FireTrailTracker::Advance` и JSON/SMF, а `HAZD.DATA` получает `limit = 80` и `lifetime = 3.5` с.
 - **Изменения:**
-  - `src/domain/FlightMath.ixx`: `TargetCandidateInfo`, `TargetScore` (`tier` 0/1/2 + `effectiveDistance`), `ScoreTargetCandidate` (приоритет боя, угловой штраф `forwardDot` со смягчением в мили `< 220 u`, бонус за агрессию на кастера);
-  - `src/Targeting.ixx` и `src/BirdRuntime.ixx`: передача `forwardDir` в `FindTarget`, полный проход по `radiusSq`, скоринг кандидатов по `IsInCombat()`, `IsHostileRelation()`, `currentCombatTarget`/`IsAngryWithPlayer()` и `forwardDot`;
-  - `src/domain/Navigation.ixx`: `NavPortal`, поля `portalLeft`/`portalRight`/`hasPortals`/`preferred` в `NavTriangleInfo`, алгоритм «Воронки» `FunnelSmoothCorridor` с автовыравниванием обхода порталов и inward-отступом `wallMargin`, весовой коэффициент `kPreferredStepFactor = 0.78` в `FindNavPath`;
-  - `src/ObstacleAvoidance.ixx`: `ResolveNavNodeClairvoyance` через `RE::Pathing::GetSingleton()` + `GetPathingCell` + `BSPathingLocation::ResolveToClosestNavmeshAndTriangle` + `GetNavMeshAndTriangle` (SE/AE с fallback на `FindNearestNavNode`), передача `kPreferred` и 3D-порталов в `FindNavPath`, буст лимита узлов A* до `>= 3072` в интерьерах (`IsInteriorCell()`);
-  - `src/SettingsMenu.ixx`: 4 быстрых пресета 3D-шлейфа в 1 клик, слайдер `Силуэтов в секунду (0.5..40 /с)` (синхронизирован с `interval = 1 / rate`) и расширенный диапазон `interval` (`0.015..2.00 s`);
-  - `tests/FlightMathTests.cpp` и `tests/NavigationTests.cpp`: 3 новых BDD-теста (`TestTargetPriorityCombatAndForwardCone`, `TestClairvoyanceFunnelPullsStraightThroughWideCorridorAndRoundsCorners`, `TestNavMeshPreferredCorridorTakesCenterPath`).
+  - `archive/owl/`: перенесены `BuildOwlNif.py`, `FrostOwl.nif`, `FrostOwl.dds`, `FrostOwl_n.dds` (удалён пустой `content/textures/`);
+  - `tools/BuildHawkNif.py` -> `content/meshes/Firebird/{FirebirdHawk.nif,FrostBirdHawk.nif,LightningBirdHawk.nif}` (3 детерминированных SSE-варианта ястреба);
+  - `tools/BuildEsp.py` -> `content/FirebirdSpell.esp` (27 записей, ESL `0x0200`: `Firebird` `0x800..0x814`, `FrostBird` `0x860..0x863` + `0x830..0x834`, `LightningBird` `0x870..0x884`, все `HAZD` с `limit=80, lifetime=3.5`);
+  - `src/domain/FlightMath.ixx`, `src/domain/Navigation.ixx`, `src/domain/Config.ixx`: `launchPitchOffsetDeg = 0.0`, `launchDelay = 0.12`, `IsSkywardCast`, двусторонний `ApplyGroundClearance(..., skyCast, hasLockedTarget)` с `minGroundClearance = 100.0`, безлимитный `maxDrops == 0` (`0..1024`);
+  - `src/Settings.ixx`, `src/ObstacleAvoidance.ixx`, `src/SilhouettePool.ixx`, `src/BirdRuntime.ixx`, `src/SettingsMenu.ixx`: `RecordLastCast` + автовыбор в SMF, `DetachPhantomsForBird`, кнопка «Применить шлейф ко всем птицам», проброс `skyCast` и углублённый нижний луч (`max(700, clearance*5)`);
+  - `config/Firebird/FirebirdSpell.json`, `tools/CheckInvariants.py`, `tools/Dev.ps1` (очистка устаревших `FrostOwl.*` при деплое) и unit-тесты (`FlightMathTests`, `NavigationTests`, `ConfigTests`).
 - **Критерии приёмки:**
-  - `.\tools\Dev.ps1 check` и `.\tools\Dev.ps1 build -Diagnostics` проходят с кодом 0 под `/W4 /WX`, все 4 набора unit-тестов и авто-инварианты зелёные;
-  - Деплой в MO2 и релизный архив обновлены (`deploy` + `package`).
+  - `BuildHawkNif.py --check` валидирует все 3 SSE NIF (`FirebirdHawk.nif`, `FrostBirdHawk.nif`, `LightningBirdHawk.nif`);
+  - `BuildEsp.py --check`, `espscan.py` и `CheckInvariants.py` подтверждают `FirebirdSpell.esp` (27 записей: 3 стихийные птицы + 3 наземных следа, `HAZD limit=80, lifetime=3.5`);
+  - Все 4 набора unit-тестов (`FlightMathTests`, `CoverageTests`, `NavigationTests`, `ConfigTests`) проверяют безлимитный `maxDrops=0`, удержание высоты vs бросок в небо (`skyCast`) и боевой 3-профильный `FirebirdSpell.json`;
+  - `.\tools\Dev.ps1 check` и `.\tools\Dev.ps1 build -Diagnostics` проходят с кодом 0 под `/W4 /WX`, сова вынесена в `archive/owl/` и не попадает в деплой/релизный архив.

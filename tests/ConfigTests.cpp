@@ -58,8 +58,8 @@ namespace
       "casterFilter": "Both",
       "flight": {
         "gravityScale": 0.0,
-        "launchDelay": 0.25,
-        "launchPitchOffsetDeg": -18.0,
+        "launchDelay": 0.12,
+        "launchPitchOffsetDeg": 0.0,
         "maxFlightTime": 8.0,
         "noTargetTimeout": 3.0,
         "targetMode": "NearestHostile",
@@ -74,7 +74,7 @@ namespace
         "enabled": true,
         "spell": "FirebirdSpell.esp|0x000810",
         "stepDistance": 140.0,
-        "maxDrops": 24
+        "maxDrops": 0
       },
       "ghostTrail": {
         "enabled": true,
@@ -110,7 +110,7 @@ namespace
         "clearanceRadius": 52.0,
         "probeInterval": 0.05,
         "avoidanceTurnBoost": 1.85,
-        "minGroundClearance": 70.0,
+        "minGroundClearance": 100.0,
         "diveDistance": 260.0,
         "navmeshEnabled": true,
         "navmeshFlightHeight": 105.0,
@@ -119,13 +119,13 @@ namespace
       }
     },
     {
-      "projectile": "FirebirdSpell.esp|0x000820",
+      "projectile": "FirebirdSpell.esp|0x000860",
       "casterFilter": "Both",
       "fireTrail": {
         "enabled": true,
         "spell": "FirebirdSpell.esp|0x000830",
         "stepDistance": 140.0,
-        "maxDrops": 24
+        "maxDrops": 0
       },
       "ghostTrail": {
         "enabled": true,
@@ -142,11 +142,11 @@ namespace
         "enabled": true,
         "axis": "Y",
         "frequencyHz": 1.96,
-        "bodyNode": "OwlBody",
-        "leftInnerNode": "OwlWingLInner",
-        "leftOuterNode": "OwlWingLOuter",
-        "rightInnerNode": "OwlWingRInner",
-        "rightOuterNode": "OwlWingROuter"
+        "bodyNode": "BirdOPreyBody01",
+        "leftInnerNode": "bopWingL05",
+        "leftOuterNode": "bopWingL06",
+        "rightInnerNode": "bopWingR05",
+        "rightOuterNode": "bopWingR06"
       }
     }
   ]
@@ -159,12 +159,12 @@ namespace
       return;
     }
 
-    Check(parsed->size() == 2, "produces two projectile profiles (Firebird + Frost Owl)");
+    Check(parsed->size() == 2, "produces two projectile profiles (Firebird + FrostBird)");
     const auto& p = (*parsed)[0];
     Check(p.projectile.plugin == "FirebirdSpell.esp" && p.projectile.localFormId == 0x800u, "projectile FormSpec matches");
     Check(p.casterFilter == Cfg::CasterFilter::Both, "casterFilter matches");
     Check(p.targetMode == Cfg::TargetMode::NearestHostile, "targetMode matches");
-    Check(Near(p.flight.gravityScale, 0.0f) && Near(p.flight.launchDelay, 0.25f) && Near(p.flight.launchPitchOffsetDeg, -18.0f),
+    Check(Near(p.flight.gravityScale, 0.0f) && Near(p.flight.launchDelay, 0.12f) && Near(p.flight.launchPitchOffsetDeg, 0.0f),
       "flight launch settings match");
     Check(Near(p.flight.maxFlightTime, 8.0f) && Near(p.flight.noTargetTimeout, 3.0f) &&
             Near(p.flight.searchRadius, 3000.0f) && Near(p.flight.turnRateDegPerSec, 240.0f),
@@ -174,7 +174,7 @@ namespace
       "flight speed and melee settings match");
     Check(p.fireTrail.enabled && p.fireTrail.spell.has_value() && p.fireTrail.spell->localFormId == 0x810u,
       "fireTrail spell matches");
-    Check(Near(p.fireTrail.stepDistance, 140.0f) && p.fireTrail.maxDrops == 24u, "fireTrail cadence matches");
+    Check(Near(p.fireTrail.stepDistance, 140.0f) && p.fireTrail.maxDrops == 0u, "fireTrail unlimited maxDrops=0 matches");
     Check(p.ghostTrail.enabled && Near(p.ghostTrail.interval, 0.07f) && Near(p.ghostTrail.lifetime, 0.45f) && p.ghostTrail.poolSlots == 16u,
       "ghostTrail timings match");
     Check(Near(p.ghostTrail.gradient.startColor.g, 0.85f) && Near(p.ghostTrail.gradient.endColor.r, 0.9f),
@@ -188,21 +188,21 @@ namespace
     Check(p.wingAnimation.leftInnerNode == "bopWingL05" && p.wingAnimation.rightOuterNode == "bopWingR06",
       "wingAnimation node names match");
     Check(p.avoidance.enabled && Near(p.avoidance.probeDistance, 420.0f) && Near(p.avoidance.clearanceRadius, 52.0f) &&
-            Near(p.avoidance.avoidanceTurnBoost, 1.85f) && Near(p.avoidance.minGroundClearance, 70.0f) &&
+            Near(p.avoidance.avoidanceTurnBoost, 1.85f) && Near(p.avoidance.minGroundClearance, 100.0f) &&
             Near(p.avoidance.diveDistance, 260.0f) && p.avoidance.navmeshEnabled &&
             Near(p.avoidance.navmeshFlightHeight, 105.0f) && p.avoidance.navmeshMaxNodes == 1536u,
       "avoidance params match");
 
-    const auto& owl = (*parsed)[1];
-    Check(owl.projectile.plugin == "FirebirdSpell.esp" && owl.projectile.localFormId == 0x820u, "frost owl projectile FormSpec matches");
-    Check(owl.fireTrail.enabled && owl.fireTrail.spell.has_value() && owl.fireTrail.spell->localFormId == 0x830u,
-      "frost owl trail spell matches");
-    Check(Near(owl.ghostTrail.gradient.startColor.b, 1.0f) && Near(owl.ghostTrail.gradient.endColor.b, 0.95f) &&
-            Near(owl.ghostTrail.gradient.rimPower, 2.2f),
-      "frost owl icy ghost gradient matches");
-    Check(owl.wingAnimation.bodyNode == "OwlBody" && owl.wingAnimation.leftInnerNode == "OwlWingLInner" &&
-            owl.wingAnimation.rightOuterNode == "OwlWingROuter",
-      "frost owl wing node names match");
+    const auto& frost = (*parsed)[1];
+    Check(frost.projectile.plugin == "FirebirdSpell.esp" && frost.projectile.localFormId == 0x860u, "FrostBird projectile FormSpec matches");
+    Check(frost.fireTrail.enabled && frost.fireTrail.spell.has_value() && frost.fireTrail.spell->localFormId == 0x830u,
+      "FrostBird trail spell matches");
+    Check(Near(frost.ghostTrail.gradient.startColor.b, 1.0f) && Near(frost.ghostTrail.gradient.endColor.b, 0.95f) &&
+            Near(frost.ghostTrail.gradient.rimPower, 2.2f),
+      "FrostBird icy ghost gradient matches");
+    Check(frost.wingAnimation.bodyNode == "BirdOPreyBody01" && frost.wingAnimation.leftInnerNode == "bopWingL05" &&
+            frost.wingAnimation.rightOuterNode == "bopWingR06",
+      "FrostBird hawk wing node names match");
   }
 
   void TestJsonAndIniRoundTripSerialization()
@@ -218,7 +218,7 @@ namespace
     orig.fireTrail.enabled = true;
     orig.fireTrail.spell = Cfg::FormSpec{ "FirebirdSpell.esp", 0x000810u };
     orig.fireTrail.stepDistance = 125.0f;
-    orig.fireTrail.maxDrops = 18u;
+    orig.fireTrail.maxDrops = 0u;
     orig.ghostTrail.enabled = true;
     orig.ghostTrail.mode = Firebird::Coverage::GhostTrailMode::SmoothPhantom;
     orig.ghostTrail.interval = 0.055f;
@@ -230,7 +230,7 @@ namespace
     orig.ghostTrail.phantomFadeOut = 0.35f;
     orig.wingAnimation.params.enabled = true;
     orig.wingAnimation.params.frequencyHz = 1.96f;
-    orig.avoidance.minGroundClearance = 85.0f;
+    orig.avoidance.minGroundClearance = 100.0f;
     orig.avoidance.diveDistance = 240.0f;
     orig.avoidance.navmeshMaxNodes = 1536u;
     orig.avoidance.verticalVaultEnabled = false;
@@ -238,18 +238,14 @@ namespace
     orig.avoidance.dubinsOvershootEnabled = true;
     orig.avoidance.dubinsTurnMargin = 1.15f;
 
-    Cfg::ProjectileProfile owl{};
-    owl.projectile = { "FirebirdSpell.esp", 0x000820u };
-    owl.fireTrail.enabled = true;
-    owl.fireTrail.spell = Cfg::FormSpec{ "FirebirdSpell.esp", 0x000830u };
-    owl.wingAnimation.params.enabled = true;
-    owl.wingAnimation.bodyNode = "OwlBody";
-    owl.wingAnimation.leftInnerNode = "OwlWingLInner";
-    owl.wingAnimation.leftOuterNode = "OwlWingLOuter";
-    owl.wingAnimation.rightInnerNode = "OwlWingRInner";
-    owl.wingAnimation.rightOuterNode = "OwlWingROuter";
+    Cfg::ProjectileProfile shock{};
+    shock.projectile = { "FirebirdSpell.esp", 0x000870u };
+    shock.fireTrail.enabled = true;
+    shock.fireTrail.spell = Cfg::FormSpec{ "FirebirdSpell.esp", 0x000880u };
+    shock.fireTrail.maxDrops = 18u;
+    shock.wingAnimation.params.enabled = true;
 
-    const std::vector<Cfg::ProjectileProfile> pair{ orig, owl };
+    const std::vector<Cfg::ProjectileProfile> pair{ orig, shock };
     const std::string json = Cfg::SerializeProfilesJson(pair);
     Check(json.find('\r') == std::string::npos, "serialized JSON uses LF-only line endings");
 
@@ -262,8 +258,8 @@ namespace
       Check(Near(p.flight.noTargetTimeout, 2.75f) && Near(p.flight.meleeEngageDistance, 400.0f) &&
               Near(p.flight.meleeTurnMultiplier, 3.1f) && Near(p.flight.meleeMinSpeed, 580.0f),
         "round-trip preserves flight tuning");
-      Check(p.fireTrail.enabled && p.fireTrail.spell == orig.fireTrail.spell && p.fireTrail.maxDrops == 18u,
-        "round-trip preserves fireTrail");
+      Check(p.fireTrail.enabled && p.fireTrail.spell == orig.fireTrail.spell && p.fireTrail.maxDrops == 0u,
+        "round-trip preserves unlimited fireTrail (maxDrops=0)");
       Check(p.ghostTrail.enabled &&
               p.ghostTrail.mode == Firebird::Coverage::GhostTrailMode::SmoothPhantom &&
               Near(p.ghostTrail.interval, 0.055f) && p.ghostTrail.poolSlots == 12u &&
@@ -272,16 +268,16 @@ namespace
         "round-trip preserves ghostTrail and SmoothPhantom params");
       Check(p.wingAnimation.params.enabled && Near(p.wingAnimation.params.frequencyHz, 1.96f),
         "round-trip preserves wingAnimation");
-      Check(Near(p.avoidance.minGroundClearance, 85.0f) && Near(p.avoidance.diveDistance, 240.0f) &&
+      Check(Near(p.avoidance.minGroundClearance, 100.0f) && Near(p.avoidance.diveDistance, 240.0f) &&
               p.avoidance.navmeshMaxNodes == 1536u && !p.avoidance.verticalVaultEnabled &&
               Near(p.avoidance.vaultMinCeiling, 210.0f) && p.avoidance.dubinsOvershootEnabled &&
               Near(p.avoidance.dubinsTurnMargin, 1.15f),
         "round-trip preserves avoidance including VerticalVault and Dubins params");
 
       const auto& p2 = (*reparsed)[1];
-      Check(p2.projectile == owl.projectile && p2.fireTrail.spell == owl.fireTrail.spell &&
-              p2.wingAnimation.bodyNode == "OwlBody" && p2.wingAnimation.leftOuterNode == "OwlWingLOuter",
-        "round-trip preserves second profile (Frost Owl)");
+      Check(p2.projectile == shock.projectile && p2.fireTrail.spell == shock.fireTrail.spell &&
+              p2.fireTrail.maxDrops == 18u,
+        "round-trip preserves second profile (LightningBird)");
     }
 
     Cfg::GlobalLimits lim{};
@@ -378,6 +374,7 @@ namespace
     Check(parsed.limits.verboseLog, "VerboseLog parsed");
     Check(parsed.warnings.size() == 1, "unknown key produces exactly one warning");
   }
+
   void TestProductionFirebirdSpellJson()
   {
     std::filesystem::path probe = std::filesystem::current_path();
@@ -405,25 +402,32 @@ namespace
       std::fprintf(stderr, "  error: %s\n", parsed.error().message.c_str());
       return;
     }
-    Check(parsed->size() == 4, "production FirebirdSpell.json defines all 4 bird profiles");
-    if (parsed->size() == 4) {
+    Check(parsed->size() == 3, "production FirebirdSpell.json defines 3 elemental hawk profiles");
+    if (parsed->size() == 3) {
       Check((*parsed)[0].projectile.localFormId == 0x800u &&
-              (*parsed)[0].ghostTrail.mode == Firebird::Coverage::GhostTrailMode::Stepped,
-        "profile 0 is Firebird (Stepped)");
-      Check((*parsed)[1].projectile.localFormId == 0x820u &&
-              (*parsed)[1].ghostTrail.mode == Firebird::Coverage::GhostTrailMode::Stepped,
-        "profile 1 is Frost Owl (Stepped)");
-      Check((*parsed)[2].projectile.localFormId == 0x840u &&
-              (*parsed)[2].ghostTrail.mode == Firebird::Coverage::GhostTrailMode::SmoothPhantom &&
-              (*parsed)[2].ghostTrail.phantomCount == 3u,
-        "profile 2 is Firebird (SmoothPhantom)");
-      Check((*parsed)[3].projectile.localFormId == 0x850u &&
-              (*parsed)[3].ghostTrail.mode == Firebird::Coverage::GhostTrailMode::SmoothPhantom &&
-              (*parsed)[3].ghostTrail.phantomCount == 3u,
-        "profile 3 is Frost Owl (SmoothPhantom)");
+              (*parsed)[0].fireTrail.spell.has_value() && (*parsed)[0].fireTrail.spell->localFormId == 0x810u,
+        "profile 0 is Firebird (0x800 -> fire trail 0x810)");
+      Check((*parsed)[1].projectile.localFormId == 0x860u &&
+              (*parsed)[1].fireTrail.spell.has_value() && (*parsed)[1].fireTrail.spell->localFormId == 0x830u,
+        "profile 1 is FrostBird (0x860 -> frost trail 0x830)");
+      Check((*parsed)[2].projectile.localFormId == 0x870u &&
+              (*parsed)[2].fireTrail.spell.has_value() && (*parsed)[2].fireTrail.spell->localFormId == 0x880u,
+        "profile 2 is LightningBird (0x870 -> shock trail 0x880)");
       for (const auto& prof : *parsed) {
-        Check(prof.avoidance.verticalVaultEnabled && prof.avoidance.dubinsOvershootEnabled,
-          "all 4 profiles enable VerticalVault and DubinsOvershoot");
+        Check(prof.ghostTrail.mode == Firebird::Coverage::GhostTrailMode::SmoothPhantom &&
+                prof.ghostTrail.phantomCount == 3u,
+          "all 3 elemental birds default to SmoothPhantom (3 echoes)");
+        Check(Near(prof.flight.launchPitchOffsetDeg, 0.0f) && Near(prof.flight.launchDelay, 0.12f),
+          "all 3 elemental birds launch level without unsolicited climb");
+        Check(prof.fireTrail.maxDrops == 0u,
+          "all 3 elemental birds use continuous full-flight ground trail (maxDrops=0)");
+        Check(Near(prof.avoidance.minGroundClearance, 100.0f) &&
+                prof.avoidance.verticalVaultEnabled && prof.avoidance.dubinsOvershootEnabled,
+          "all 3 elemental birds hold 100u cruise altitude with VerticalVault and DubinsOvershoot");
+        Check(prof.wingAnimation.bodyNode == "BirdOPreyBody01" &&
+                prof.wingAnimation.leftInnerNode == "bopWingL05" &&
+                prof.wingAnimation.rightOuterNode == "bopWingR06",
+          "all 3 elemental birds use hawk wing nodes");
       }
     }
   }

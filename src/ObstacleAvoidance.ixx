@@ -475,7 +475,8 @@ export namespace Firebird::ObstacleAvoidance
     }
   }  // namespace detail
 
-  // Maintains >= minGroundClearance (~1 m) above ground even while searching without a locked target.
+  // Holds configured cruise altitude above ground even while searching without a locked target
+  // (or protects floor only when intentionally cast skyward).
   // Must run strictly on the main thread from FrameUpdate (outside Havok physics step).
   inline NavigationResult UpdateGroundClearanceOnly(
     RE::Projectile*                    projectile,
@@ -484,7 +485,8 @@ export namespace Firebird::ObstacleAvoidance
     const Flight::Vec3&                birdDirUnit,
     const Navigation::AvoidanceParams& params,
     Navigation::AvoidanceState&        state,
-    float                              deltaSeconds)
+    float                              deltaSeconds,
+    bool                               skyCast = false)
   {
     if (!params.enabled || params.minGroundClearance <= 0.0f || !projectile) {
       state.activelyAvoiding = false;
@@ -515,7 +517,7 @@ export namespace Firebird::ObstacleAvoidance
     float groundAltitude = std::numeric_limits<float>::infinity();
     {
       RE::BSReadLockGuard lock{ world->worldLock };
-      const float maxDepth = std::max(260.0f, params.minGroundClearance * 3.0f);
+      const float maxDepth = std::max(700.0f, params.minGroundClearance * 5.0f);
       groundAltitude = detail::ProbeGroundAltitudeLocked(world, birdPos, maxDepth, projectile, shooter, nullptr);
     }
 
@@ -526,7 +528,9 @@ export namespace Firebird::ObstacleAvoidance
       std::numeric_limits<float>::infinity(),
       false,
       params,
-      enforced);
+      enforced,
+      skyCast,
+      false);
 
     state.activelyAvoiding = enforced;
     state.cachedSteerDir = safeDir;
@@ -537,7 +541,7 @@ export namespace Firebird::ObstacleAvoidance
     return { std::nullopt, false };
   }
 
-  // Evaluates two-layer obstacle avoidance + minimum ground clearance for a homing Firebird projectile.
+  // Evaluates two-layer obstacle avoidance + configured cruise altitude for a homing Firebird projectile.
   // Must run strictly on the main thread from FrameUpdate (outside Havok physics step).
   inline NavigationResult UpdateBirdNavigation(
     RE::Projectile*                    projectile,
@@ -551,7 +555,8 @@ export namespace Firebird::ObstacleAvoidance
     const Flight::Vec3&                rawAimPoint,
     const Navigation::AvoidanceParams& params,
     Navigation::AvoidanceState&        state,
-    float                              deltaSeconds)
+    float                              deltaSeconds,
+    bool                               skyCast = false)
   {
     if (!params.enabled || !projectile || !target) {
       return {};
@@ -592,7 +597,7 @@ export namespace Firebird::ObstacleAvoidance
 
     state.probeCooldown = params.probeInterval;
 
-    // 1. Check direct line of sight from bird to target and ground clearance under one read lock.
+    // 1. Check direct line of sight from bird to target and ground altitude under one read lock.
     bool hasDirectLos = true;
     float groundAltitude = std::numeric_limits<float>::infinity();
     const float distToTarget = Flight::Distance(birdPos, rawAimPoint);
@@ -603,7 +608,7 @@ export namespace Firebird::ObstacleAvoidance
         hasDirectLos = !losHit.hit || losHit.fraction >= 0.96f;
       }
       if (params.minGroundClearance > 0.0f) {
-        const float maxDepth = std::max(280.0f, params.minGroundClearance * 3.2f);
+        const float maxDepth = std::max(700.0f, params.minGroundClearance * 5.0f);
         groundAltitude = detail::ProbeGroundAltitudeLocked(world, birdPos, maxDepth, projectile, shooter, target);
       }
     }
@@ -747,7 +752,8 @@ export namespace Firebird::ObstacleAvoidance
       hasDirectLos,
       birdSpeed,
       turnRateDegPerSec,
-      vaultProbe);
+      vaultProbe,
+      skyCast);
 
     if (steering.avoiding) {
       return { steering.direction, true };

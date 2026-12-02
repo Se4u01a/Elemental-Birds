@@ -73,9 +73,11 @@ export namespace Firebird::SettingsMenu
       SettingsStore*   settings{ nullptr };
       SettingsSnapshot draft{};
       int              selectedProfile{ 0 };
+      RE::FormID       lastObservedCastId{ 0 };
       bool             draftInitialized{ false };
       bool             registered{ false };
       std::string      statusMessage{};
+      std::string      trailStatusMessage{};
     };
 
     inline MenuState g_menu{};
@@ -120,35 +122,44 @@ export namespace Firebird::SettingsMenu
         return;
       }
       const std::uint64_t liveRev = g_menu.settings->Revision();
-      if (g_menu.draftInitialized && g_menu.draft.revision == liveRev) {
-        return;
+      if (!g_menu.draftInitialized || g_menu.draft.revision != liveRev) {
+        RE::FormID previousFormId = 0;
+        if (g_menu.draftInitialized &&
+            g_menu.selectedProfile >= 0 &&
+            static_cast<std::size_t>(g_menu.selectedProfile) < g_menu.draft.profiles.size()) {
+          previousFormId = g_menu.draft.profiles[static_cast<std::size_t>(g_menu.selectedProfile)].projectileFormId;
+        }
+
+        g_menu.draft = g_menu.settings->Snapshot();
+        g_menu.draftInitialized = true;
+
+        if (g_menu.draft.profiles.empty()) {
+          g_menu.selectedProfile = 0;
+          return;
+        }
+
+        int restoredIndex = 0;
+        if (previousFormId != 0) {
+          for (std::size_t i = 0; i < g_menu.draft.profiles.size(); ++i) {
+            if (g_menu.draft.profiles[i].projectileFormId == previousFormId) {
+              restoredIndex = static_cast<int>(i);
+              break;
+            }
+          }
+        }
+        g_menu.selectedProfile = std::clamp(restoredIndex, 0, static_cast<int>(g_menu.draft.profiles.size()) - 1);
       }
 
-      RE::FormID previousFormId = 0;
-      if (g_menu.draftInitialized &&
-          g_menu.selectedProfile >= 0 &&
-          static_cast<std::size_t>(g_menu.selectedProfile) < g_menu.draft.profiles.size()) {
-        previousFormId = g_menu.draft.profiles[static_cast<std::size_t>(g_menu.selectedProfile)].projectileFormId;
-      }
-
-      g_menu.draft = g_menu.settings->Snapshot();
-      g_menu.draftInitialized = true;
-
-      if (g_menu.draft.profiles.empty()) {
-        g_menu.selectedProfile = 0;
-        return;
-      }
-
-      int restoredIndex = 0;
-      if (previousFormId != 0) {
+      const RE::FormID lastCastId = g_menu.settings->LastCastProjectileId();
+      if (lastCastId != 0 && lastCastId != g_menu.lastObservedCastId) {
+        g_menu.lastObservedCastId = lastCastId;
         for (std::size_t i = 0; i < g_menu.draft.profiles.size(); ++i) {
-          if (g_menu.draft.profiles[i].projectileFormId == previousFormId) {
-            restoredIndex = static_cast<int>(i);
+          if (g_menu.draft.profiles[i].projectileFormId == lastCastId) {
+            g_menu.selectedProfile = static_cast<int>(i);
             break;
           }
         }
       }
-      g_menu.selectedProfile = std::clamp(restoredIndex, 0, static_cast<int>(g_menu.draft.profiles.size()) - 1);
     }
 
     inline ProfileSnapshotEntry* ActiveProfile() noexcept
@@ -397,8 +408,8 @@ export namespace Firebird::SettingsMenu
         ru,
         "Задержка старта наведения (с)##launchDelay",
         "Launch Delay (s)##launchDelay",
-        "Время начального взлёта перед включением наведения (пропускается в ближнем бою).",
-        "Initial climb duration before homing engages (bypassed in melee range).",
+        "Время начального разгона перед включением наведения (пропускается в ближнем бою).",
+        "Initial glide duration before homing engages (bypassed in melee range).",
         cfg.flight.launchDelay,
         0.0f,
         2.0f,
@@ -408,10 +419,10 @@ export namespace Firebird::SettingsMenu
 
       DrawSliderFloat(
         ru,
-        "Угол взлёта при пуске (град)##launchPitch",
+        "Угол наклона при пуске (град)##launchPitch",
         "Launch Pitch Offset (deg)##launchPitch",
-        "Отрицательные значения поднимают нос вверх при выстреле.",
-        "Negative values pitch the bird upward on launch.",
+        "0 — ровный полёт без самопроизвольного набора высоты; отрицательные значения поднимают нос вверх.",
+        "0 = level flight with no automatic climb; negative values pitch upward on launch.",
         cfg.flight.launchPitchOffsetDeg,
         -60.0f,
         45.0f,
@@ -452,8 +463,8 @@ export namespace Firebird::SettingsMenu
         ru,
         "Дистанция ближнего боя (u)##meleeDist",
         "Melee Engage Distance (u)##meleeDist",
-        "Ближе этой дистанции птица сразу выходит из дуги взлёта и усиливает манёвренность.",
-        "Within this distance, breaks out of launch arc immediately and boosts agility.",
+        "Ближе этой дистанции птица сразу переходит в наведение и усиливает манёвренность.",
+        "Within this distance, engages homing immediately and boosts agility.",
         cfg.flight.meleeEngageDistance,
         0.0f,
         900.0f,
@@ -516,20 +527,20 @@ export namespace Firebird::SettingsMenu
       }
       Tooltip(
         ru,
-        "Включает 3D-сканирование препятствий Havok, проходы по NavMesh и минимальную высоту полёта.",
-        "Enables 3D Havok obstacle steering, NavMesh corridor routing, and ground clearance.");
+        "Включает 3D-сканирование препятствий Havok, проходы по NavMesh и удержание заданной высоты полёта.",
+        "Enables 3D Havok obstacle steering, NavMesh corridor routing, and cruise altitude control.");
 
       g_menu.api.BeginDisabled(!a.enabled);
 
       g_menu.api.Spacing();
-      g_menu.api.SeparatorText(Loc(ru, "Приоритет высоты над землёй", "Ground Clearance Priority"));
+      g_menu.api.SeparatorText(Loc(ru, "Контроль высоты полёта над землёй", "Cruise Altitude Above Ground"));
 
       DrawSliderFloat(
         ru,
-        "Мин. высота над землёй (u)##minGround",
-        "Min Ground Clearance (u)##minGround",
-        "Птица старается не опускаться ниже этой высоты до захода на взрыв (70 u ~= 1 метр).",
-        "Bird stays above this height until diving for impact (70 u ~= 1 meter).",
+        "Высота полёта над землёй (u)##minGround",
+        "Cruise Altitude Above Ground (u)##minGround",
+        "Заданная высота полёта над землёй (70 u ~= 1 м). При обычном броске птица держит этот уровень и не набирает высоту сама; если бросить её вверх в небо — летит свободно вверх.",
+        "Configured cruise altitude above ground (70 u ~= 1 m). Normal casts hold this level instead of climbing on their own; skyward casts fly freely upward.",
         a.minGroundClearance,
         0.0f,
         350.0f,
@@ -542,7 +553,7 @@ export namespace Firebird::SettingsMenu
         "Дистанция пикирования на взрыв (u)##diveDist",
         "Terminal Dive Distance (u)##diveDist",
         "Когда видимая цель ближе этой дистанции, ограничение высоты и обход снимаются для точного удара.",
-        "When visible target is closer than this, altitude floor and avoidance release for direct impact.",
+        "When visible target is closer than this, altitude hold and avoidance release for direct impact.",
         a.diveDistance,
         60.0f,
         800.0f,
@@ -857,11 +868,11 @@ export namespace Firebird::SettingsMenu
       g_menu.api.EndDisabled();
 
       g_menu.api.Spacing();
-      g_menu.api.SeparatorText(Loc(ru, "Огненный след на земле", "Ground Fire Trail"));
+      g_menu.api.SeparatorText(Loc(ru, "Стихийный след на земле", "Elemental Ground Trail"));
 
       g_menu.api.BeginDisabled(!profile->hasValidFireTrailSpell);
       if (g_menu.api.Checkbox(
-            Loc(ru, "Включить огненный след##ftEn", "Enable Fire Trail##ftEn"),
+            Loc(ru, "Включить стихийный след на земле##ftEn", "Enable Ground Trail##ftEn"),
             &f.enabled)) {
         changed = true;
         commitSave = true;
@@ -877,10 +888,10 @@ export namespace Firebird::SettingsMenu
       g_menu.api.BeginDisabled(!f.enabled);
       DrawSliderFloat(
         ru,
-        "Шаг огненных пятен (u)##ftStep",
-        "Fire Drop Spacing (u)##ftStep",
-        "Дистанция полёта между сбросами огня на землю.",
-        "Travel distance between ground fire drops.",
+        "Шаг пятен следа (u)##ftStep",
+        "Ground Trail Spacing (u)##ftStep",
+        "Дистанция полёта между сбросами стихийного следа на землю.",
+        "Travel distance between ground trail patches.",
         f.stepDistance,
         24.0f,
         600.0f,
@@ -890,13 +901,13 @@ export namespace Firebird::SettingsMenu
 
       DrawSliderUint(
         ru,
-        "Макс. сбросов огня за полёт##ftMax",
-        "Max Fire Drops Per Flight##ftMax",
-        "Ограничение количества огненных пятен от одной птицы.",
-        "Maximum ground fire drops emitted by one projectile.",
+        "Макс. сбросов (0 = весь полёт)##ftMax",
+        "Max Drops (0 = full flight)##ftMax",
+        "0 — след стелется на протяжении всего полёта, пока старые пятна затухают; > 0 — жёсткий лимит на одну птицу.",
+        "0 = continuous trail for the entire flight while old patches fade out; > 0 = hard cap per projectile.",
         f.maxDrops,
-        1,
-        128,
+        0,
+        256,
         changed,
         commitSave);
       g_menu.api.EndDisabled();
@@ -944,6 +955,45 @@ export namespace Firebird::SettingsMenu
         g.interval = 0.055f;
         changed = true;
         commitSave = true;
+      }
+
+      if (g_menu.draft.profiles.size() > 1) {
+        if (g_menu.api.Button(
+              Loc(ru, "Применить шлейф ко всем птицам##gtApplyAll", "Apply Trail To All Birds##gtApplyAll"),
+              ImVec2{ 0.0f, 0.0f })) {
+          for (auto& entry : g_menu.draft.profiles) {
+            auto& dst = entry.config.ghostTrail;
+            dst.enabled = g.enabled;
+            dst.mode = g.mode;
+            dst.interval = g.interval;
+            dst.lifetime = g.lifetime;
+            dst.phantomCount = g.phantomCount;
+            dst.phantomBaseDelay = g.phantomBaseDelay;
+            dst.phantomDelayStep = g.phantomDelayStep;
+            dst.phantomFadeOut = g.phantomFadeOut;
+          }
+          if (auto* tasks = SKSE::GetTaskInterface(); tasks && g_menu.settings) {
+            SettingsStore* store = g_menu.settings;
+            const auto profilesCopy = g_menu.draft.profiles;
+            tasks->AddTask([store, profilesCopy]() {
+              for (const auto& entry : profilesCopy) {
+                store->ApplyProfileConfig(entry.projectileFormId, entry.config);
+                store->SaveProfileToDisk(entry.projectileFormId);
+              }
+            });
+          }
+          g_menu.trailStatusMessage = Loc(
+            ru,
+            "Настройки шлейфа применены ко всем птицам (цвета стихий сохранены).",
+            "Trail settings applied to all birds (elemental colors preserved).");
+        }
+        Tooltip(
+          ru,
+          "Копирует включение, режим (Smooth/Stepped), частоту, время жизни и фантомы во все профили птиц, не меняя цвета стихий.",
+          "Copies enabled state, mode (Smooth/Stepped), frequency, lifetime, and phantom settings to every bird while keeping elemental colors.");
+        if (!g_menu.trailStatusMessage.empty()) {
+          TextLine(g_menu.trailStatusMessage.c_str());
+        }
       }
 
       g_menu.api.BeginDisabled(!g.enabled);
@@ -1088,7 +1138,7 @@ export namespace Firebird::SettingsMenu
           g.gradient.startColor.a
         };
         g_menu.api.SetNextItemWidth(280.0f);
-        if (g_menu.api.ColorEdit4(Loc(ru, "Начальный цвет пламени##gtCol0", "Start Flame Color##gtCol0"), startCol, 0)) {
+        if (g_menu.api.ColorEdit4(Loc(ru, "Начальный цвет свечения##gtCol0", "Start Glow Color##gtCol0"), startCol, 0)) {
           g.gradient.startColor = { startCol[0], startCol[1], startCol[2], startCol[3] };
           changed = true;
         }
@@ -1103,7 +1153,7 @@ export namespace Firebird::SettingsMenu
           g.gradient.endColor.a
         };
         g_menu.api.SetNextItemWidth(280.0f);
-        if (g_menu.api.ColorEdit4(Loc(ru, "Конечный цвет углей##gtCol1", "End Ember Color##gtCol1"), endCol, 0)) {
+        if (g_menu.api.ColorEdit4(Loc(ru, "Конечный цвет затухания##gtCol1", "End Fade Color##gtCol1"), endCol, 0)) {
           g.gradient.endColor = { endCol[0], endCol[1], endCol[2], endCol[3] };
           changed = true;
         }
@@ -1142,7 +1192,7 @@ export namespace Firebird::SettingsMenu
         ru,
         "Контурное свечение (Rim Power)##gtRim",
         "Rim Power##gtRim",
-        "Выраженность огненной обводки по краям силуэта.",
+        "Выраженность стихийной обводки по краям силуэта.",
         "Edge fresnel / rim glow sharpness.",
         g.gradient.rimPower,
         0.0f,
@@ -1153,6 +1203,7 @@ export namespace Firebird::SettingsMenu
       g_menu.api.EndDisabled();
 
       if (changed || commitSave) {
+        g_menu.trailStatusMessage.clear();
         PushProfileChange(*profile, commitSave);
       }
       g_menu.api.PopID();
@@ -1291,10 +1342,13 @@ export namespace Firebird::SettingsMenu
         if (auto* active = ActiveProfile()) {
           Config::ProjectileProfile defaults{};
           defaults.projectile = active->config.projectile;
+          defaults.flight.launchDelay = 0.12f;
+          defaults.flight.launchPitchOffsetDeg = 0.0f;
           defaults.fireTrail.spell = active->config.fireTrail.spell;
           defaults.fireTrail.enabled = active->hasValidFireTrailSpell;
+          defaults.fireTrail.maxDrops = 0u;
           defaults.ghostTrail.enabled = true;
-          defaults.ghostTrail.mode = active->config.ghostTrail.mode;
+          defaults.ghostTrail.mode = Coverage::GhostTrailMode::SmoothPhantom;
           defaults.ghostTrail.interval = 0.055f;
           defaults.ghostTrail.lifetime = 0.45f;
           defaults.ghostTrail.poolSlots = std::min(16u, g_menu.draft.limits.slotsPerProjectile);
@@ -1309,6 +1363,7 @@ export namespace Firebird::SettingsMenu
           defaults.wingAnimation.rightInnerNode = active->config.wingAnimation.rightInnerNode;
           defaults.wingAnimation.rightOuterNode = active->config.wingAnimation.rightOuterNode;
           defaults.avoidance.enabled = true;
+          defaults.avoidance.minGroundClearance = 100.0f;
           active->config = std::move(defaults);
           PushProfileChange(*active, true);
           g_menu.statusMessage = Loc(ru, "Активный профиль сброшен к стандартным значениям.", "Active profile reset to defaults.");
@@ -1381,6 +1436,7 @@ export namespace Firebird::SettingsMenu
     }
 
     detail::g_menu.settings = &settings;
+    detail::g_menu.lastObservedCastId = 0;
     detail::g_menu.draftInitialized = false;
     detail::g_menu.registered = true;
 
@@ -1396,6 +1452,8 @@ export namespace Firebird::SettingsMenu
   inline void Unbind() noexcept
   {
     detail::g_menu.settings = nullptr;
+    detail::g_menu.lastObservedCastId = 0;
     detail::g_menu.draftInitialized = false;
+    detail::g_menu.trailStatusMessage.clear();
   }
 }

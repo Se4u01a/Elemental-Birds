@@ -1,6 +1,7 @@
 module;
 
 #include "PCH.h"
+#include <atomic>
 #include <mutex>
 
 export module Firebird.Settings;
@@ -388,6 +389,20 @@ export namespace Firebird
       return true;
     }
 
+    // Lock-free hint updated when the player casts a tracked bird so SKSE Menu Framework
+    // automatically focuses the profile of the bird currently being tested.
+    void RecordLastCast(RE::FormID projectileBaseId) const noexcept
+    {
+      if (projectileBaseId != 0) {
+        lastCastProjectileId_.store(projectileBaseId, std::memory_order_relaxed);
+      }
+    }
+
+    [[nodiscard]] RE::FormID LastCastProjectileId() const noexcept
+    {
+      return lastCastProjectileId_.load(std::memory_order_relaxed);
+    }
+
     // Thread-safe copy for ImGui / SKSE Menu Framework UI rendering.
     [[nodiscard]] SettingsSnapshot Snapshot() const
     {
@@ -468,5 +483,6 @@ export namespace Firebird
     std::unordered_map<RE::FormID, ResolvedProfile> profiles_;
     std::vector<RE::FormID>                         profileOrder_;
     std::uint64_t                                   revision_{ 0 };
+    mutable std::atomic<RE::FormID>                 lastCastProjectileId_{ 0 };
   };
 }

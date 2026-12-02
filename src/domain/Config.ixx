@@ -57,14 +57,14 @@ export namespace Firebird::Config
     bool                    enabled{ false };
     std::optional<FormSpec> spell;
     float                   stepDistance{ 140.0f };
-    std::uint32_t           maxDrops{ 24 };
+    std::uint32_t           maxDrops{ 0 };  // 0 = unlimited drops for entire flight
   };
 
   struct GhostTrailConfig
   {
     bool                      enabled{ false };
-    Coverage::GhostTrailMode  mode{ Coverage::GhostTrailMode::Stepped };
-    float                     interval{ 0.07f };
+    Coverage::GhostTrailMode  mode{ Coverage::GhostTrailMode::SmoothPhantom };
+    float                     interval{ 0.055f };
     float                     lifetime{ 0.45f };
     std::uint32_t             poolSlots{ 16 };
     std::uint32_t             phantomCount{ 3 };
@@ -835,7 +835,7 @@ export namespace Firebird::Config
         if (!enabled) return std::unexpected(enabled.error());
         auto stepDist = detail::ReadFloat(*fireObj, "stepDistance", profile.fireTrail.stepDistance, 16.0f, 5000.0f);
         if (!stepDist) return std::unexpected(stepDist.error());
-        auto maxDrops = detail::ReadUint(*fireObj, "maxDrops", profile.fireTrail.maxDrops, 1u, 256u);
+        auto maxDrops = detail::ReadUint(*fireObj, "maxDrops", profile.fireTrail.maxDrops, 0u, 1024u);
         if (!maxDrops) return std::unexpected(maxDrops.error());
 
         profile.fireTrail.enabled = *enabled;

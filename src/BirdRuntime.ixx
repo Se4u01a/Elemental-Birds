@@ -139,7 +139,7 @@ export namespace Firebird
             bird.avoidingObstacle = false;
           }
         } else if (bird.navTargetFormId == 0) {
-          // Ground-clearance lift while searching without a locked target.
+          // Cruise-altitude holding while searching without a locked target.
           steerAimPoint = currentPos + (*bird.steeringDir) * 400.0f;
         }
       }
@@ -313,7 +313,8 @@ export namespace Firebird
             birdDir,
             avoidCfg,
             bird.navState,
-            delta);
+            delta,
+            bird.skyCast);
           bird.steeringDir = nav.steerDirection;
           bird.avoidingObstacle = nav.avoiding;
           continue;
@@ -342,7 +343,8 @@ export namespace Firebird
           rawAim,
           avoidCfg,
           bird.navState,
-          delta);
+          delta,
+          bird.skyCast);
 
         bird.steeringDir = nav.steerDirection;
         bird.avoidingObstacle = nav.avoiding;
@@ -426,6 +428,7 @@ export namespace Firebird
         }
         const auto& ghostCfg = profile->config.ghostTrail;
         if (!ghostCfg.enabled) {
+          silhouettes.DetachPhantomsForBird(birdKey);
           continue;
         }
 
@@ -456,6 +459,9 @@ export namespace Firebird
             budget);
           continue;
         }
+
+        // Switching live from SmoothPhantom -> Stepped clears active smooth echoes immediately.
+        silhouettes.DetachPhantomsForBird(birdKey);
 
         if (!bird.ghostCadence.ConsumeDue(gameTime, ghostCfg.interval)) {
           continue;
@@ -540,6 +546,7 @@ export namespace Firebird
       float                       lastYaw{};
       float                       lastYawRate{};
       bool                        avoidingObstacle{ false };
+      bool                        skyCast{ false };
     };
 
     static RE::NiMatrix3 MakeAxisRotation(Flight::RotationAxis axis, float angleRad) noexcept
@@ -644,6 +651,10 @@ export namespace Firebird
         return;
       }
 
+      if (caster && caster->IsPlayerRef()) {
+        settings_.RecordLastCast(base->GetFormID());
+      }
+
       ActiveBird bird{};
       bird.projectileHandle = handle;
       bird.shooterHandle = runtime.shooter;
@@ -659,8 +670,9 @@ export namespace Firebird
       };
       const Flight::Vec3 launchFwd =
         initialVel.Normalized().value_or(Flight::DirectionFromAngles(projectile->data.angle.z, projectile->data.angle.x));
+      bird.skyCast = Navigation::IsSkywardCast(launchFwd);
 
-      // Check for an immediate melee enemy at launch: if present, skip the upward launch pitch
+      // Check for an immediate melee enemy at launch: if present, skip launch delay/pitch
       // offset and engage Homing right away so close-range casts never fly over the enemy's head.
       Flight::FlightParams initParams = profile->config.flight;
       if (initParams.meleeEngageDistance > 0.0f) {
@@ -688,15 +700,17 @@ export namespace Firebird
       bird.ghostCadence.Reset();
       ApplyMotion(projectile, init.velocity, init.direction, init.angles);
 
+      [[maybe_unused]] const bool isSkyCast = bird.skyCast;
       birds_.emplace(handle.native_handle(), std::move(bird));
 #ifdef FIREBIRD_DIAGNOSTICS
       logger::debug(
-        "Firebird: tracking projectile {:08X} (base {:08X}, active={}/{}, meleeLaunch={})",
+        "Firebird: tracking projectile {:08X} (base {:08X}, active={}/{}, meleeLaunch={}, skyCast={})",
         handle.native_handle(),
         base->GetFormID(),
         birds_.size(),
         settings_.Limits().maxActiveBirds,
-        initParams.launchDelay == 0.0f);
+        initParams.launchDelay == 0.0f,
+        isSkyCast);
 #endif
     }
 

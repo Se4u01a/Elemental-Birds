@@ -270,3 +270,33 @@
 - `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check` — `EXIT 0` (`[INVARIANT OK]` 44 файла, все 4 набора unit-тестов `FlightMathTests`/`CoverageTests`/`NavigationTests`/`ConfigTests`, `Firebird.dll` Release без предупреждений под `/W4 /WX`, `compile_commands.json`).
 - `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 build -Diagnostics` — `EXIT 0` (диагностическая сборка `FIREBIRD_DIAGNOSTICS` без предупреждений под `/W4 /WX`).
 - `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 build` + `deploy` + `package` — `EXIT 0` (`D:\Games\stb\[F9] Mod Organizer\mods\Firebird` и `dist\Firebird-0.1.0-Release.zip`).
+
+## 2026-12-02 — Этап 7.7: `FrostBird` и `LightningBird`, архивация совы, ровный полёт, непрерывный наземный след и исправление UX частоты шлейфа
+
+### Контекст и расследование
+- После ручного прогона Этапа 7.6 пользователь сообщил о 4 наблюдениях/запросах:
+  1. Смена частоты Ghost Trails в SKSE Menu Framework «как будто почти ничего не меняла» — корневая причина: в меню по умолчанию был открыт профиль #0 (`Firebird 0x800`), а игрок тестировал дублирующее заклинание `Firebird (Smooth) 0x840` (у которого был собственный отдельный профиль в режиме `SmoothPhantom`, игнорирующем `interval`);
+  2. Создать стихийных ястребов `FrostBird` и `LightningBird`, а прототип совы (`Frost Owl`) перенести в архив;
+  3. Птица сама набирала высоту — причины: стартовый угол `launchPitchOffsetDeg = -18.0` (задирал нос на 18° вверх) и односторонний floor-only `ApplyGroundClearance` (поднимал при просадке, но не удерживал круизный уровень сверху);
+  4. Наземный след обрывался на полпути — причины: жёсткий лимит `maxDrops = 24` на птицу в домене/JSON и `HAZD.DATA.limit = 24` при `lifetime = 5.0` с в `FirebirdSpell.esp`.
+
+### Что сделано и принятые решения
+- **Архивация совы и 3 стихийных ястреба:**
+  - `tools/BuildOwlNif.py`, `content/meshes/Firebird/FrostOwl.nif`, `content/textures/Firebird/FrostOwl*.dds` перенесены в `archive/owl/` (`git mv`), пустой `content/textures/` удалён, `tools/Dev.ps1` очищает устаревшие `FrostOwl.*` из MO2 при деплое.
+  - `tools/BuildHawkNif.py` расширен на 3 детерминированных SSE-варианта: `FirebirdHawk.nif`, `FrostBirdHawk.nif` (ледяное свечение + `AddOnNode15/18`, `BSXFlags=0x11`) и `LightningBirdHawk.nif` (электрическое свечение + `AddOnNode33/72`, `BSXFlags=0x11`).
+  - `tools/BuildEsp.py` + `content/FirebirdSpell.esp` (6,397 Б, ESL `0x0200`, 27 записей): консолидирован до 3 чистых заклинаний (`Firebird` `0x800..0x814`, `FrostBird` `0x860..0x863` + `0x830..0x834`, `LightningBird` `0x870..0x884`), убраны дубликаты `(Smooth)`; у всех 3 `HAZD` выставлены `limit = 80` и `lifetime = 3.5` с.
+- **Ровный круизный полёт vs намеренный бросок в небо:**
+  - `src/domain/FlightMath.ixx`: дефолты `launchPitchOffsetDeg = 0.0f`, `launchDelay = 0.12f`.
+  - `src/domain/Navigation.ixx`: `IsSkywardCast` (`kSkywardCastMinZ = 0.37f` / ~22°), двусторонний `ApplyGroundClearance(..., skyCast, hasLockedTarget)` с `minGroundClearance = 100.0f` (~1.4 м): при обычном касте птица удерживает заданный уровень над землёй (поднимается ниже порога и плавно гасит подъём/возвращается к круизной высоте выше порога, если нет погони за высокой целью или `VerticalVault`), а при броске в небо (`skyCast == true`) летит вверх свободно (защищается только от пола).
+  - `src/ObstacleAvoidance.ixx` и `src/BirdRuntime.ixx`: проброс `bird.skyCast` и углублённый нижний луч (`max(700, clearance * 5)`).
+- **Непрерывный наземный след:**
+  - `src/domain/FlightMath.ixx` (`FireTrailTracker::Advance`) и `src/domain/Config.ixx`: `maxDrops == 0` трактуется как безлимит (допустимый диапазон `0..1024`, дефолт `0`), старые наземные пятна плавно угасают через `3.5` с, а новые стелятся до самого конца полёта.
+- **UX частоты шлейфа в SKSE Menu Framework:**
+  - `src/Settings.ixx` + `src/BirdRuntime.ixx` + `src/SettingsMenu.ixx`: lock-free трекинг последнего применённого игроком заклинания (`RecordLastCast` / `LastCastProjectileId`) с автовыбором этого профиля в `SettingsMenu::EnsureDraftSynced()`, добавлена кнопка **«Применить шлейф ко всем птицам»** (копирует режим/частоту/параметры фантомов во все 3 профиля с сохранением стихийных цветов).
+  - `src/SilhouettePool.ixx` + `src/BirdRuntime.ixx`: добавлен `DetachPhantomsForBird(birdHandle)` для мгновенного отключения активных фантомов при переключении в `Off` или `Stepped`.
+- **Тесты и инварианты:** расширены `FlightMathTests` (безлимитный `maxDrops == 0`, ровный вылет), `NavigationTests` (`TestCruiseAltitudeHoldAndSkywardCast`), `ConfigTests` (3 стихийных профиля `0x800`/`0x860`/`0x870`) и `tools/CheckInvariants.py` (3 NIF, 27 записей ESP, пропуск `archive/`).
+
+### Фактически запущенные проверки
+- `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check` — `EXIT 0` (`[INVARIANT OK]` 42 файла, все 4 набора unit-тестов `FlightMathTests`/`CoverageTests`/`NavigationTests`/`ConfigTests`, `Firebird.dll` Release без предупреждений под `/W4 /WX`, `compile_commands.json`).
+- `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 build -Diagnostics` — `EXIT 0` (диагностическая сборка `FIREBIRD_DIAGNOSTICS` без предупреждений под `/W4 /WX`).
+- `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 build` + `deploy` + `package` — `EXIT 0` (`D:\Games\stb\[F9] Mod Organizer\mods\Firebird` и `dist\Firebird-0.1.0-Release.zip`).

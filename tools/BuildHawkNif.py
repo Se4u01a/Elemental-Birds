@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Deterministic SSE NIF builder for Firebird's animated hawk mesh.
+"""Deterministic SSE NIF builder for Firebird's elemental animated hawk meshes.
 
 Extracts the BirdOPreyBody01 subtree (body + 2-joint left/right wings, 5 rigid BSTriShape
 parts, vanilla FXbird01 textures) from Skyrim - Meshes0.bsa's meshes\\critters\\fchawk\\fchawknonest.nif,
 strips the sky-circling NiPathInterpolator, EditorMarker, and NiTransformControllers, centers
-and scales the hawk to projectile scale (0.55), and writes a clean SSE NIF (user=12, user2=100):
+and scales the hawk to projectile scale (0.55), and writes clean SSE NIFs (user=12, user2=100):
     content/meshes/Firebird/FirebirdHawk.nif
+    content/meshes/Firebird/FrostBirdHawk.nif
+    content/meshes/Firebird/LightningBirdHawk.nif
 """
 
 from __future__ import annotations
@@ -13,22 +15,100 @@ from __future__ import annotations
 import argparse
 import struct
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_BSA = Path(r"D:\Games\stb\Data\Skyrim - Meshes0.bsa")
-DEFAULT_OUT = ROOT / "content" / "meshes" / "Firebird" / "FirebirdHawk.nif"
+MESH_OUT_DIR = ROOT / "content" / "meshes" / "Firebird"
+DEFAULT_OUT = MESH_OUT_DIR / "FirebirdHawk.nif"
 SOURCE_NIF_PATH = "meshes\\critters\\fchawk\\fchawknonest.nif"
 HAWK_SCALE = 0.55
 
-REQUIRED_NODES = (
-    "FirebirdHawk",
+BASE_REQUIRED_NODES = (
     "BirdOPreyBody01",
     "bopWingR05",
     "bopWingR06",
     "bopWingL05",
     "bopWingL06",
 )
+REQUIRED_NODES = ("FirebirdHawk",) + BASE_REQUIRED_NODES
+
+IDENTITY_ROT = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
+ADDON15_ROT = (1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0)
+ADDON18_ROT = (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0)
+
+
+@dataclass(frozen=True)
+class AddonSpec:
+    name: str
+    value: int
+    pos: tuple[float, float, float]
+    rot: tuple[float, ...]
+
+
+@dataclass(frozen=True)
+class HawkVariant:
+    key: str
+    filename: str
+    root_name: str
+    bsx_flags: int
+    emissive_color: tuple[float, float, float] | None
+    emissive_mult: float | None
+    specular_color: tuple[float, float, float] | None
+    specular_strength: float | None
+    addons: tuple[AddonSpec, ...]
+
+
+HAWK_VARIANTS: tuple[HawkVariant, ...] = (
+    HawkVariant(
+        key="fire",
+        filename="FirebirdHawk.nif",
+        root_name="FirebirdHawk",
+        bsx_flags=0x00000002,  # Animated
+        emissive_color=None,
+        emissive_mult=None,
+        specular_color=None,
+        specular_strength=None,
+        addons=(),
+    ),
+    HawkVariant(
+        key="frost",
+        filename="FrostBirdHawk.nif",
+        root_name="FrostBirdHawk",
+        bsx_flags=0x00000011,  # Animated | AddOn
+        emissive_color=(0.32, 0.85, 1.00),
+        emissive_mult=2.80,
+        specular_color=(0.75, 0.96, 1.00),
+        specular_strength=1.40,
+        # Exact vanilla IceProjectile01.nif frost trail AddOnNodes:
+        #   AddOnNode15 -> MPS\MPSFrostMistTrail01.nif
+        #   AddOnNode18 -> MPS\MPSFrostMAGIceSpray.nif
+        addons=(
+            AddonSpec("AddOnNode15", 15, (0.0, -6.0, 0.0), ADDON15_ROT),
+            AddonSpec("AddOnNode18", 18, (0.0, -12.0, 0.0), ADDON18_ROT),
+        ),
+    ),
+    HawkVariant(
+        key="lightning",
+        filename="LightningBirdHawk.nif",
+        root_name="LightningBirdHawk",
+        bsx_flags=0x00000011,  # Animated | AddOn
+        emissive_color=(0.48, 0.72, 1.00),
+        emissive_mult=3.20,
+        specular_color=(0.80, 0.88, 1.00),
+        specular_strength=1.60,
+        # Verified vanilla shock particle AddOnNodes (Skyrim.esm + ShockWallFX01.nif):
+        #   AddOnNode33 -> MPS\MPSShockImpacts01.nif
+        #   AddOnNode72 -> MPS\MPSShockImpacts02.nif
+        addons=(
+            AddonSpec("AddOnNode33", 33, (0.0, -4.0, 0.0), IDENTITY_ROT),
+            AddonSpec("AddOnNode72", 72, (0.0, -10.0, 0.0), IDENTITY_ROT),
+        ),
+    ),
+)
+
+VARIANTS_BY_KEY = {v.key: v for v in HAWK_VARIANTS}
 
 # Original block indices kept from fchawknonest.nif (order defines new block indices 0..22).
 KEPT_OLD_INDICES = (
@@ -227,15 +307,41 @@ def pack_node_block(
     return bytes(buf)
 
 
-def build_hawk_nif(bsa_path: Path = DEFAULT_BSA) -> bytes:
-    src_blob = read_file_from_bsa(bsa_path, SOURCE_NIF_PATH)
-    nif = parse_nif(src_blob)
+def pack_bs_value_node(
+    name_idx: int,
+    pos: tuple[float, float, float],
+    rot: tuple[float, ...],
+    value: int,
+    value_flags: int = 0x00,
+    flags: int = 0x0008000E,
+) -> bytes:
+    # Exact 85-byte SSE BSValueNode layout verified against Skyrim - Meshes1.bsa.
+    base = pack_node_block(
+        name_idx=name_idx,
+        extras=[],
+        flags=flags,
+        pos=pos,
+        rot=rot,
+        scale=1.0,
+        children=[],
+    )
+    return base + struct.pack("<iB", value, value_flags)
+
+
+def build_hawk_variant_nif(
+    variant: HawkVariant,
+    bsa_path: Path = DEFAULT_BSA,
+    src_nif_parsed: dict | None = None,
+) -> bytes:
+    nif = src_nif_parsed if src_nif_parsed is not None else parse_nif(read_file_from_bsa(bsa_path, SOURCE_NIF_PATH))
     if nif["user_ver"] != 12 or nif["user_ver2"] != 100:
         raise ValueError(f"Expected SSE NIF user=12 user2=100, got {nif['user_ver']}/{nif['user_ver2']}")
 
     src_blocks = nif["blocks"]
     src_strings = nif["strings"]
     old_to_new = {old_idx: new_idx for new_idx, old_idx in enumerate(KEPT_OLD_INDICES)}
+    addon_base_idx = len(KEPT_OLD_INDICES)
+    addon_indices = [addon_base_idx + i for i in range(len(variant.addons))]
 
     new_strings: list[str] = []
     str_to_idx: dict[str, int] = {}
@@ -253,28 +359,27 @@ def build_hawk_nif(bsa_path: Path = DEFAULT_BSA) -> bytes:
             return -1
         return intern(src_strings[old_str_idx])
 
-    identity_rot = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
     new_blocks: list[tuple[str, bytes]] = []
 
     for old_idx in KEPT_OLD_INDICES:
         btype, bdata = src_blocks[old_idx]
         if old_idx == 0:
             assert btype == "BSFadeNode"
+            root_children = [old_to_new[14], *addon_indices]
             new_data = pack_node_block(
-                name_idx=intern("FirebirdHawk"),
+                name_idx=intern(variant.root_name),
                 extras=[old_to_new[1]],
                 flags=0x000E,
                 pos=(0.0, 0.0, 0.0),
-                rot=identity_rot,
+                rot=IDENTITY_ROT,
                 scale=1.0,
-                children=[old_to_new[14]],
+                children=root_children,
             )
             new_blocks.append((btype, new_data))
         elif old_idx == 1:
             assert btype == "BSXFlags"
             old_nidx, _old_val = struct.unpack_from("<iI", bdata, 0)
-            # Flag 0x0002 = Animated (no Havok collision, no EditorMarker).
-            new_blocks.append((btype, struct.pack("<iI", remap_str(old_nidx), 0x00000002)))
+            new_blocks.append((btype, struct.pack("<iI", remap_str(old_nidx), variant.bsx_flags)))
         elif btype == "NiNode":
             old_nidx, ne = struct.unpack_from("<iI", bdata, 0)
             bo = 8 + 4 * ne
@@ -292,7 +397,7 @@ def build_hawk_nif(bsa_path: Path = DEFAULT_BSA) -> bytes:
                 extras=[],
                 flags=flg,
                 pos=pos,
-                rot=identity_rot,
+                rot=IDENTITY_ROT,
                 scale=node_scale,
                 children=new_children,
             )
@@ -318,6 +423,17 @@ def build_hawk_nif(bsa_path: Path = DEFAULT_BSA) -> bytes:
             # offset: shaderType(4) + name(4) + numExtra(4) + ctrl(4) + flags1(4) + flags2(4) + uvOff(8) + uvScale(8) = 40
             (old_texset,) = struct.unpack_from("<i", bdata, 40)
             struct.pack_into("<i", out, 40, old_to_new[old_texset] if old_texset >= 0 else -1)
+            # Elemental self-illumination / specular tint (exact 100-byte SSE BSLightingShaderProperty layout):
+            #   44..56: emissiveColor (3f), 56..60: emissiveMult (f)
+            #   76..88: specularColor (3f), 88..92: specularStrength (f)
+            if variant.emissive_color is not None:
+                struct.pack_into("<3f", out, 44, *variant.emissive_color)
+            if variant.emissive_mult is not None:
+                struct.pack_into("<f", out, 56, variant.emissive_mult)
+            if variant.specular_color is not None:
+                struct.pack_into("<3f", out, 76, *variant.specular_color)
+            if variant.specular_strength is not None:
+                struct.pack_into("<f", out, 88, variant.specular_strength)
             new_blocks.append((btype, bytes(out)))
         elif btype == "NiAlphaProperty":
             out = bytearray(bdata)
@@ -329,6 +445,19 @@ def build_hawk_nif(bsa_path: Path = DEFAULT_BSA) -> bytes:
             new_blocks.append((btype, bdata))
         else:
             raise ValueError(f"Unexpected block type {btype} at old index {old_idx}")
+
+    for addon in variant.addons:
+        new_blocks.append(
+            (
+                "BSValueNode",
+                pack_bs_value_node(
+                    name_idx=intern(addon.name),
+                    pos=addon.pos,
+                    rot=addon.rot,
+                    value=addon.value,
+                ),
+            )
+        )
 
     # Collect unique block types in deterministic order of first appearance.
     type_list: list[str] = []
@@ -366,70 +495,97 @@ def build_hawk_nif(bsa_path: Path = DEFAULT_BSA) -> bytes:
     return bytes(out)
 
 
-def verify_nif_blob(blob: bytes) -> list[str]:
+def build_hawk_nif(bsa_path: Path = DEFAULT_BSA) -> bytes:
+    return build_hawk_variant_nif(VARIANTS_BY_KEY["fire"], bsa_path=bsa_path)
+
+
+def verify_nif_blob(blob: bytes, variant: HawkVariant | None = None) -> list[str]:
+    v = variant if variant is not None else VARIANTS_BY_KEY["fire"]
     errors: list[str] = []
     try:
         parsed = parse_nif(blob)
     except Exception as exc:
-        return [f"Failed to parse NIF: {exc}"]
+        return [f"Failed to parse {v.filename}: {exc}"]
 
     if parsed["user_ver"] != 12 or parsed["user_ver2"] != 100:
-        errors.append(f"Expected SSE NIF user=12/user2=100, got {parsed['user_ver']}/{parsed['user_ver2']}")
+        errors.append(f"{v.filename}: expected SSE NIF user=12/user2=100, got {parsed['user_ver']}/{parsed['user_ver2']}")
     types = [t for t, _ in parsed["blocks"]]
     for forbidden in ("NiPathInterpolator", "NiTransformController", "NiTriShape", "bhkCollisionObject"):
         if forbidden in types:
-            errors.append(f"Forbidden block type present in FirebirdHawk.nif: {forbidden}")
+            errors.append(f"{v.filename}: forbidden block type present: {forbidden}")
     if types.count("BSTriShape") != 5:
-        errors.append(f"Expected 5 BSTriShape blocks, found {types.count('BSTriShape')}")
+        errors.append(f"{v.filename}: expected 5 BSTriShape blocks, found {types.count('BSTriShape')}")
+    if types.count("BSValueNode") != len(v.addons):
+        errors.append(f"{v.filename}: expected {len(v.addons)} BSValueNode blocks, found {types.count('BSValueNode')}")
     strings = set(parsed["strings"])
-    for req in REQUIRED_NODES:
+    for req in (v.root_name,) + BASE_REQUIRED_NODES + tuple(a.name for a in v.addons):
         if req not in strings:
-            errors.append(f"Missing required node string '{req}' in FirebirdHawk.nif")
+            errors.append(f"{v.filename}: missing required node string '{req}'")
     if "EditorMarker" in strings:
-        errors.append("EditorMarker must not be present in FirebirdHawk.nif")
+        errors.append(f"{v.filename}: EditorMarker must not be present")
     if parsed["footer"] != struct.pack("<Ii", 1, 0):
-        errors.append(f"Unexpected NIF footer: {parsed['footer'].hex()}")
+        errors.append(f"{v.filename}: unexpected NIF footer: {parsed['footer'].hex()}")
     return errors
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Build deterministic FirebirdHawk.nif from vanilla Skyrim BSA.")
+    parser = argparse.ArgumentParser(description="Build deterministic Firebird/FrostBird/LightningBird hawk NIFs.")
     parser.add_argument("--bsa", type=Path, default=DEFAULT_BSA, help="Path to Skyrim - Meshes0.bsa")
-    parser.add_argument("--output", type=Path, default=DEFAULT_OUT, help="Output NIF path")
-    parser.add_argument("--check", action="store_true", help="Verify FirebirdHawk.nif structure and BSA sync")
+    parser.add_argument("--output-dir", type=Path, default=MESH_OUT_DIR, help="Output directory for hawk NIFs")
+    parser.add_argument("--check", action="store_true", help="Verify all 3 hawk NIFs structure and BSA sync")
     args = parser.parse_args()
 
+    src_parsed = parse_nif(read_file_from_bsa(args.bsa, SOURCE_NIF_PATH)) if args.bsa.is_file() else None
+
     if args.check:
-        if not args.output.is_file():
-            print(f"[FAIL] Missing {args.output}", file=sys.stderr)
-            return 1
-        actual = args.output.read_bytes()
-        errs = verify_nif_blob(actual)
+        failed = False
+        for variant in HAWK_VARIANTS:
+            out_path = args.output_dir / variant.filename
+            if not out_path.is_file():
+                print(f"[FAIL] Missing {out_path}", file=sys.stderr)
+                failed = True
+                continue
+            actual = out_path.read_bytes()
+            errs = verify_nif_blob(actual, variant)
+            if errs:
+                for e in errs:
+                    print(f"[FAIL] {e}", file=sys.stderr)
+                failed = True
+                continue
+            if src_parsed is not None:
+                expected = build_hawk_variant_nif(variant, bsa_path=args.bsa, src_nif_parsed=src_parsed)
+                if actual != expected:
+                    print(
+                        f"[FAIL] {out_path} is out of sync with tools/BuildHawkNif.py "
+                        f"({len(actual)} vs {len(expected)} bytes)",
+                        file=sys.stderr,
+                    )
+                    failed = True
+                    continue
+            print(
+                f"[OK] {out_path} ({len(actual)} bytes, SSE user2=100, 5 BSTriShape, "
+                f"{len(variant.addons)} BSValueNode)"
+            )
+        return 1 if failed else 0
+
+    if src_parsed is None:
+        print(f"[FAIL] Source BSA not found: {args.bsa}", file=sys.stderr)
+        return 1
+
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    for variant in HAWK_VARIANTS:
+        blob = build_hawk_variant_nif(variant, bsa_path=args.bsa, src_nif_parsed=src_parsed)
+        errs = verify_nif_blob(blob, variant)
         if errs:
             for e in errs:
                 print(f"[FAIL] {e}", file=sys.stderr)
             return 1
-        if args.bsa.is_file():
-            expected = build_hawk_nif(args.bsa)
-            if actual != expected:
-                print(
-                    f"[FAIL] {args.output} is out of sync with tools/BuildHawkNif.py "
-                    f"({len(actual)} vs {len(expected)} bytes)",
-                    file=sys.stderr,
-                )
-                return 1
-        print(f"[OK] {args.output} ({len(actual)} bytes, SSE user2=100, 5 BSTriShape, 4 wing joints)")
-        return 0
-
-    blob = build_hawk_nif(args.bsa)
-    errs = verify_nif_blob(blob)
-    if errs:
-        for e in errs:
-            print(f"[FAIL] {e}", file=sys.stderr)
-        return 1
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_bytes(blob)
-    print(f"Generated {args.output} ({len(blob)} bytes, SSE user2=100, 5 BSTriShape, 4 wing joints)")
+        out_path = args.output_dir / variant.filename
+        out_path.write_bytes(blob)
+        print(
+            f"Generated {out_path} ({len(blob)} bytes, SSE user2=100, 5 BSTriShape, "
+            f"{len(variant.addons)} BSValueNode)"
+        )
     return 0
 
 
