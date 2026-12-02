@@ -3,12 +3,16 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
+import struct
+import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+SKYRIM_TOOLS_ESPSCAN = Path(r"D:\Games\SkyrimTools\scripts\esp\espscan.py")
 
 SKIP_FILES = {
     "compile_commands.json",
@@ -62,7 +66,7 @@ VALID_INI_KEYS = {
     "VerboseLog": (0, 1),
 }
 
-FORM_SPEC_RE = re.compile(r"^[^|]+\.(?:esp|esm|esl)\|(?:0[xX])?[0-9a-fA-F]{1,6}$", re.IGNORECASE)
+FORM_SPEC_RE = re.compile(r"^([^|]+\.(?:esp|esm|esl))\|(?:0[xX])?([0-9a-fA-F]{1,6})$", re.IGNORECASE)
 
 
 def iter_repo_files() -> list[Path]:
@@ -186,6 +190,99 @@ def check_configs(errors: list[str]) -> None:
                     errors.append(f"{rel}: projectiles[{idx}].fireTrail.spell invalid FormSpec '{spell}'")
 
 
+def load_build_esp_module():
+    script = ROOT / "tools" / "BuildEsp.py"
+    spec = importlib.util.spec_from_file_location("firebird_build_esp", script)
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def check_esp_and_formid_sync(errors: list[str]) -> None:
+    esp_path = ROOT / "content" / "FirebirdSpell.esp"
+    build_esp = load_build_esp_module()
+    if build_esp is None:
+        errors.append("Cannot import tools/BuildEsp.py")
+        return
+
+    expected_blob: bytes = build_esp.build_firebird_esp()
+    if not esp_path.is_file():
+        errors.append("Missing content/FirebirdSpell.esp (run 'python tools/BuildEsp.py')")
+        return
+
+    actual_blob = esp_path.read_bytes()
+    if actual_blob != expected_blob:
+        errors.append(
+            f"content/FirebirdSpell.esp is out of sync with tools/BuildEsp.py "
+            f"({len(actual_blob)} vs {len(expected_blob)} bytes)"
+        )
+        return
+
+    # Verify TES4 ESL flag (0x0200) and FormVersion 44 directly from header.
+    if len(actual_blob) < 24 or actual_blob[:4] != b"TES4":
+        errors.append("content/FirebirdSpell.esp has invalid TES4 header")
+        return
+    tes4_flags, _tes4_fid, _vc, form_ver, _unk = struct.unpack_from("<IIIHH", actual_blob, 8)
+    if (tes4_flags & 0x0200) == 0:
+        errors.append("content/FirebirdSpell.esp is missing ESL Light Master flag (0x0200)")
+    if form_ver != 44:
+        errors.append(f"content/FirebirdSpell.esp has FormVersion {form_ver}, expected 44")
+
+    # Verify ESL local FormID range (0x800..0xFFF) and JSON <-> ESP FormID sync.
+    exported: dict[str, tuple[str, int]] = build_esp.EXPORTED_FORMS
+    forms_by_local_id: dict[int, tuple[str, str]] = {}
+    for edid, (rec_type, local_id) in exported.items():
+        if not (0x800 <= local_id <= 0xFFF):
+            errors.append(f"BuildEsp.py FormID {edid}=0x{local_id:06X} outside ESL range 0x800..0xFFF")
+        forms_by_local_id[local_id] = (rec_type, edid)
+
+    json_path = ROOT / "config" / "Firebird" / "FirebirdSpell.json"
+    if json_path.is_file():
+        data = json.loads(json_path.read_text(encoding="utf-8"))
+        for idx, item in enumerate(data.get("projectiles", [])):
+            proj_spec = item.get("projectile", "")
+            match = FORM_SPEC_RE.match(proj_spec)
+            if match and match.group(1).lower() == "firebirdspell.esp":
+                local_id = int(match.group(2), 16)
+                found = forms_by_local_id.get(local_id)
+                if not found or found[0] != "PROJ":
+                    errors.append(
+                        f"FirebirdSpell.json projectiles[{idx}].projectile '{proj_spec}' "
+                        f"does not match a PROJ FormID in tools/BuildEsp.py"
+                    )
+            ft = item.get("fireTrail", {})
+            if isinstance(ft, dict) and ft.get("enabled"):
+                spell_spec = ft.get("spell", "")
+                sm = FORM_SPEC_RE.match(spell_spec)
+                if sm and sm.group(1).lower() == "firebirdspell.esp":
+                    local_id = int(sm.group(2), 16)
+                    found = forms_by_local_id.get(local_id)
+                    if not found or found[0] != "SPEL":
+                        errors.append(
+                            f"FirebirdSpell.json projectiles[{idx}].fireTrail.spell '{spell_spec}' "
+                            f"does not match a SPEL FormID in tools/BuildEsp.py"
+                        )
+
+    # Run SkyrimTools espscan.py when available in the local environment.
+    if SKYRIM_TOOLS_ESPSCAN.is_file():
+        proc = subprocess.run(
+            [sys.executable, str(SKYRIM_TOOLS_ESPSCAN), str(esp_path), "text", "Firebird"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            errors.append(f"espscan.py failed ({proc.returncode}): {proc.stderr.strip()}")
+        else:
+            lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+            found_edids = {ln.split()[-1] for ln in lines if len(ln.split()) >= 3}
+            for edid in exported:
+                if edid not in found_edids:
+                    errors.append(f"espscan.py did not find expected record '{edid}' in FirebirdSpell.esp")
+
+
 def check_xmake_version(errors: list[str]) -> None:
     xmake_path = ROOT / "xmake.lua"
     if not xmake_path.is_file():
@@ -194,7 +291,7 @@ def check_xmake_version(errors: list[str]) -> None:
     text = xmake_path.read_text(encoding="utf-8")
     versions = re.findall(r'set_version\("([0-9]+\.[0-9]+\.[0-9]+)"\)', text)
     if len(versions) != 1:
-        errors.append(f"xmake.lua must declare exactly one set_version(\"x.y.z\"), found {len(versions)}")
+        errors.append(f'xmake.lua must declare exactly one set_version("x.y.z"), found {len(versions)}')
 
 
 def main() -> int:
@@ -203,6 +300,7 @@ def main() -> int:
     check_domain_isolation(errors)
     check_encoding_and_eol(files, errors)
     check_configs(errors)
+    check_esp_and_formid_sync(errors)
     check_xmake_version(errors)
 
     if errors:
@@ -210,7 +308,10 @@ def main() -> int:
             print(f"[INVARIANT FAIL] {err}", file=sys.stderr)
         return 1
 
-    print(f"[INVARIANT OK] Checked {len(files)} files: domain isolation, UTF-8/EOL, PS5.1 ASCII, configs, xmake version")
+    print(
+        f"[INVARIANT OK] Checked {len(files)} files: domain isolation, UTF-8/EOL, PS5.1 ASCII, "
+        f"configs, ESP/FormID sync, xmake version"
+    )
     return 0
 
 

@@ -25,6 +25,14 @@
 - `Firebird.ProjectileHooks` (`src/ProjectileHooks.ixx`) — NG vtable-хуки на `RE::VTABLE_MissileProjectile[0]` (`UpdateImpl`, `GetGravity`, `CanReorient`) с учётом VR-смещения слотов.
 - `src/Plugin.cpp` — composition root: `SKSEPluginLoad`, подписка на `SKSE::MessagingInterface`, `Revert` (`FBRD`), хуки `FrameUpdate` (`Main::Update`, вызывает `FlushFireTrail()`, `PruneInvalid()`, `silhouettes.Tick()`, `EmitGhostTrails()` вне паузы) и `Shutdown` (`WinMain`) под гейтом аудированных версий.
 
+### Контент-пак (`tools/BuildEsp.py` -> `content/FirebirdSpell.esp`)
+- ESL-flagged Light Master (`TES4.flags = 0x0200`, `FormVersion = 44`, мастер `Skyrim.esm`):
+  - `0x000800` `PROJ FirebirdProj` (`Critters\fcHawk\fcHawkGO.nif`, взрыв при контакте `FirebirdExplosion`);
+  - `0x000801` `EXPL FirebirdExplosion` (`Magic\FireBallExp01.nif`);
+  - `0x000802` `MGEF FirebirdEffect` (Destruction, Fire & Forget, Aimed);
+  - `0x000803` `SPEL FirebirdSpell` (играбельное заклинание «Firebird»);
+  - `0x000810` `SPEL FirebirdTrailSpell` -> `0x000811` `MGEF FirebirdTrailEffect` -> `0x000812` `PROJ FirebirdTrailProj` -> `0x000813` `EXPL FirebirdTrailExpl` -> `0x000814` `HAZD FirebirdTrailHazard` (`Magic\FireWallFX01.nif`, 5 с, `kAlignToNormal | kDropToGround`, ванильный урон `HazardWallofFireSpell 0008F3F1`).
+
 ## 3. Потоки данных и точки интеграции
 - **Конфигурация:** `Data/SKSE/Plugins/Firebird.ini` читается при старте `SKSEPluginLoad`; все `Data/SKSE/Plugins/Firebird/*.json` читаются и разрешаются на `kDataLoaded`.
 - **Поток FireTrail:** `MissileProjectile::UpdateImpl` никогда не вызывает `LaunchSpell` рекурсивно — `BirdRuntime::UpdateBird` лишь накапливает пройденную дистанцию через `FireTrailTracker` и кладёт `PendingFireDrop` (хендл стрелка + позиция + `SpellItem*`) в `pendingDrops_`. В следующем кадре `FrameUpdate` вызывает `birds.FlushFireTrail()`, который обменивает очередь на локальный буфер и выпускает заклинания вертикально вниз (`pitch = +pi/2`).
@@ -42,6 +50,7 @@
 | Безопасность ссылок | Между кадрами хранятся только `RE::ObjectRefHandle` / `RE::ActorHandle`; `SilhouettePool` хранит только собственные клоны и DFS-индексы, никаких живых `RE::Projectile*`/`RE::NiNode*` | Код-ревью + инварианты жизненного цикла |
 | Главный поток и отсутствие рекурсии | Все мутации сцены, `LaunchSpell` (`FlushFireTrail`) и операции `SilhouettePool` выполняются строго на главном потоке в `FrameUpdate`, никогда рекурсивно из `UpdateImpl` | Архитектура `FrameUpdate` / `UpdateImpl` + гарда `spawningFireTrail_` |
 | Порядок уничтожения fade-контроллера | В `GhostSlot` поле `fade` (`BSFadeNode`) объявлено раньше `root`, чтобы клонированная сцена и ссылки шейдеров уничтожались раньше `fade` | Структура `GhostSlot` в `src/SilhouettePool.ixx` |
+| Синхронность ESP и FormID | `content/FirebirdSpell.esp` байтово совпадает с `tools/BuildEsp.py`, имеет ESL-флаг `0x0200` / FormVersion `44`, проходит `espscan.py`, а FormID в `config/Firebird/FirebirdSpell.json` совпадают с `EXPORTED_FORMS` | `tools/CheckInvariants.py` + `tools/BuildEsp.py --check` |
 | Гигиена кодировок и PS 5.1 | UTF-8 без BOM, LF для кода/JSON/MD, CRLF для `.ps1`/`.ini`, `.ps1` строго чистый ASCII | `tools/CheckInvariants.py` + `.githooks/pre-commit` |
 | Нулевая политика предупреждений | Цели проекта собираются с `/W4 /WX` | `xmake.lua` + `.\tools\Dev.ps1 check` |
 
@@ -50,7 +59,7 @@
 |---|---|---|
 | `compile_commands.json` | `xmake.lua` | `.\tools\Dev.ps1 compile-commands` (входит в `check`) |
 | `config/Firebird.ini`, `config/Firebird/*.json` | Схема в `src/domain/Config.ixx` и `docs/SPEC.md` | `python tools/CheckInvariants.py` + `Firebird.ConfigTests` |
-| `content/FirebirdSpell.esp` *(planned, этап 5.1)* | `tools/BuildEsp.py` | `python tools/BuildEsp.py --check` + `espscan.py` |
+| `content/FirebirdSpell.esp` | `tools/BuildEsp.py` | `python tools/BuildEsp.py --check` + `tools/CheckInvariants.py` + `espscan.py` |
 
 ## 6. Жизненный цикл, потокобезопасность и ограничения
 - Runtime-состояние никогда не сериализуется в сохранения (`FBRD` регистрирует только `Revert`).
@@ -62,3 +71,4 @@
 - Спецификация и обоснование заимствований из `GhostTrails`, `STB_ProjectileControl` и `SkywindProjectiles` зафиксированы в [`docs/SPEC.md`](SPEC.md).
 - Собственный RFC-8259 JSON-парсер в `src/domain/Config.ixx` выбран вместо внешних JSON-пакетов для нулевых зависимостей unit-тестов, отсутствия исключений и чистой совместимости с C++23-модулями MSVC.
 - Пул силуэтов индексируется по `BGSProjectile::formID` с без-указательной структурной сигнатурой `NodeSignature` и DFS-индексами `sourceIndex`, что позволяет одновременно летящим экземплярам одного и того же снаряда делить общий пул без удержания живых `NiNode*` между кадрами.
+- Для `FirebirdTrailSpell` выбран ванильный механизм `EXPL.impactPlacedObject -> HAZD` (подтверждённый по `CWCatapultExp -> FireBarrierHazardDropCatapult` и `FXSummonHazardPlacer` в `Skyrim.esm`), чтобы огненная полоса гарантированно ставилась на любой поверхности без зависимости от таблицы материалов `IPDS`.

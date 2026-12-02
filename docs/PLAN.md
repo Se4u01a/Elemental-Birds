@@ -85,16 +85,16 @@
 ## Этап 5 — Контент-пак (`FirebirdSpell.esp`) и полировка
 
 ### 5.1. Детерминированный генератор `FirebirdSpell.esp`, проверка `espscan.py` и авто-инвариант FormID
-- **Статус:** `TODO`
+- **Статус:** `DONE`
 - **Зависимости:** `4.1`
-- **Цель:** сгенерировать детерминированный ESL-flagged `FirebirdSpell.esp` (`FirebirdProj`, `FirebirdExplosion`, `FirebirdSpell`, `FirebirdTrailSpell` с `BGSHazard`), синхронизировать его FormID с `config/Firebird/FirebirdSpell.json` и закрепить это авто-инвариантом + прогоном `espscan.py`.
+- **Цель:** сгенерировать детерминированный ESL-flagged `FirebirdSpell.esp` (`FirebirdProj`, `FirebirdExplosion`, `FirebirdEffect`, `FirebirdSpell`, `FirebirdTrailSpell` + `FirebirdTrailEffect`/`FirebirdTrailProj`/`FirebirdTrailExpl`/`FirebirdTrailHazard`), синхронизировать его FormID с `config/Firebird/FirebirdSpell.json` и закрепить это авто-инвариантом + прогоном `espscan.py`.
 - **Изменения:**
   - `tools/BuildEsp.py` (`--check` и генерация `content/FirebirdSpell.esp`);
-  - проверка `espscan.py` и синхронизации FormID между `BuildEsp.py` и `config/Firebird/FirebirdSpell.json` в `tools/CheckInvariants.py`;
-  - финализация `docs/TESTING.md` (полная матрица ручных тест-кейсов в игре) и `README.md`.
+  - проверка `BuildEsp.py --check`, `espscan.py` и синхронизации FormID между `BuildEsp.py` и `config/Firebird/FirebirdSpell.json` в `tools/CheckInvariants.py`;
+  - финализация `docs/TESTING.md`, `docs/ARCHITECTURE.md`, `README.md` и проверка `.\tools\Dev.ps1 package`.
 - **Критерии приёмки:**
   - `.\tools\Dev.ps1 check` зелёный, включая `BuildEsp.py --check`, `espscan.py` и синхронизацию FormID;
-  - пакет собирается через `.\tools\Dev.ps1 package` и готов к установке в MO2.
+  - пакет собирается через `.\tools\Dev.ps1 package` и содержит DLL, INI, JSON, `FirebirdSpell.esp` и `README.md`.
 
 ---
 

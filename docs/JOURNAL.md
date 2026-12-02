@@ -86,3 +86,21 @@
 ### Фактически запущенные проверки
 - `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check` — `EXIT 0` (`[INVARIANT OK]` 32 файла, 3 набора unit-тестов включая новые тесты `CoverageTests`, `Firebird.dll` Release без предупреждений, `compile_commands.json`).
 - `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 build -Diagnostics` — `EXIT 0` (диагностическая сборка `FIREBIRD_DIAGNOSTICS` без предупреждений под `/W4 /WX`).
+
+## 2026-12-02 — Этап 5.1: детерминированный `FirebirdSpell.esp`, `espscan.py` и авто-инвариант FormID
+
+### Контекст и факты
+- Проверены реальные бинарные записи и оффсеты из `D:\Games\stb\Data\Skyrim.esm` через `espscan.py` (`Firebolt` `00012FD0`, `FireboltProjectile01` `00012E84`, `FireDamageFFAimed` `00012F03`, `FireBallExp01` `000439C0`, `FireBarrierHazardDropCatapult` `000EE9F5`, `FXSummonHazardPlacer` `00095456`, `fcHawkGO` `00105821`).
+- Подтверждено, что `FXbirdOPreyNoNestACT` (`fcHawkNoNest.nif`) имеет огромные границы (`OBND` со сдвигом на >3000 ед. из-за запечённой траектории полёта в небе), тогда как `Critters\fcHawk\fcHawkGO.nif` отцентрирован в `(0, 0, 0)` и идеально подходит для снаряда.
+- Подтверждено по `Skyrim.esm` (`CWCatapultExp` -> `FireBarrierHazardDropCatapult`, `FXSummonHazardPlacer` -> `SummonFXLightHazard`), что `EXPL.DATA[0x10]` (`impactPlacedObject`) напрямую ставит `BGSHazard` при попадании снаряда в любую поверхность; для `MGEF.DATA` подтверждён точный оффсет `castingArt = 0x5C` и `dualCastScale = 0x70`.
+
+### Что сделано и принятые решения
+- Создан самодостаточный детерминированный генератор `tools/BuildEsp.py` (`--check`) и сгенерирован ESL-плагин `content/FirebirdSpell.esp` (2266 байт, 9 записей: `FirebirdProj` `0x800`, `FirebirdExplosion` `0x801`, `FirebirdEffect` `0x802`, `FirebirdSpell` `0x803`, `FirebirdTrailSpell` `0x810`, `FirebirdTrailEffect` `0x811`, `FirebirdTrailProj` `0x812`, `FirebirdTrailExpl` `0x813`, `FirebirdTrailHazard` `0x814`).
+- Расширен `tools/CheckInvariants.py`: проверка байтовой идентичности `content/FirebirdSpell.esp` с `tools/BuildEsp.py`, флага ESL `0x0200`, `FormVersion = 44`, синхронизации FormID между `BuildEsp.py` и `config/Firebird/FirebirdSpell.json`, а также запуск `espscan.py`.
+- Финализированы `docs/PLAN.md`, `docs/STATUS.md`, `docs/ARCHITECTURE.md`, `docs/TESTING.md` и `README.md`.
+
+### Фактически запущенные проверки
+- `python .\tools\BuildEsp.py` / `python .\tools\BuildEsp.py --check` — `EXIT 0` (`2266 bytes, ESL flag=0x200`).
+- `python 'D:\Games\SkyrimTools\scripts\esp\espscan.py' .\content\FirebirdSpell.esp text 'Firebird'` и `dump` для `01000800`/`01000803`/`01000810`/`01000814` — `EXIT 0`, все 9 записей и подзаписи декодируются без ошибок.
+- `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check` — `EXIT 0` (`[INVARIANT OK]` с проверкой ESP/FormID/espscan, все 3 набора unit-тестов, `Firebird.dll`, `compile_commands.json`).
+- `powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 package` — `EXIT 0` (`dist\Firebird-0.1.0-Release.zip`: `Firebird.dll`, `Firebird.ini`, `FirebirdSpell.json`, `FirebirdSpell.esp`, `README.md`).
