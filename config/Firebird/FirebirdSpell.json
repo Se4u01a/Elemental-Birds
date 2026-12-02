@@ -1,0 +1,35 @@
+{
+  "projectiles": [
+    {
+      "projectile": "FirebirdSpell.esp|0x000800",
+      "casterFilter": "Both",
+      "flight": {
+        "gravityScale": 0.0,
+        "launchDelay": 0.25,
+        "launchPitchOffsetDeg": -18.0,
+        "maxFlightTime": 8.0,
+        "targetMode": "NearestHostile",
+        "searchRadius": 3000.0,
+        "turnRateDegPerSec": 180.0,
+        "accelerateToSpeed": 1400.0
+      },
+      "fireTrail": {
+        "enabled": true,
+        "spell": "FirebirdSpell.esp|0x000810",
+        "stepDistance": 140.0,
+        "maxDrops": 24
+      },
+      "ghostTrail": {
+        "enabled": true,
+        "interval": 0.07,
+        "lifetime": 0.45,
+        "poolSlots": 16,
+        "startColor": [1.0, 0.85, 0.25, 0.65],
+        "endColor": [0.9, 0.12, 0.02, 0.0],
+        "startIntensity": 3.5,
+        "endIntensity": 0.8,
+        "rimPower": 2.0
+      }
+    }
+  ]
+}

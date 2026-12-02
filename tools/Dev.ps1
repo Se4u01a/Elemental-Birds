@@ -1,0 +1,185 @@
+param(
+    [Parameter(Position = 0)]
+    [ValidateSet("check", "invariants", "test", "build", "compile-commands", "deploy", "package")]
+    [string]$Action = "check",
+
+    [ValidateSet("debug", "releasedbg", "release")]
+    [string]$Mode = "releasedbg",
+
+    [switch]$Diagnostics,
+
+    [string]$CommonLib = $(if ($env:CommonLibSSE_NG) { $env:CommonLibSSE_NG } elseif ($env:CommonLibSSE_NG_DIR) { $env:CommonLibSSE_NG_DIR } else { "D:/Games/Issen/CommonLibSSE-NG" }),
+
+    [string]$DeployDir = $(if ($env:FIREBIRD_MO2_MOD) { $env:FIREBIRD_MO2_MOD } else { "D:\Games\stb\[F9] Mod Organizer\mods\Firebird" })
+)
+
+$ErrorActionPreference = "Stop"
+$ProjectRoot = Split-Path -Parent $PSScriptRoot
+
+function Invoke-Step {
+    param(
+        [string]$Label,
+        [scriptblock]$Body
+    )
+    Write-Host "==> $Label"
+    & $Body
+    if ($LASTEXITCODE -ne 0) {
+        throw "Step failed ($LASTEXITCODE): $Label"
+    }
+}
+
+function Ensure-XmakeConfigured {
+    $diagFlag = if ($Diagnostics) { "y" } else { "n" }
+    Invoke-Step "Configuring xmake (mode=$Mode, diagnostics=$diagFlag)" {
+        xmake f -p windows -a x64 -m $Mode "--commonlib=$CommonLib" "--diagnostics=$diagFlag" -y
+    }
+}
+
+function Run-Invariants {
+    Invoke-Step "Running fast auto-invariants" {
+        python (Join-Path $ProjectRoot "tools\CheckInvariants.py")
+    }
+}
+
+function Run-UnitTests {
+    Ensure-XmakeConfigured
+    $targets = @(
+        "Firebird.FlightMathTests",
+        "Firebird.CoverageTests",
+        "Firebird.ConfigTests"
+    )
+    Invoke-Step "Building unit tests" {
+        xmake build @targets
+    }
+    foreach ($t in $targets) {
+        Invoke-Step "Running $t" {
+            xmake run $t
+        }
+    }
+}
+
+function Run-Build {
+    Ensure-XmakeConfigured
+    Invoke-Step "Building Firebird SKSE plugin" {
+        xmake build Firebird
+    }
+}
+
+function Run-CompileCommands {
+    Ensure-XmakeConfigured
+    Invoke-Step "Generating compile_commands.json" {
+        xmake project -k compile_commands
+    }
+}
+
+function Get-BinaryDir {
+    if ($Diagnostics) {
+        return Join-Path $ProjectRoot ("build\diagnostics\windows\x64\" + $Mode)
+    }
+    return Join-Path $ProjectRoot ("build\windows\x64\" + $Mode)
+}
+
+function Run-Deploy {
+    $binDir = Get-BinaryDir
+    $dll = Join-Path $binDir "Firebird.dll"
+    $pdb = Join-Path $binDir "Firebird.pdb"
+    if (!(Test-Path -LiteralPath $dll)) {
+        throw "Built binary not found: $dll. Run '.\tools\Dev.ps1 build' first."
+    }
+
+    $pluginsDir = Join-Path $DeployDir "SKSE\Plugins"
+    $jsonDir = Join-Path $pluginsDir "Firebird"
+    $null = New-Item -ItemType Directory -Force -Path $pluginsDir, $jsonDir
+
+    Copy-Item -LiteralPath $dll -Destination $pluginsDir -Force
+    if (Test-Path -LiteralPath $pdb) {
+        Copy-Item -LiteralPath $pdb -Destination $pluginsDir -Force
+    }
+    Copy-Item -LiteralPath (Join-Path $ProjectRoot "config\Firebird.ini") -Destination $pluginsDir -Force
+    Get-ChildItem -LiteralPath (Join-Path $ProjectRoot "config\Firebird") -Filter "*.json" -File | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination $jsonDir -Force
+    }
+
+    $esp = Join-Path $ProjectRoot "content\FirebirdSpell.esp"
+    if (Test-Path -LiteralPath $esp) {
+        Copy-Item -LiteralPath $esp -Destination $DeployDir -Force
+    }
+
+    Write-Host "Deployed Firebird to: $DeployDir"
+}
+
+function Run-Package {
+    $binDir = Get-BinaryDir
+    $dll = Join-Path $binDir "Firebird.dll"
+    if (!(Test-Path -LiteralPath $dll)) {
+        throw "Built binary not found: $dll. Run '.\tools\Dev.ps1 build' first."
+    }
+
+    $variant = if ($Diagnostics) { "Diagnostics" } else { "Release" }
+    $stage = Join-Path $ProjectRoot ("dist\" + $variant)
+    if (Test-Path -LiteralPath $stage) {
+        Remove-Item -LiteralPath $stage -Recurse -Force
+    }
+
+    $pluginsDir = Join-Path $stage "SKSE\Plugins"
+    $jsonDir = Join-Path $pluginsDir "Firebird"
+    $null = New-Item -ItemType Directory -Force -Path $pluginsDir, $jsonDir
+
+    Copy-Item -LiteralPath $dll -Destination $pluginsDir -Force
+    Copy-Item -LiteralPath (Join-Path $ProjectRoot "config\Firebird.ini") -Destination $pluginsDir -Force
+    Get-ChildItem -LiteralPath (Join-Path $ProjectRoot "config\Firebird") -Filter "*.json" -File | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination $jsonDir -Force
+    }
+    Copy-Item -LiteralPath (Join-Path $ProjectRoot "README.md") -Destination $stage -Force
+
+    $esp = Join-Path $ProjectRoot "content\FirebirdSpell.esp"
+    if (Test-Path -LiteralPath $esp) {
+        Copy-Item -LiteralPath $esp -Destination $stage -Force
+    }
+
+    $xmakeText = Get-Content -LiteralPath (Join-Path $ProjectRoot "xmake.lua") -Raw
+    $match = [regex]::Match($xmakeText, 'set_version\("([0-9]+\.[0-9]+\.[0-9]+)"\)')
+    if (!$match.Success) {
+        throw "Could not determine version from xmake.lua"
+    }
+    $version = $match.Groups[1].Value
+    $archive = Join-Path $ProjectRoot ("dist\Firebird-" + $version + "-" + $variant + ".zip")
+    if (Test-Path -LiteralPath $archive) {
+        Remove-Item -LiteralPath $archive -Force
+    }
+    Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $archive -Force
+    Write-Host "Packaged archive: $archive"
+}
+
+Push-Location -LiteralPath $ProjectRoot
+try {
+    switch ($Action) {
+        "invariants" {
+            Run-Invariants
+        }
+        "test" {
+            Run-UnitTests
+        }
+        "build" {
+            Run-Build
+        }
+        "compile-commands" {
+            Run-CompileCommands
+        }
+        "deploy" {
+            Run-Deploy
+        }
+        "package" {
+            Run-Package
+        }
+        "check" {
+            Run-Invariants
+            Run-UnitTests
+            Run-Build
+            Run-CompileCommands
+        }
+    }
+}
+finally {
+    Pop-Location
+}

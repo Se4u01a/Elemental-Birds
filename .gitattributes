@@ -1,0 +1,34 @@
+* text=auto
+
+*.h text eol=lf
+*.hpp text eol=lf
+*.c text eol=lf
+*.cpp text eol=lf
+*.ixx text eol=lf
+*.py text eol=lf
+*.lua text eol=lf
+*.js text eol=lf
+*.ts text eol=lf
+*.rs text eol=lf
+*.go text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.toml text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf
+.editorconfig text eol=lf
+.githooks/* text eol=lf
+
+*.ps1 text eol=crlf
+*.ini text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+*.esp binary
+*.esl binary
+*.esm binary
+*.nif binary
+*.dds binary
+*.pex binary

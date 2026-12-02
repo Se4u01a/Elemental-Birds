@@ -1,0 +1,104 @@
+# План разработки — Firebird
+
+Единый источник правды по этапам, задачам, критериям приёмки и статусам (`TODO`, `IN_PROGRESS`, `BLOCKED`, `DONE`).
+Полная спецификация: [`docs/SPEC.md`](SPEC.md).
+
+---
+
+## Этап 1 — Инициализация проекта и инженерный каркас
+
+### 1.1. Базовая структура, сборка, чистый домен, автотесты и инварианты
+- **Статус:** `DONE`
+- **Цель:** инициализировать Git-репозиторий, воспроизводимую сборку `xmake` + `CommonLibSSE-NG` (SE/AE/VR), чистый доменный слой (`src/domain/`), нативные C++23 unit-тесты, единый CLI `.\tools\Dev.ps1 check`, быстрые авто-инварианты и `.githooks/pre-commit`.
+- **Изменения:**
+  - инициализировать Git, `.gitignore`, `.gitattributes` (включая `*.ixx`), `.githooks/pre-commit`;
+  - настроить `xmake.lua` (C++23 модули `.ixx`, `CommonLibSSE-NG`, SE/AE/VR, флаг `diagnostics`, строгие предупреждения `/W4 /WX`, 3 тестовых таргета);
+  - реализовать чистые доменные модули без зависимостей от движка:
+    - `src/domain/FlightMath.ixx` (математика полёта, конечный автомат `Launch -> Homing -> Finished`, разворот с ограничением `turnRateDegPerSec`, углы модели, аккумулятор шагов огненной полосы);
+    - `src/domain/Coverage.ixx` (политики фильтрации поверхностей `Actor`/`Projectile`, `ObjectFadeOpacity`, цветовой градиент «остывания»);
+    - `src/domain/Config.ixx` (RFC-8259 JSON-парсер на `std::expected`, валидация профилей снарядов, парсер `Firebird.ini`);
+  - реализовать unit-тесты (`tests/FlightMathTests.cpp`, `tests/CoverageTests.cpp`, `tests/ConfigTests.cpp`);
+  - создать минимальный компилируемый каркас плагина (`src/PCH.h`, `src/Logger.ixx`, `src/Plugin.cpp`) и стартовые конфиги (`config/Firebird.ini`, `config/Firebird/FirebirdSpell.json`);
+  - создать `tools/CheckInvariants.py` и `tools/Dev.ps1` (`check`, `test`, `build`, `invariants`, `compile-commands`, `deploy`, `package`);
+  - заполнить `AGENTS.md` §0, `README.md`, `docs/ARCHITECTURE.md`, `docs/TESTING.md`, `docs/STATUS.md`, `docs/JOURNAL.md`.
+- **Критерии приёмки:**
+  - `.\tools\Dev.ps1 check` проходит с кодом 0 (инварианты + сборка `Firebird.dll` + все 3 набора unit-тестов без ошибок и предупреждений в коде проекта);
+  - авто-инвариант подтверждает нулевые зависимости `src/domain/` от `RE::*`/`SKSE::*`/`REL::*`/`PCH.h`/`Windows.h`;
+  - `AGENTS.md`, `README.md` и `docs/` синхронизированы с кодом.
+
+---
+
+## Этап 2 — Каркас плагина и управляемый полёт (MVP-1)
+
+### 2.1. Загрузка конфигов, Vtable-хуки `MissileProjectile`, поиск цели и полёт (`Launch -> Homing`)
+- **Статус:** `TODO`
+- **Зависимости:** `1.1`
+- **Цель:** подключить загрузку INI/JSON с разрешением `Plugin.esp|0xFormID` на `kDataLoaded`, установить 3 NG vtable-хука `MissileProjectile` (`UpdateImpl`, `GetGravity`, `CanReorient`), реализовать поиск цели (`NearestHostile` / `Nearest`) и управляемый полёт птицы.
+- **Изменения:**
+  - `src/Settings.ixx`: чтение `Data/SKSE/Plugins/Firebird.ini` и `Data/SKSE/Plugins/Firebird/*.json`, разрешение `BGSProjectile`/`SpellItem` через `RE::TESDataHandler`;
+  - `src/Targeting.ixx`: поиск ближайшего живого враждебного актора в `searchRadius` с учётом `casterFilter`, защитой союзников и точкой прицеливания в торс (`NPC Spine2` / `height * 0.6`);
+  - `src/BirdRuntime.ixx`: реестр активных птиц по `RE::ObjectRefHandle` (с лимитом `MaxActiveBirds`), управление фазами полёта, коррекция `linearVelocity`, `velocity` и `data.angle.x/z`, детекция `kProcessedImpacts` / `kDestroyed` / остановки / таймаута;
+  - `src/ProjectileHooks.ixx`: NG vtable-хуки на `RE::VTABLE_MissileProjectile[0]` с корректными слотами SE/AE и VR;
+  - `src/Plugin.cpp`: хуки `FrameUpdate`/`Shutdown` (под гейтом аудированных версий SE 1.5.97 / AE 1.6.1170 / VR 1.4.15) и полная save-safe очистка на `kPreLoadGame`, `kNewGame`, `kPostLoadGame`, `Revert`, `MainMenu`, `Shutdown`.
+- **Критерии приёмки:**
+  - `.\tools\Dev.ps1 check` зелёный;
+  - в коде нет хранения сырых `RE::Projectile*`/`RE::Actor*` между кадрами;
+  - все жизненные события SKSE синхронно очищают состояние.
+
+---
+
+## Этап 3 — Огненная полоса (MVP-2)
+
+### 3.1. Очередь отложенного спавна огненной полосы (`FireTrail`)
+- **Статус:** `TODO`
+- **Зависимости:** `2.1`
+- **Цель:** выпускать капли огненной полосы вниз с шагом `stepDistance` (до `maxDrops`) строго на главном потоке из `FrameUpdate` без рекурсии внутри `MissileProjectile::UpdateImpl`.
+- **Изменения:**
+  - расширить `src/BirdRuntime.ixx`: постановка `FireTrailDrop` в ограниченную очередь по срабатыванию `FireTrailTracker` и сброс очереди в `FrameUpdate` через `RE::Projectile::LaunchSpell` (с валидацией `GetAVEffect()->data.projectileBase` и защитой от самозахвата капель);
+  - добавить unit-тесты на переменный шаг скорости, лимит `maxDrops`, отмену при попадании и очистку очереди.
+- **Критерии приёмки:**
+  - `.\tools\Dev.ps1 check` зелёный;
+  - `LaunchSpell` вызывается исключительно из `FrameUpdate`, никогда из `UpdateImpl`;
+  - спавн капель ограничен `maxDrops` на птицу и защищён от невалидных ссылок/заклинаний.
+
+---
+
+## Этап 4 — 3D-шлейф силуэтов крыльев (MVP-3)
+
+### 4.1. `Materials.ixx` и `SilhouettePool.ixx` с пулом по `BGSProjectile` и градиентом «остывания»
+- **Статус:** `TODO`
+- **Зависимости:** `3.1`
+- **Цель:** перенести и адаптировать технологию клонирования и материалов `GhostTrails` под снаряды (`TESObjectREFR` / `Projectile`), пулить клоны по `FormID` базового `BGSProjectile` без удержания ссылок на живые снаряды и интерполировать цвет/интенсивность «остывания».
+- **Изменения:**
+  - `src/Materials.ixx`: клонирование `BSFadeNode` и создание уникального `BSLightingShaderProperty` с поддержкой `BSLightingShaderProperty` и `BSEffectShaderProperty` по политике `SurfacePolicy::Projectile`;
+  - `src/SilhouettePool.ixx`: хуки `NiObjectNET` под гейтом рантайма, нормализация `BSFlattenedBoneTree`, перепривязка `NiSkinInstance`, `ReconcileLocals`, пул клонов по `BGSProjectile::formID` с копированием поз по DFS-индексам (поддержка множества одновременно летящих птиц одного типа без выделений памяти), бюджетирование `ClonesPerFrame` / `CloneBudgetMs`, очистка простаивающих пулов `IdlePoolSeconds` и градиент `startColor -> endColor` / `startIntensity -> endIntensity`;
+  - интеграция в `FrameUpdate` и unit-тесты для политики `Projectile`, бюджетирования и градиента.
+- **Критерии приёмки:**
+  - `.\tools\Dev.ps1 check` зелёный;
+  - пул не удерживает указателей на `RE::Projectile` или живые `NiNode` после кадра спавна;
+  - все ресурсы освобождаются на `kPreLoadGame`, `kNewGame`, `Revert`, `MainMenu`, `Shutdown` и по `IdlePoolSeconds`.
+
+---
+
+## Этап 5 — Контент-пак (`FirebirdSpell.esp`) и полировка
+
+### 5.1. Детерминированный генератор `FirebirdSpell.esp`, проверка `espscan.py` и авто-инвариант FormID
+- **Статус:** `TODO`
+- **Зависимости:** `4.1`
+- **Цель:** сгенерировать детерминированный ESL-flagged `FirebirdSpell.esp` (`FirebirdProj`, `FirebirdExplosion`, `FirebirdSpell`, `FirebirdTrailSpell` с `BGSHazard`), синхронизировать его FormID с `config/Firebird/FirebirdSpell.json` и закрепить это авто-инвариантом + прогоном `espscan.py`.
+- **Изменения:**
+  - `tools/BuildEsp.py` (`--check` и генерация `content/FirebirdSpell.esp`);
+  - проверка `espscan.py` и синхронизации FormID между `BuildEsp.py` и `config/Firebird/FirebirdSpell.json` в `tools/CheckInvariants.py`;
+  - финализация `docs/TESTING.md` (полная матрица ручных тест-кейсов в игре) и `README.md`.
+- **Критерии приёмки:**
+  - `.\tools\Dev.ps1 check` зелёный, включая `BuildEsp.py --check`, `espscan.py` и синхронизацию FormID;
+  - пакет собирается через `.\tools\Dev.ps1 package` и готов к установке в MO2.
+
+---
+
+## Этап 6 — Опциональный V2 (после MVP)
+
+### 6.1. Ручной режим полёта от третьего лица и горячая перезагрузка JSON
+- **Статус:** `TODO`
+- **Зависимости:** `5.1`
+- **Цель:** добавить опциональный ручной режим полёта (`FreeCameraState` с креном по образцу `STB_ProjectileControl`) и горячую перезагрузку JSON в диагностической сборке.
