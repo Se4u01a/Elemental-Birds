@@ -21,6 +21,7 @@ export module Firebird.Config;
 import Firebird.FlightMath;
 import Firebird.Coverage;
 import Firebird.Navigation;
+import Firebird.ProjectileModes;
 
 export namespace Firebird::Config
 {
@@ -1186,7 +1187,7 @@ export namespace Firebird::Config
         continue;
       }
 
-      if (key == "MaxActiveBirds" && number >= 1 && number <= 256) {
+      if (key == "MaxActiveBirds" && number >= 1 && number <= Flight::kMaxActiveBirds) {
         result.limits.maxActiveBirds = number;
       } else if (key == "SlotsPerProjectile" && number >= 1 && number <= 256) {
         result.limits.slotsPerProjectile = number;
@@ -1229,7 +1230,7 @@ export namespace Firebird::Config
     std::string out;
     out.reserve(256);
     out += "[General]\r\n";
-    out += "MaxActiveBirds = " + detail::FormatUint(clampUint(limits.maxActiveBirds, 1u, 256u)) + "\r\n";
+    out += "MaxActiveBirds = " + detail::FormatUint(clampUint(limits.maxActiveBirds, 1u, Flight::kMaxActiveBirds)) + "\r\n";
     out += "SlotsPerProjectile = " + detail::FormatUint(clampUint(limits.slotsPerProjectile, 1u, 256u)) + "\r\n";
     out += "TotalSlots = " + detail::FormatUint(clampUint(limits.totalSlots, 1u, 2048u)) + "\r\n";
     out += "ClonesPerFrame = " + detail::FormatUint(clampUint(limits.clonesPerFrame, 1u, 32u)) + "\r\n";

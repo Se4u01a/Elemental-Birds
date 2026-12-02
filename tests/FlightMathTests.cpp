@@ -1,9 +1,11 @@
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <optional>
 #include <string_view>
 
 import Firebird.FlightMath;
+import Firebird.ProjectileModes;
 
 namespace
 {
@@ -22,6 +24,27 @@ namespace
   bool Near(float a, float b, float eps = 1.0e-3f)
   {
     return std::abs(a - b) <= eps;
+  }
+
+  void TestProjectileModePublication()
+  {
+    // Given simultaneous tracked casts and a vanilla projectile
+    // When the main thread publishes their modes
+    // Then each worker lookup uses its own scale, including zero gravity
+    F::ProjectileModeSnapshot modes;
+    constexpr std::array firstFrame{ F::ProjectileMode{ 0xFF000001, 0.0f }, F::ProjectileMode{ 0xFF000002, 0.5f } };
+    modes.Publish(firstFrame);
+    Check(modes.FindGravityScale(0xFF000001) == 0.0f, "tracked zero gravity is distinct from an absent projectile");
+    Check(modes.FindGravityScale(0xFF000002) == 0.5f, "second tracked cast has its own gravity scale");
+    Check(!modes.FindGravityScale(0xFF000003), "untracked missile uses engine defaults");
+
+    constexpr std::array nextFrame{ F::ProjectileMode{ 0xFF000002, 1.0f } };
+    modes.Publish(nextFrame);
+    Check(!modes.FindGravityScale(0xFF000001), "finished projectile is dropped from the new snapshot");
+    Check(modes.FindGravityScale(0xFF000002) == 1.0f, "live profile change appears in the next snapshot");
+
+    modes.Publish({});
+    Check(!modes.FindGravityScale(0xFF000002), "session reset clears worker-visible state");
   }
 
   void TestAnglesAndDirections()
@@ -529,6 +552,7 @@ namespace
 
 int main()
 {
+  TestProjectileModePublication();
   TestAnglesAndDirections();
   TestLaunchPhaseAndPitchOffset();
   TestTurnRateClampingAndOppositeTarget();

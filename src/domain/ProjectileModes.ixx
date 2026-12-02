@@ -1,0 +1,65 @@
+module;
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+
+export module Firebird.ProjectileModes;
+
+export namespace Firebird::Flight
+{
+  inline constexpr std::uint32_t kMaxActiveBirds = 256;
+
+  struct ProjectileMode
+  {
+    std::uint32_t formId{};
+    float         gravityScale{ 1.0f };
+  };
+
+  // One main-thread writer. Worker hooks get a coherent value or use the engine default.
+  class ProjectileModeSnapshot
+  {
+  public:
+    void Publish(std::span<const ProjectileMode> entries) noexcept
+    {
+      revision_.fetch_add(1);
+      const auto count = std::min(entries.size(), slots_.size());
+      for (std::size_t i = 0; i < count; ++i) {
+        const auto& entry = entries[i];
+        const auto packed = (std::uint64_t{ entry.formId } << 32) | std::bit_cast<std::uint32_t>(entry.gravityScale);
+        slots_[i].store(packed);
+      }
+      count_.store(static_cast<std::uint32_t>(count));
+      revision_.fetch_add(1);
+    }
+
+    [[nodiscard]] std::optional<float> FindGravityScale(std::uint32_t formId) const noexcept
+    {
+      const auto revision = revision_.load();
+      if (formId == 0 || (revision & 1u) != 0) {
+        return std::nullopt;
+      }
+      const auto count = count_.load();
+      for (std::uint32_t i = 0; i < count; ++i) {
+        const auto packed = slots_[i].load();
+        if (static_cast<std::uint32_t>(packed >> 32) == formId && revision_.load() == revision) {
+          return std::bit_cast<float>(static_cast<std::uint32_t>(packed));
+        }
+      }
+      return std::nullopt;
+    }
+
+  private:
+    static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+    static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
+
+    std::array<std::atomic<std::uint64_t>, kMaxActiveBirds> slots_{};
+    std::atomic<std::uint64_t> revision_{ 0 };
+    std::atomic<std::uint32_t> count_{ 0 };
+  };
+}

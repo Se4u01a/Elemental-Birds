@@ -8,6 +8,7 @@ import Firebird.Coverage;
 import Firebird.FlightMath;
 import Firebird.Navigation;
 import Firebird.ObstacleAvoidance;
+import Firebird.ProjectileModes;
 import Firebird.Settings;
 import Firebird.SilhouettePool;
 import Firebird.Targeting;
@@ -35,47 +36,60 @@ export namespace Firebird
       birds_.clear();
       pendingDrops_.clear();
       pendingKills_.clear();
+      frameProjectiles_.clear();
     }
 
-    [[nodiscard]] bool IsTracked(RE::Projectile* projectile) const noexcept
+    // Called after the engine's frame update. Copy handles under the manager lock, then
+    // resolve and mutate the live missiles on the main thread.
+    void UpdateFlight(float delta)
     {
-      if (!projectile || birds_.empty()) {
-        return false;
+      if (!operational_ || !std::isfinite(delta) || delta <= 0.0f) {
+        return;
       }
-      const auto handle = projectile->GetHandle();
-      if (!handle) {
-        return false;
+      auto* manager = RE::Projectile::Manager::GetSingleton();
+      if (!manager) {
+        return;
       }
-      return birds_.contains(handle.native_handle());
-    }
+      frameProjectiles_.clear();
+      {
+        RE::BSSpinLockGuard lock(manager->projectileLock);
+        const auto append = [&](const auto& handles) {
+          for (const auto& handle : handles) {
+            frameProjectiles_.push_back(handle);
+          }
+        };
+        append(manager->limited);
+        append(manager->unlimited);
+        append(manager->pending);
+      }
 
-    [[nodiscard]] float GravityScale(RE::Projectile* projectile) const noexcept
-    {
-      if (!projectile) {
-        return 1.0f;
-      }
-      const auto handle = projectile->GetHandle();
-      if (!handle) {
-        return 1.0f;
-      }
-      if (const auto it = birds_.find(handle.native_handle()); it != birds_.end()) {
-        if (const auto* profile = settings_.FindProfile(it->second.projectileBaseId)) {
-          return profile->config.flight.gravityScale;
+      std::ranges::sort(frameProjectiles_, {}, &RE::ProjectileHandle::native_handle);
+      const auto duplicates = std::ranges::unique(frameProjectiles_);
+      frameProjectiles_.erase(duplicates.begin(), duplicates.end());
+
+      for (const auto& handle : frameProjectiles_) {
+        const auto projectile = handle.get();
+        if (projectile && projectile->IsMissileProjectile()) {
+          StepProjectile(projectile.get(), handle, delta);
         }
       }
-      return 1.0f;
     }
 
-    void OnProjectileUpdate(RE::Projectile* projectile, float delta)
+    [[nodiscard]] std::span<Flight::ProjectileMode> CollectProjectileModes(
+      std::span<Flight::ProjectileMode, Flight::kMaxActiveBirds> entries) const noexcept
     {
-      if (!operational_ || !projectile || spawningFireTrail_) {
-        return;
+      std::size_t count = 0;
+      for (const auto& [_, bird] : birds_) {
+        if (const auto* profile = settings_.FindProfile(bird.projectileBaseId)) {
+          entries[count++] = { bird.projectileFormId, profile->config.flight.gravityScale };
+        }
       }
+      return entries.first(count);
+    }
 
-      const auto handle = projectile->GetHandle();
-      if (!handle) {
-        return;
-      }
+  private:
+    void StepProjectile(RE::Projectile* projectile, RE::ObjectRefHandle handle, float delta)
+    {
       const auto key = handle.native_handle();
       const auto& runtime = projectile->GetProjectileRuntimeData();
 
@@ -198,7 +212,8 @@ export namespace Firebird
       QueueFireTrailDrops(bird, *profile, currentPos, step.direction, step.angles.yaw);
     }
 
-    // Must run strictly on the main thread from FrameUpdate, never recursively inside UpdateImpl.
+  public:
+    // Launch trail projectiles after the flight step has finished iterating the manager snapshot.
     void FlushFireTrail()
     {
       if (!operational_ || pendingDrops_.empty()) {
@@ -208,13 +223,6 @@ export namespace Firebird
 
       std::vector<PendingFireDrop> batch;
       batch.swap(pendingDrops_);
-
-      struct ReentrancyGuard
-      {
-        bool& flag;
-        explicit ReentrancyGuard(bool& f) noexcept : flag(f) { flag = true; }
-        ~ReentrancyGuard() noexcept { flag = false; }
-      } guard{ spawningFireTrail_ };
 
       for (const auto& drop : batch) {
         const auto shooterRef = drop.shooterHandle.get();
@@ -579,6 +587,7 @@ export namespace Firebird
       RE::ObjectRefHandle         projectileHandle{};
       RE::ObjectRefHandle         shooterHandle{};
       RE::ActorHandle             targetHandle{};
+      RE::FormID                  projectileFormId{};
       RE::FormID                  projectileBaseId{};
       RE::FormID                  navTargetFormId{};
       Flight::FlightController    controller{};
@@ -706,6 +715,7 @@ export namespace Firebird
       ActiveBird bird{};
       bird.projectileHandle = handle;
       bird.shooterHandle = runtime.shooter;
+      bird.projectileFormId = projectile->GetFormID();
       bird.projectileBaseId = base->GetFormID();
 
       const auto pos = projectile->GetPosition();
@@ -817,7 +827,7 @@ export namespace Firebird
     std::unordered_map<std::uint32_t, ActiveBird> birds_;
     std::vector<PendingFireDrop>                  pendingDrops_;
     std::vector<RE::ObjectRefHandle>              pendingKills_;
+    std::vector<RE::ProjectileHandle>             frameProjectiles_;
     bool                                          operational_{ false };
-    bool                                          spawningFireTrail_{ false };
   };
 }

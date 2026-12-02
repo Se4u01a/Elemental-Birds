@@ -64,7 +64,7 @@
 - В полёте каждые `stepDistance` игровых единиц (шаг по пройденному расстоянию даёт ровную полосу при переменной скорости) эмиттер выпускает элемент огненной полосы:
   - **Механизм по умолчанию:** вызов `RE::Projectile::LaunchSpell(&handle, caster, fireTrailSpell, pos, downRot)`, где `fireTrailSpell` — спелл типа *Wall of Flames* (или кастомный `SPEL`/`PROJ` с `BGSHazard`), направленный строго вниз (`pitch = +90°`). Капля касается земли под птицей и создаёт ванильный горящий `BGSHazard` с реальным DoT-уроном.
   - **Ограничения безопасности:**
-    - Спавн выполняется в `FrameUpdate` из отложенной очереди (а не рекурсивно изнутри `MissileProjectile::UpdateImpl`).
+    - Спавн выполняется в `FrameUpdate` из отложенной очереди после обхода снарядов.
     - Лимит числа спавнов на одну птицу (`maxDrops`, например `24`), чтобы длинный полёт в небо не заспамил сцену.
     - Звук дочерних капель отключён или проигрывается на самой птице.
 
@@ -146,8 +146,9 @@ Firebird/
 │   ├── PCH.h
 │   ├── Plugin.cpp                  # Composition root: SKSEPluginLoad, хуки FrameUpdate/Shutdown, сессии
 │   ├── Settings.ixx                # Парсер INI + JSON-профилей (разрешение Plugin|FormID на kDataLoaded)
-│   ├── ProjectileHooks.ixx         # Vtable-хуки MissileProjectile: UpdateImpl (0xAB), GetGravity (0xB5), CanReorient (0xC3)
-│   ├── FlightMath.ixx              # Чистая математика (без Skyrim): фазы полёта, сглаженный разворот, углы
+│   ├── ProjectileHooks.ixx         # Vtable-хуки MissileProjectile: GetGravity (0xB5), CanReorient (0xC3)
+│   ├── domain/FlightMath.ixx       # Фазы полёта, сглаженный разворот, углы
+│   ├── domain/ProjectileModes.ixx # Атомарный снимок гравитации отслеживаемых снарядов
 │   ├── Targeting.ixx               # Поиск ближайшей валидной враждебной цели
 │   ├── BirdRuntime.ixx             # Владелец активных птиц (unordered_map<RefHandle, ActiveBird>) + очередь огненной полосы
 │   ├── Coverage.ixx                # Политики фильтрации поверхностей (из GhostTrails + режим Projectile)
@@ -163,8 +164,8 @@ Firebird/
 ### 5.2. Потоки и владение состоянием
 
 - **Все мутации сцены и снарядов строго на главном потоке:**
-  - `MissileProjectile::UpdateImpl` (`0xAB`) — захватывает новую птицу (если её `BGSProjectile` есть в конфиге), вызывает `BirdRuntime::OnProjectileUpdate(proj, delta)` для коррекции скорости/углов и ставит отложенный запрос на спавн огненной капли.
-  - `FrameUpdate` (в `Main::Update`, после ожидания джобов — схема из `GhostTrails`) — выполняет отложенные `LaunchSpell` огненной полосы, тикает `SilhouettePool`, снимает позы активных птиц в слоты пула, обновляет затухание и цвет силуэтов, чистит завершившиеся птицы и неиспользуемые пулы.
+  - `FrameUpdate` (в `Main::Update`) — обходит уникальные живые снаряды из `Projectile::Manager`, захватывает птиц по конфигу, обновляет скорость и углы, затем обрабатывает отложенные `LaunchSpell`, уничтожение завершившихся птиц, навигацию и силуэты.
+  - `GetGravity` и `CanReorient` могут вызываться из рабочих задач. Они используют только опубликованный главным потоком атомарный снимок режимов. Движковый `UpdateImpl` выполняется без хука Firebird начиная с этапа 7.10.
 - **Безопасность ссылок:**
   - Между кадрами хранятся только `RE::ObjectRefHandle` / `RE::ActorHandle`, разрешаемые в краткоживущий `NiPointer` на текущем кадре — никаких сырых `RE::Projectile*` или `RE::Actor*`.
   - Смена ячейки, `kPreLoadGame`, `kNewGame`, `Revert`, `Shutdown` и возврат в `MainMenu` синхронно очищают `BirdRuntime` и `SilhouettePool` до разрушения графа сцены.
@@ -200,7 +201,7 @@ Firebird/
 
 ### Этап 1. Каркас плагина и управляемый полёт (MVP-1)
 - Настроить `xmake.lua` + `CommonLibSSE-NG` + `Plugin.cpp` + `Settings.ixx` + `FlightMathTests`.
-- Установить 3 vtable-хука `MissileProjectile` (`0xAB`, `0xB5`, `0xC3`).
+- Установить vtable-хуки `MissileProjectile` (`0xB5`, `0xC3`). Первоначальный хук `0xAB` заменён обновлением на главном потоке в этапе 7.10.
 - Реализовать `Launch` -> `Homing` (`NearestHostile`) с плавным поворотом и правильной ориентацией модели (`CanReorient`).
 - **Критерий приёмки:** на SE и AE тестовый снаряд взлетает, плавно разворачивается к ближайшему врагу носом вперёд, не падает от гравитации и взрывается при попадании.
 

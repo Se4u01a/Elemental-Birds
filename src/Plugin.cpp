@@ -6,6 +6,7 @@ import Firebird.SettingsMenu;
 import Firebird.SilhouettePool;
 import Firebird.BirdRuntime;
 import Firebird.ProjectileHooks;
+import Firebird.ProjectileModes;
 
 namespace
 {
@@ -20,6 +21,7 @@ namespace
     bool                                         frameHooksInstalled{ false };
     bool                                         silhouetteHooksInitialized{ false };
     bool                                         silhouetteHooksReady{ false };
+    std::array<Firebird::Flight::ProjectileMode, Firebird::Flight::kMaxActiveBirds> projectileModes{};
   };
 
   std::unique_ptr<PluginState> plugin;
@@ -39,6 +41,7 @@ namespace
     }
     plugin->silhouettes.Reset();
     plugin->birds.Reset();
+    Firebird::ProjectileHooks::PublishModes({});
     plugin->gameTime = 0.0;
     plugin->birds.SetOperational(playable && plugin->operational);
     if (!playable) {
@@ -98,9 +101,11 @@ namespace
           plugin->gameTime += static_cast<double>(delta);
         }
 
+        plugin->birds.PruneInvalid();
+        plugin->birds.UpdateFlight(delta);
+        Firebird::ProjectileHooks::PublishModes(plugin->birds.CollectProjectileModes(plugin->projectileModes));
         plugin->birds.FlushFireTrail();
         plugin->birds.FlushExpiredKills();
-        plugin->birds.PruneInvalid();
         plugin->birds.UpdateNavigation(delta);
         plugin->birds.AnimateWings(delta);
         if (plugin->silhouetteHooksReady) {
@@ -121,7 +126,6 @@ namespace
         plugin->operational = false;
         ResetSession(false, "shutdown");
         Firebird::SettingsMenu::Unbind();
-        Firebird::ProjectileHooks::Unbind();
       }
       logger::info("Firebird: transient resources released before engine shutdown");
       original();
@@ -172,7 +176,7 @@ namespace
       case SKSE::MessagingInterface::kDataLoaded:
         plugin->settings.LoadJsonProfiles();
         Firebird::SettingsMenu::Register(plugin->settings);
-        Firebird::ProjectileHooks::Install(plugin->birds);
+        Firebird::ProjectileHooks::Install();
         break;
       case SKSE::MessagingInterface::kInputLoaded:
         if (!plugin->frameHooksInstalled) {

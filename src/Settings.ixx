@@ -6,6 +6,7 @@ module;
 
 export module Firebird.Settings;
 import Firebird.Config;
+import Firebird.ProjectileModes;
 
 export namespace Firebird
 {
@@ -274,7 +275,7 @@ export namespace Firebird
     void ApplyGlobalLimits(const Config::GlobalLimits& updated)
     {
       std::scoped_lock lock{ mutex_ };
-      limits_.maxActiveBirds = std::clamp(updated.maxActiveBirds, 1u, 256u);
+      limits_.maxActiveBirds = std::clamp(updated.maxActiveBirds, 1u, Flight::kMaxActiveBirds);
       limits_.slotsPerProjectile = std::clamp(updated.slotsPerProjectile, 1u, 256u);
       limits_.totalSlots = std::clamp(updated.totalSlots, 1u, 2048u);
       limits_.clonesPerFrame = std::clamp(updated.clonesPerFrame, 1u, 32u);

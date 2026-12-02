@@ -10,6 +10,8 @@ MVP (этапы 1–5) и этап 7 (`7.1`–`7.9`: три стихийных �
 
 ## Установка и тест в Skyrim (MO2)
 
+При быстрых кастах `LightningBird` рабочие потоки Skyrim одновременно меняли очередь наземного следа. Обновление полёта и следов перенесено на главный поток. Результаты проверки см. в [`docs/STATUS.md`](docs/STATUS.md).
+
 1. Выполните деплой в MO2:
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 deploy
