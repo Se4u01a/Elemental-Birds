@@ -86,6 +86,14 @@ export namespace Firebird::Config
     std::string            rightOuterNode{ "bopWingR06" };
   };
 
+  struct NodeAnimationConfig
+  {
+    std::string           node;
+    Flight::RotationAxis  axis{ Flight::RotationAxis::Y };
+    float                 frequencyHz{ 1.0f };
+    std::optional<float>  amplitudeDeg;
+  };
+
   struct ProjectileProfile
   {
     FormSpec                    projectile;
@@ -96,6 +104,7 @@ export namespace Firebird::Config
     GhostTrailConfig            ghostTrail{};
     WingAnimationConfig         wingAnimation{};
     Navigation::AvoidanceParams avoidance{};
+    std::vector<NodeAnimationConfig> nodeAnimations;
   };
 
   struct GlobalLimits
@@ -660,6 +669,25 @@ export namespace Firebird::Config
       }
     }
 
+    inline std::expected<Flight::RotationAxis, ConfigError> ReadRotationAxis(
+      const JsonObject& obj,
+      std::string_view section,
+      Flight::RotationAxis fallback)
+    {
+      const auto it = obj.find("axis");
+      if (it == obj.end()) {
+        return fallback;
+      }
+      const auto* axis = it->second.AsString();
+      if (!axis) {
+        return std::unexpected(ConfigError{ "'" + std::string(section) + ".axis' must be a string" });
+      }
+      if (*axis == "X" || *axis == "x") return Flight::RotationAxis::X;
+      if (*axis == "Y" || *axis == "y") return Flight::RotationAxis::Y;
+      if (*axis == "Z" || *axis == "z") return Flight::RotationAxis::Z;
+      return std::unexpected(ConfigError{ "unknown '" + std::string(section) + ".axis' value: " + *axis });
+    }
+
     inline std::string_view RotationAxisToString(Flight::RotationAxis axis) noexcept
     {
       switch (axis) {
@@ -946,21 +974,8 @@ export namespace Firebird::Config
         auto bankMax = detail::ReadFloat(*wingObj, "bankMaxDeg", w.params.bankMaxDeg, 0.0f, 75.0f);
         if (!bankMax) return std::unexpected(bankMax.error());
 
-        if (const auto axisIt = wingObj->find("axis"); axisIt != wingObj->end()) {
-          const auto* axisStr = axisIt->second.AsString();
-          if (!axisStr) {
-            return std::unexpected(ConfigError{ "'wingAnimation.axis' must be a string" });
-          }
-          if (*axisStr == "X" || *axisStr == "x") {
-            w.params.axis = Flight::RotationAxis::X;
-          } else if (*axisStr == "Y" || *axisStr == "y") {
-            w.params.axis = Flight::RotationAxis::Y;
-          } else if (*axisStr == "Z" || *axisStr == "z") {
-            w.params.axis = Flight::RotationAxis::Z;
-          } else {
-            return std::unexpected(ConfigError{ "unknown 'wingAnimation.axis' value: " + *axisStr });
-          }
-        }
+        auto axis = detail::ReadRotationAxis(*wingObj, "wingAnimation", w.params.axis);
+        if (!axis) return std::unexpected(axis.error());
 
         auto bodyNode = detail::ReadString(*wingObj, "bodyNode", w.bodyNode);
         if (!bodyNode) return std::unexpected(bodyNode.error());
@@ -974,6 +989,7 @@ export namespace Firebird::Config
         if (!rightOuter) return std::unexpected(rightOuter.error());
 
         w.params.enabled = *enabled;
+        w.params.axis = *axis;
         w.params.frequencyHz = *freq;
         w.params.climbFrequencyBoost = *boost;
         w.params.innerAmplitudeDeg = *innerAmp;
@@ -987,6 +1003,40 @@ export namespace Firebird::Config
         w.leftOuterNode = std::move(*leftOuter);
         w.rightInnerNode = std::move(*rightInner);
         w.rightOuterNode = std::move(*rightOuter);
+      }
+
+      if (const auto nodesIt = entry->find("nodeAnimations"); nodesIt != entry->end()) {
+        const auto* nodes = nodesIt->second.AsArray();
+        if (!nodes) {
+          return std::unexpected(ConfigError{ "'nodeAnimations' must be an array" });
+        }
+        for (const auto& value : *nodes) {
+          const auto* nodeObj = value.AsObject();
+          if (!nodeObj) {
+            return std::unexpected(ConfigError{ "each element of 'nodeAnimations' must be an object" });
+          }
+          auto name = detail::ReadString(*nodeObj, "node", "");
+          if (!name) return std::unexpected(name.error());
+          if (detail::Trim(*name).empty() || name->find('\0') != std::string::npos) {
+            return std::unexpected(ConfigError{ "'nodeAnimations' requires a non-empty node name" });
+          }
+          if (std::ranges::any_of(profile.nodeAnimations, [&](const auto& existing) {
+            return existing.node.size() == name->size() && detail::EndsWithIgnoreCase(existing.node, *name);
+          })) {
+            return std::unexpected(ConfigError{ "duplicate node in 'nodeAnimations': " + *name });
+          }
+          auto axis = detail::ReadRotationAxis(*nodeObj, "nodeAnimations", Flight::RotationAxis::Y);
+          if (!axis) return std::unexpected(axis.error());
+          auto freq = detail::ReadFloat(*nodeObj, "frequencyHz", 1.0f, 0.1f, 20.0f);
+          if (!freq) return std::unexpected(freq.error());
+          NodeAnimationConfig animation{ std::move(*name), *axis, *freq, std::nullopt };
+          if (nodeObj->contains("amplitudeDeg")) {
+            auto amplitude = detail::ReadFloat(*nodeObj, "amplitudeDeg", 0.0f, 0.0f, 180.0f);
+            if (!amplitude) return std::unexpected(amplitude.error());
+            animation.amplitudeDeg = *amplitude;
+          }
+          profile.nodeAnimations.push_back(std::move(animation));
+        }
       }
 
       if (const auto avoidIt = entry->find("avoidance"); avoidIt != entry->end()) {
@@ -1127,6 +1177,21 @@ export namespace Firebird::Config
       out += "        \"rightInnerNode\": " + detail::EscapeJsonString(p.wingAnimation.rightInnerNode) + ",\n";
       out += "        \"rightOuterNode\": " + detail::EscapeJsonString(p.wingAnimation.rightOuterNode) + "\n";
       out += "      },\n";
+
+      if (!p.nodeAnimations.empty()) {
+        out += "      \"nodeAnimations\": [\n";
+        for (std::size_t nodeIndex = 0; nodeIndex < p.nodeAnimations.size(); ++nodeIndex) {
+          const auto& animation = p.nodeAnimations[nodeIndex];
+          out += "        { \"node\": " + detail::EscapeJsonString(animation.node);
+          out += ", \"axis\": " + detail::EscapeJsonString(detail::RotationAxisToString(animation.axis));
+          out += ", \"frequencyHz\": " + detail::FormatFloat(animation.frequencyHz);
+          if (animation.amplitudeDeg) {
+            out += ", \"amplitudeDeg\": " + detail::FormatFloat(*animation.amplitudeDeg);
+          }
+          out += nodeIndex + 1 < p.nodeAnimations.size() ? " },\n" : " }\n";
+        }
+        out += "      ],\n";
+      }
 
       out += "      \"avoidance\": {\n";
       out += std::string("        \"enabled\": ") + (p.avoidance.enabled ? "true" : "false") + ",\n";

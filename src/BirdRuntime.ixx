@@ -8,6 +8,7 @@ import Firebird.Coverage;
 import Firebird.FlightMath;
 import Firebird.Navigation;
 import Firebird.ObstacleAvoidance;
+import Firebird.ProjectileAnimation;
 import Firebird.ProjectileModes;
 import Firebird.Settings;
 import Firebird.SilhouettePool;
@@ -404,8 +405,8 @@ export namespace Firebird
     }
 
     // Must run on the main thread in FrameUpdate BEFORE EmitGhostTrails so silhouettes
-    // capture the freshly updated wing-flap and banking pose.
-    void AnimateWings(float delta)
+    // capture the freshly updated projectile pose.
+    void AnimateProjectiles(float delta)
     {
       if (!operational_ || birds_.empty() || !std::isfinite(delta) || delta < 0.0f) {
         return;
@@ -417,7 +418,7 @@ export namespace Firebird
           continue;
         }
         const auto& wingCfg = profile->config.wingAnimation;
-        if (!wingCfg.params.enabled) {
+        if (!bird.animator.IsEnabled(wingCfg)) {
           continue;
         }
 
@@ -427,39 +428,7 @@ export namespace Firebird
           continue;
         }
 
-        auto* root3d = proj->Get3D(false);
-        auto* rootNode = root3d ? root3d->AsNode() : nullptr;
-        if (!rootNode) {
-          continue;
-        }
-
-        const bool isLaunch = bird.controller.Phase() == Flight::FlightPhase::Launch;
-        const auto pose = bird.wingFlap.Step(delta, bird.lastPitch, bird.lastYawRate, isLaunch, wingCfg.params);
-
-        bool touched = false;
-        const auto applyNodeAngle = [&](const std::string& nodeName, float angleRad) {
-          if (nodeName.empty()) {
-            return;
-          }
-          const RE::BSFixedString name(nodeName);
-          if (auto* obj = rootNode->GetObjectByName(name)) {
-            obj->local.rotate = MakeAxisRotation(wingCfg.params.axis, angleRad);
-            touched = true;
-          }
-        };
-
-        if (wingCfg.params.bankMaxDeg > 0.0f) {
-          applyNodeAngle(wingCfg.bodyNode, pose.bodyBankRad);
-        }
-        applyNodeAngle(wingCfg.rightInnerNode, pose.rightInnerRad);
-        applyNodeAngle(wingCfg.rightOuterNode, pose.rightOuterRad);
-        applyNodeAngle(wingCfg.leftInnerNode, pose.leftInnerRad);
-        applyNodeAngle(wingCfg.leftOuterNode, pose.leftOuterRad);
-
-        if (touched) {
-          RE::NiUpdateData updateData{ 0.0f, RE::NiUpdateData::Flag::kNone };
-          rootNode->Update(updateData);
-        }
+        bird.animator.Update(*proj, wingCfg, bird.controller, delta, bird.lastPitch, bird.lastYawRate);
       }
     }
 
@@ -591,7 +560,7 @@ export namespace Firebird
       RE::FormID                  projectileBaseId{};
       RE::FormID                  navTargetFormId{};
       Flight::FlightController    controller{};
-      Flight::WingFlapController  wingFlap{};
+      ProjectileAnimator          animator{};
       Flight::FireTrailTracker    fireTrail{};
       Coverage::GhostCadence      ghostCadence{};
       Navigation::AvoidanceState  navState{};
@@ -605,23 +574,6 @@ export namespace Firebird
       bool                        groundSkimLatched{ false };
       bool                        skyCast{ false };
     };
-
-    static RE::NiMatrix3 MakeAxisRotation(Flight::RotationAxis axis, float angleRad) noexcept
-    {
-      RE::NiMatrix3 mat{};
-      switch (axis) {
-        case Flight::RotationAxis::X:
-          mat.MakeXRotation(angleRad);
-          break;
-        case Flight::RotationAxis::Y:
-          mat.MakeYRotation(angleRad);
-          break;
-        case Flight::RotationAxis::Z:
-          mat.MakeZRotation(angleRad);
-          break;
-      }
-      return mat;
-    }
 
     static bool IsProjectileFinished(const RE::Projectile::PROJECTILE_RUNTIME_DATA& runtime) noexcept
     {
@@ -752,7 +704,7 @@ export namespace Firebird
       bird.lastPitch = init.angles.pitch;
       bird.lastYaw = init.angles.yaw;
       bird.lastYawRate = 0.0f;
-      bird.wingFlap.Reset();
+      bird.animator = ProjectileAnimator(profile->config.nodeAnimations);
       bird.navState.Reset();
       bird.fireTrail.Reset(spawnPos);
       bird.ghostCadence.Reset();

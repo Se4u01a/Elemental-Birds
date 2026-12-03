@@ -32,6 +32,28 @@ MVP (этапы 1–5) и этап 7 (`7.1`–`7.9`: три стихийных �
 4. При установленном **SKSE Menu Framework** нажмите `F1` в игре -> раздел **Firebird** (4 вкладки; меню автоматически выбирает последнюю применённую игроком птицу; на вкладке `Wings & Trails` доступны 1-кликовые пресеты `Классический GhostTrails (18/с)`, `Только GhostTrails (без меша)`, `Плавный Smooth (3)`, `Редкий (4/с)`, `Без шлейфа (0)`, чекбокс `Скрыть базовую модель`, слайдер `Силуэтов в секунду`, кнопка «Применить шлейф ко всем птицам», настройка скорости поворота, высоты скольжения над землёй и сохранение в `FirebirdSpell.json` / `Firebird.ini`).
 5. Лог плагина: `%USERPROFILE%\Documents\My Games\Skyrim Special Edition\SKSE\Firebird.log`.
 
+## Профиль для нового снаряда
+
+Создайте игровой снаряд типа Missile (`PROJ`), назначьте ему модель NIF и укажите его в используемом заклинанием магическом эффекте (`MGEF`). В MO2 добавьте отдельный JSON в `SKSE/Plugins/Firebird/` с локальным FormID записи `PROJ`. Firebird применит к запущенному снаряду тот же полёт и наведение, которые используют ястребы.
+
+```json
+{
+  "projectiles": [
+    {
+      "projectile": "MyProjectiles.esp|0x000800",
+      "nodeAnimations": [
+        { "node": "RotorPivot", "axis": "Z", "frequencyHz": 2.0 },
+        { "node": "TailPivot", "axis": "Y", "frequencyHz": 1.5, "amplitudeDeg": 30.0 }
+      ]
+    }
+  ]
+}
+```
+
+Этот профиль вращает `RotorPivot` и качает `TailPivot` на ±30°. Используйте отдельные дочерние визуальные узлы NIF с нейтральным локальным поворотом. Их имена должны совпадать с именами в профиле. Доступны оси `X`, `Y`, `Z` (по умолчанию `Y`), частота от `0.1` до `20` Гц (по умолчанию `1`) и амплитуда качания от `0` до `180` градусов. Без `amplitudeDeg` узел вращается непрерывно.
+
+Настройки полёта и следов можно взять из [профилей ястребов](config/Firebird/FirebirdSpell.json). Взмахи и крен по-прежнему задаются отдельным блоком `wingAnimation`. Изменения `nodeAnimations` после перезагрузки конфигурации применяются к следующим запускам.
+
 ## Быстрый старт (разработка)
 
 Требования: Windows x64, MSVC 2022+, `xmake` 3.0.8+, `Python` 3.10+, локальный checkout `CommonLibSSE-NG` (`D:\Games\Issen\CommonLibSSE-NG` или переменная `CommonLibSSE_NG`).
@@ -63,7 +85,7 @@ powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 package
 ## Структура проекта
 
 - `src/domain/` — чистая доменная логика (C++23 модули `Firebird.FlightMath`, `Firebird.Navigation`, `Firebird.Coverage`, `Firebird.Config`) без зависимостей от `RE::*`, `SKSE::*`, `REL::*`, `PCH.h` и `Windows.h`.
-- `src/` — инфраструктурный слой SKSE (`PCH.h`, `Logger.ixx`, `Settings.ixx`, `SettingsMenu.ixx`, `Targeting.ixx`, `ObstacleAvoidance.ixx`, `Materials.ixx`, `SilhouettePool.ixx`, `BirdRuntime.ixx`, `ProjectileHooks.ixx`, `Plugin.cpp`).
+- `src/` — инфраструктурный слой SKSE (`PCH.h`, `Logger.ixx`, `Settings.ixx`, `SettingsMenu.ixx`, `Targeting.ixx`, `ObstacleAvoidance.ixx`, `Materials.ixx`, `SilhouettePool.ixx`, `BirdRuntime.ixx`, `ProjectileAnimation.ixx`, `ProjectileHooks.ixx`, `Plugin.cpp`).
 - `tests/` — нативные C++23 unit-тесты (`FlightMathTests`, `CoverageTests`, `NavigationTests`, `ConfigTests`).
 - `config/` — `Firebird.ini` (глобальные лимиты) и `Firebird/FirebirdSpell.json` (профили снарядов `Firebird`, `FrostBird` и `LightningBird`).
 - `content/` — детерминированный ESL-плагин `FirebirdSpell.esp` (`tools/BuildEsp.py`) и три стихийных SSE-меша ястребов `meshes/Firebird/{FirebirdHawk,FrostBirdHawk,LightningBirdHawk}.nif` (`tools/BuildHawkNif.py`).

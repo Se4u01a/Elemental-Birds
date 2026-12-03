@@ -536,6 +536,12 @@ export namespace Firebird::Flight
     Z = 2
   };
 
+  inline float SampleNodeRotation(float elapsedSeconds, float frequencyHz, std::optional<float> amplitudeDeg) noexcept
+  {
+    const float phase = std::fmod(elapsedSeconds * frequencyHz, 1.0f) * kTwoPi;
+    return amplitudeDeg ? *amplitudeDeg * kDegToRad * std::sin(phase) : phase;
+  }
+
   struct WingFlapParams
   {
     bool         enabled{ false };

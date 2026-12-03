@@ -107,7 +107,7 @@ namespace
         plugin->birds.FlushFireTrail();
         plugin->birds.FlushExpiredKills();
         plugin->birds.UpdateNavigation(delta);
-        plugin->birds.AnimateWings(delta);
+        plugin->birds.AnimateProjectiles(delta);
         if (plugin->silhouetteHooksReady) {
           plugin->silhouettes.Tick(plugin->gameTime, plugin->settings.Limits().idlePoolSeconds);
           plugin->birds.EmitGhostTrails(plugin->silhouettes, plugin->gameTime);

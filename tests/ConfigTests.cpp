@@ -352,6 +352,55 @@ namespace
       "rejects out-of-range dubinsTurnMargin");
   }
 
+  void TestNodeAnimations()
+  {
+    const auto parsed = Cfg::ParseProfilesJson(R"({"projectiles":[{
+      "projectile":"Test.esp|0x800",
+      "nodeAnimations":[
+        {"node":"Rotor","axis":"z","frequencyHz":2.5},
+        {"node":"Tail","amplitudeDeg":35}
+      ]
+    }]})");
+    Check(parsed && parsed->size() == 1, "accepts a managed projectile with node animations");
+    if (parsed && parsed->size() == 1) {
+      const auto roundTrip = Cfg::ParseProfilesJson(Cfg::SerializeProfilesJson(*parsed));
+      Check(roundTrip && roundTrip->size() == 1, "serialized node animation profile parses");
+      if (roundTrip && roundTrip->size() == 1) {
+        const auto& profile = roundTrip->front();
+        const auto& animations = profile.nodeAnimations;
+        Check(!profile.wingAnimation.params.enabled, "node animations work without wing animation");
+        Check(animations.size() == 2, "round-trip preserves both node animations");
+        if (animations.size() == 2) {
+          using Firebird::Flight::RotationAxis;
+          Check(animations[0].node == "Rotor" && animations[0].axis == RotationAxis::Z &&
+                  Near(animations[0].frequencyHz, 2.5f) && !animations[0].amplitudeDeg,
+            "round-trip preserves continuous rotation settings");
+          Check(animations[1].node == "Tail" && animations[1].axis == RotationAxis::Y &&
+                  Near(animations[1].frequencyHz, 1.0f) && animations[1].amplitudeDeg == 35.0f,
+            "round-trip preserves oscillation settings and fills defaults");
+        }
+      }
+    }
+
+    constexpr std::string_view invalid[] = {
+      "{}",
+      "[0]",
+      R"([{"axis":"X"}])",
+      R"([{"node":" \t"}])",
+      R"([{"node":"Rotor\u0000"}])",
+      R"([{"node":"Rotor"},{"node":"rotor"}])",
+      R"([{"node":"Rotor","axis":"W"}])",
+      R"([{"node":"Rotor","frequencyHz":0}])",
+      R"([{"node":"Rotor","amplitudeDeg":181}])"
+    };
+    for (const auto nodes : invalid) {
+      std::string json = R"({"projectiles":[{"projectile":"Test.esp|0x800","nodeAnimations":)";
+      json += nodes;
+      json += "}]}";
+      Check(!Cfg::ParseProfilesJson(json), nodes);
+    }
+  }
+
   void TestGlobalIniParsing()
   {
     constexpr std::string_view kIni =
@@ -427,7 +476,8 @@ namespace
         Check(Near(prof.avoidance.minGroundClearance, 100.0f) && Near(prof.avoidance.avoidanceTurnBoost, 1.45f) &&
                 prof.avoidance.verticalVaultEnabled && prof.avoidance.dubinsOvershootEnabled,
           "all 3 elemental birds use 100u ground-skim clearance with smooth avoidance boost");
-        Check(prof.wingAnimation.bodyNode == "BirdOPreyBody01" &&
+        Check(prof.nodeAnimations.empty(), "legacy profiles leave node animation disabled");
+        Check(prof.wingAnimation.params.enabled && prof.wingAnimation.bodyNode == "BirdOPreyBody01" &&
                 prof.wingAnimation.leftInnerNode == "bopWingL05" &&
                 prof.wingAnimation.rightOuterNode == "bopWingR06",
           "all 3 elemental birds use hawk wing nodes");
@@ -442,6 +492,7 @@ int main()
   TestValidSpecJson();
   TestJsonAndIniRoundTripSerialization();
   TestInvalidJsonRejected();
+  TestNodeAnimations();
   TestGlobalIniParsing();
   TestProductionFirebirdSpellJson();
 

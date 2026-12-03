@@ -307,6 +307,33 @@ namespace
     Check(total == 5 && slowFast.DropsEmitted() == 5, "variable speed over 700 units with step 140 emits exactly 5 drops");
   }
 
+  void TestNodeRotation()
+  {
+    const auto spin = [](float elapsed) { return F::SampleNodeRotation(elapsed, 2.0f, std::nullopt); };
+    Check(Near(spin(0.0f), 0.0f) && Near(spin(0.125f), F::kHalfPi) && Near(spin(0.5f), 0.0f),
+      "spin completes a full turn after one period");
+    Check(Near(F::SampleNodeRotation(0.25f, 1.0f, 30.0f), 30.0f * F::kDegToRad) &&
+            Near(F::SampleNodeRotation(0.75f, 1.0f, 30.0f), -30.0f * F::kDegToRad),
+      "oscillation reaches equal and opposite angles each cycle");
+    Check(Near(F::SampleNodeRotation(0.25f, 1.0f, 0.0f), 0.0f),
+      "explicit zero amplitude keeps the node at its neutral angle");
+
+    const F::FlightParams params{};
+    const F::Vec3 velocity{ 0.0f, 1000.0f, 0.0f };
+    F::FlightController coarse;
+    F::FlightController fine;
+    coarse.Initialize(velocity, params);
+    fine.Initialize(velocity, params);
+    coarse.Step(0.375f, {}, velocity, std::nullopt, params);
+    for (int step = 0; step < 3; ++step) {
+      fine.Step(0.125f, {}, velocity, std::nullopt, params);
+    }
+    Check(Near(spin(coarse.Elapsed()), spin(fine.Elapsed())), "rotation depends on elapsed flight time, not frame count");
+    fine.Initialize(velocity, params);
+    Check(Near(spin(fine.Elapsed()), 0.0f) && Near(spin(coarse.Elapsed()), 1.5f * F::kPi),
+      "a new projectile starts at zero while an earlier cast keeps its phase");
+  }
+
   void TestWingFlapKinematics()
   {
     // Default wingbeat frequency is slowed by 30% from 2.8 Hz -> 1.96 Hz
@@ -561,6 +588,7 @@ int main()
   TestMeleeManeuveringAndEarlyBreakout();
   TestFireTrailDistanceCadence();
   TestFireTrailOriginAndVariableSpeed();
+  TestNodeRotation();
   TestWingFlapKinematics();
   TestSmoothHomingRampAndLaunchGroundSkim();
   TestProgressiveProximityHomingCannotMiss();
