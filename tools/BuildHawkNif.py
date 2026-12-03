@@ -283,14 +283,13 @@ def parse_nif(blob: bytes) -> dict:
     }
 
 
-def pack_node_block(
+def pack_av_object(
     name_idx: int,
     extras: list[int],
     flags: int,
     pos: tuple[float, float, float],
     rot: tuple[float, ...],
     scale: float,
-    children: list[int],
 ) -> bytes:
     buf = bytearray()
     buf += struct.pack("<iI", name_idx, len(extras))
@@ -300,11 +299,22 @@ def pack_node_block(
     buf += struct.pack("<3f", *pos)
     buf += struct.pack("<9f", *rot)
     buf += struct.pack("<f", scale)
-    buf += struct.pack("<iI", -1, len(children))  # collision = -1
-    for ch in children:
-        buf += struct.pack("<i", ch)
-    buf += struct.pack("<I", 0)  # numEffects = 0
+    buf += struct.pack("<i", -1)  # collision = -1
     return bytes(buf)
+
+
+def pack_node_block(
+    name_idx: int,
+    extras: list[int],
+    flags: int,
+    pos: tuple[float, float, float],
+    rot: tuple[float, ...],
+    scale: float,
+    children: list[int],
+) -> bytes:
+    return pack_av_object(name_idx, extras, flags, pos, rot, scale) + struct.pack(
+        f"<I{len(children)}iI", len(children), *children, 0
+    )
 
 
 def pack_bs_value_node(
@@ -459,20 +469,24 @@ def build_hawk_variant_nif(
             )
         )
 
+    return pack_sse_nif(new_blocks, new_strings, "BuildHawkNif.py")
+
+
+def pack_sse_nif(blocks: list[tuple[str, bytes]], strings: list[str], generator: str) -> bytes:
     # Collect unique block types in deterministic order of first appearance.
     type_list: list[str] = []
     type_to_idx: dict[str, int] = {}
     block_type_indices: list[int] = []
-    for btype, _ in new_blocks:
+    for btype, _ in blocks:
         if btype not in type_to_idx:
             type_to_idx[btype] = len(type_list)
             type_list.append(btype)
         block_type_indices.append(type_to_idx[btype])
 
     out = bytearray()
-    out += (nif["header_str"] + "\n").encode("latin1")
-    out += struct.pack("<IBIII", nif["ver"], nif["endian"], 12, len(new_blocks), 100)
-    for m in ("Firebird", "BuildHawkNif.py", ""):
+    out += b"Gamebryo File Format, Version 20.2.0.7\n"
+    out += struct.pack("<IBIII", 0x14020007, 1, 12, len(blocks), 100)
+    for m in ("Firebird", generator, ""):
         mb = m.encode("latin1")
         out += struct.pack("<B", len(mb)) + mb
     out += struct.pack("<H", len(type_list))
@@ -481,15 +495,15 @@ def build_hawk_variant_nif(
         out += struct.pack("<I", len(tb)) + tb
     for ti in block_type_indices:
         out += struct.pack("<H", ti)
-    for _, bdata in new_blocks:
+    for _, bdata in blocks:
         out += struct.pack("<I", len(bdata))
-    max_str = max((len(s) for s in new_strings), default=0)
-    out += struct.pack("<II", len(new_strings), max_str)
-    for s in new_strings:
+    max_str = max((len(s) for s in strings), default=0)
+    out += struct.pack("<II", len(strings), max_str)
+    for s in strings:
         sb = s.encode("latin1")
         out += struct.pack("<I", len(sb)) + sb
     out += struct.pack("<I", 0)  # numGroups = 0
-    for _, bdata in new_blocks:
+    for _, bdata in blocks:
         out += bdata
     out += struct.pack("<Ii", 1, 0)  # numRoots = 1, root = 0
     return bytes(out)

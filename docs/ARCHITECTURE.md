@@ -31,16 +31,18 @@
 - `Firebird.ProjectileHooks` (`src/ProjectileHooks.ixx`) — vtable-хуки `GetGravity` и `CanReorient` с учётом VR-смещения слотов. Доступ рабочих потоков ограничен атомарным снимком.
 - `src/Plugin.cpp` — composition root: `SKSEPluginLoad`, подписка на `SKSE::MessagingInterface`, `Revert` (`FBRD`), регистрация `SettingsMenu` на `kDataLoaded`, хуки `FrameUpdate` (`Main::Update`) и `Shutdown` (`WinMain`) под гейтом аудированных версий.
 
-### Контент-пак (`tools/BuildEsp.py`, `tools/BuildHawkNif.py` -> `content/`)
+### Контент-пак (`tools/BuildEsp.py`, `tools/BuildHawkNif.py`, `tools/BuildDrakeNif.py` -> `content/`)
 - **Три стихийных SSE-ястреба (`tools/BuildHawkNif.py` -> `content/meshes/Firebird/`):** все построены из ванильного `fchawknonest.nif` (`user=12/user2=100`, 5 жёстких `BSTriShape`: `BirdOPreyBody01`, `bopWingR05/R06`, `bopWingL05/L06`, масштаб `0.55`, без `NiPathInterpolator`/`EditorMarker`/Havok):
   - `FirebirdHawk.nif` — огненный ястреб (`BSXFlags = 0x02`).
   - `FrostBirdHawk.nif` — ледяной ястреб с голубовато-белым свечением (`emissive = (0.32, 0.85, 1.00) * 2.80`) и двумя ванильными `BSValueNode` (`AddOnNode15` `MPSFrostMistTrail01` + `AddOnNode18` `MPSFrostMAGIceSpray`, `BSXFlags = 0x11`).
   - `LightningBirdHawk.nif` — грозовой ястреб с электрическим сине-фиолетовым свечением (`emissive = (0.48, 0.72, 1.00) * 3.20`) и двумя ванильными `BSValueNode` (`AddOnNode33` `MPSShockImpacts01` + `AddOnNode72` `MPSShockImpacts02`, `BSXFlags = 0x11`).
-- **ESL-flagged Light Master** `content/FirebirdSpell.esp` (`TES4.flags = 0x0200`, `FormVersion = 44`, мастер `Skyrim.esm`, 27 записей):
+- **Ember Drake (`EmberDrake.nif`):** оригинальная геометрия из восьми жёстких `BSTriShape`. Четыре сустава крыльев и крен корпуса используют `wingAnimation`. Поворот двух сегментов хвоста задаёт `nodeAnimations`. `AddOnNode05` подключает ванильный `MPSFireBallSparkTrail`.
+- **ESL-flagged Light Master** `content/FirebirdSpell.esp` (`TES4.flags = 0x0200`, `FormVersion = 44`, мастер `Skyrim.esm`, 30 записей):
   - **Firebird (`0x000800..0x000814`):** `PROJ FirebirdProj` (`0x800`), `EXPL FirebirdExplosion` (`0x801`, `Magic\FireBallExp01.nif`), `MGEF FirebirdEffect` (`0x802`), `SPEL FirebirdSpell` (`0x803`), `SPEL FirebirdTrailSpell` (`0x810`) .. `HAZD FirebirdTrailHazard` (`0x814`, `Magic\FireWallFX01.nif`, `limit = 80`, `lifetime = 3.5` с).
   - **FrostBird (`0x000860..0x000863` + `0x000830..0x000834`):** `PROJ FrostBirdProj` (`0x860`), `EXPL FrostBirdExplosion` (`0x861`, `Magic\ExplosionFrost01.nif`), `MGEF FrostBirdEffect` (`0x862`, `DualValueModifier` Health+Stamina, `FrostResist=43`), `SPEL FrostBirdSpell` (`0x863`), `SPEL FrostBirdTrailSpell` (`0x830`) .. `HAZD FrostBirdTrailHazard` (`0x834`, `Magic\IceHazard01.nif`, `limit = 80`, `lifetime = 3.5` с).
   - **LightningBird (`0x000870..0x000884`):** `PROJ LightningBirdProj` (`0x870`), `EXPL LightningBirdExplosion` (`0x871`, `Magic\ExplosionShockMass01.nif`), `MGEF LightningBirdEffect` (`0x872`, `DualValueModifier` Health+Magicka, `ShockResist=42`), `SPEL LightningBirdSpell` (`0x873`), `SPEL LightningBirdTrailSpell` (`0x880`) .. `HAZD LightningBirdTrailHazard` (`0x884`, `Magic\ShockWallFX01.nif`, `limit = 80`, `lifetime = 3.5` с).
-  - Все три боевых `SPEL` используют `EitherHand`, `DestructionApprentice25`, базовую стоимость 25 и собственный первый `MGEF` Разрушения с соответствующим ключевым словом `MagicDamage*`. Нативный каст определяет заклинателя. В `EFID/EFIT` используются ванильные записи Impact, Intense Flames, Frost Slow, Deep Freeze и Disintegrate. Списки эффектов сверены с Fireball, Ice Storm и Chain Lightning. Условия перков принадлежат записям `Skyrim.esm`.
+  - **Ember Drake (`0x000890..0x000892`):** `PROJ EmberDrakeProj` (`0x890`), `MGEF EmberDrakeEffect` (`0x891`), `SPEL EmberDrakeSpell` (`0x892`). `PROJ` и `MGEF` используют `FirebirdExplosion` (`0x801`), а `EmberDrake.json` указывает `FirebirdTrailSpell` (`0x810`).
+  - Все четыре боевых `SPEL` используют `EitherHand`, `DestructionApprentice25`, базовую стоимость 25 и собственный первый `MGEF` Разрушения с соответствующим ключевым словом `MagicDamage*`. Нативный каст определяет заклинателя. В `EFID/EFIT` используются ванильные записи Impact, Intense Flames, Frost Slow, Deep Freeze и Disintegrate. Списки эффектов сверены с Fireball, Ice Storm и Chain Lightning. Условия перков принадлежат записям `Skyrim.esm`.
 - **Архив совы (`archive/owl/`):** `BuildOwlNif.py`, `FrostOwl.nif`, `FrostOwl.dds`, `FrostOwl_n.dds` (исключены из `CheckInvariants.py`, деплоя в MO2 и релизного архива).
 
 ## 3. Потоки данных и точки интеграции
@@ -65,7 +67,7 @@
 | Безопасность ссылок | Между кадрами хранятся только `RE::ObjectRefHandle` / `RE::ActorHandle` и `FormID`; `ActiveBird` не кэширует сырые `ResolvedProfile*`; `SilhouettePool` не удерживает живые `RE::Projectile*`/`RE::NiNode*` | Код-ревью + инварианты жизненного цикла |
 | Разделение потоков | Главный поток владеет состоянием птиц, очередями следов и уничтожения и всеми мутациями игровых объектов. Хуки движка получают только атомарный снимок режимов полёта. Под `projectileLock` копируются только хендлы. | `FrameUpdate`, `AddTask`, `ProjectileModeSnapshot` и `TEST-23` |
 | Порядок уничтожения fade-контроллера | В `GhostSlot` поле `fade` (`BSFadeNode`) объявлено раньше `root`, чтобы клонированная сцена и ссылки шейдеров уничтожались раньше `fade` | Структура `GhostSlot` в `src/SilhouettePool.ixx` |
-| Синхронность ESP, NIF и FormID | `content/FirebirdSpell.esp` байтово совпадает с `tools/BuildEsp.py`, имеет ESL-флаг `0x0200` / FormVersion `44`, проходит `espscan.py` по всем 27 записям, FormID в `FirebirdSpell.json` совпадают с `EXPORTED_FORMS`, а все 3 SSE NIF (`FirebirdHawk.nif`, `FrostBirdHawk.nif`, `LightningBirdHawk.nif`) валидны (`user=12/user2=100`, все узлы крыльев и ожидаемые `AddOnNode`) | `tools/CheckInvariants.py` + `BuildEsp.py --check` + `BuildHawkNif.py --check` |
+| Синхронность ESP, NIF и FormID | `content/FirebirdSpell.esp` байтово совпадает с генератором, имеет ESL-флаг `0x0200` / FormVersion `44` и проходит `espscan.py` по всем 30 записям. FormID в JSON совпадают с `EXPORTED_FORMS`, а четыре SSE NIF (`user=12/user2=100`) содержат узлы крыльев и ожидаемые `AddOnNode`. Профиль дракона проверяется по именам узлов NIF | `tools/CheckInvariants.py` и `--check` генераторов |
 | Гигиена кодировок и PS 5.1 | UTF-8 без BOM, LF для кода/JSON/MD, CRLF для `.ps1`/`.ini`, `.ps1` строго чистый ASCII | `tools/CheckInvariants.py` + `.githooks/pre-commit` |
 | Нулевая политика предупреждений | Цели проекта собираются с `/W4 /WX` | `xmake.lua` + `.\tools\Dev.ps1 check` |
 
@@ -76,6 +78,7 @@
 | `config/Firebird.ini`, `config/Firebird/*.json` | Схема в `src/domain/Config.ixx` и `docs/SPEC.md` | `python tools/CheckInvariants.py` + `Firebird.ConfigTests` |
 | `content/FirebirdSpell.esp` | `tools/BuildEsp.py` | `python tools/BuildEsp.py --check` + `tools/CheckInvariants.py` + `espscan.py` |
 | `content/meshes/Firebird/{Firebird,FrostBird,LightningBird}Hawk.nif` | `tools/BuildHawkNif.py` | `python tools/BuildHawkNif.py --check` + `tools/CheckInvariants.py` |
+| `content/meshes/Firebird/EmberDrake.nif` | `tools/BuildDrakeNif.py` | `python tools/BuildDrakeNif.py --check` + `tools/CheckInvariants.py` |
 
 ## 6. Жизненный цикл, потокобезопасность и ограничения
 - Runtime-состояние никогда не сериализуется в сохранения (`FBRD` регистрирует только `Revert`).

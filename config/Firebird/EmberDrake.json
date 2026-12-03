@@ -1,0 +1,55 @@
+{
+  "projectiles": [
+    {
+      "projectile": "FirebirdSpell.esp|0x000890",
+      "casterFilter": "Both",
+      "flight": {
+        "targetMode": "NearestHostile",
+        "searchRadius": 3000.0,
+        "turnRateDegPerSec": 125.0,
+        "accelerateToSpeed": 1400.0,
+        "noTargetTimeout": 3.0
+      },
+      "fireTrail": {
+        "enabled": true,
+        "spell": "FirebirdSpell.esp|0x000810",
+        "stepDistance": 140.0,
+        "maxDrops": 0
+      },
+      "ghostTrail": {
+        "enabled": true,
+        "mode": "SmoothPhantom",
+        "phantomCount": 2,
+        "phantomBaseDelay": 0.045,
+        "phantomDelayStep": 0.055,
+        "startColor": [1.0, 0.43, 0.12, 0.44],
+        "endColor": [0.62, 0.06, 0.015, 0.0],
+        "startIntensity": 2.2,
+        "endIntensity": 0.6
+      },
+      "wingAnimation": {
+        "enabled": true,
+        "axis": "Y",
+        "frequencyHz": 1.65,
+        "climbFrequencyBoost": 1.25,
+        "innerAmplitudeDeg": 34.0,
+        "outerAmplitudeDeg": 19.0,
+        "outerBiasDeg": 4.0,
+        "outerPhaseLagDeg": 36.0,
+        "bankMaxDeg": 32.0,
+        "bodyNode": "DrakeBody",
+        "leftInnerNode": "DrakeWingL",
+        "leftOuterNode": "DrakeWingTipL",
+        "rightInnerNode": "DrakeWingR",
+        "rightOuterNode": "DrakeWingTipR"
+      },
+      "nodeAnimations": [
+        { "node": "DrakeTail", "axis": "Z", "frequencyHz": 1.75, "amplitudeDeg": 11.0 },
+        { "node": "DrakeTailTip", "axis": "Z", "frequencyHz": 1.75, "amplitudeDeg": 8.0 }
+      ],
+      "avoidance": {
+        "enabled": true
+      }
+    }
+  ]
+}

@@ -426,22 +426,25 @@ namespace
     Check(parsed.warnings.size() == 1, "unknown key produces exactly one warning");
   }
 
-  void TestProductionFirebirdSpellJson()
+  std::filesystem::path FindBundledProfile(std::string_view filename)
   {
     std::filesystem::path probe = std::filesystem::current_path();
-    std::filesystem::path jsonPath;
     for (int depth = 0; depth < 6; ++depth) {
-      const auto candidate = probe / "config" / "Firebird" / "FirebirdSpell.json";
+      const auto candidate = probe / "config" / "Firebird" / filename;
       if (std::filesystem::is_regular_file(candidate)) {
-        jsonPath = candidate;
-        break;
+        return candidate;
       }
       if (!probe.has_parent_path() || probe.parent_path() == probe) {
         break;
       }
       probe = probe.parent_path();
     }
-    std::ifstream in(jsonPath, std::ios::binary);
+    return {};
+  }
+
+  void TestProductionFirebirdSpellJson()
+  {
+    std::ifstream in(FindBundledProfile("FirebirdSpell.json"), std::ios::binary);
     Check(static_cast<bool>(in), "opens production config/Firebird/FirebirdSpell.json");
     if (!in) {
       return;
@@ -484,6 +487,30 @@ namespace
       }
     }
   }
+
+  void TestProductionEmberDrakeJson()
+  {
+    std::ifstream in(FindBundledProfile("EmberDrake.json"), std::ios::binary);
+    Check(static_cast<bool>(in), "opens production config/Firebird/EmberDrake.json");
+    if (!in) {
+      return;
+    }
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const auto parsed = Cfg::ParseProfilesJson(text);
+    Check(parsed.has_value() && parsed->size() == 1, "production EmberDrake.json defines one profile");
+    if (!parsed || parsed->size() != 1) {
+      return;
+    }
+    const auto& drake = parsed->front();
+    Check(drake.projectile == Cfg::FormSpec{ "FirebirdSpell.esp", 0x890u } &&
+            drake.targetMode == Cfg::TargetMode::NearestHostile && drake.avoidance.enabled,
+      "Ember Drake uses its own homing missile and obstacle avoidance");
+    Check(drake.fireTrail.enabled && drake.fireTrail.spell == Cfg::FormSpec{ "FirebirdSpell.esp", 0x810u } &&
+            drake.ghostTrail.enabled,
+      "Ember Drake uses the existing Firebird flame trail and silhouette trail");
+    Check(drake.wingAnimation.params.enabled && drake.nodeAnimations.size() == 2,
+      "Ember Drake enables wing animation and both tail joints");
+  }
 }
 
 int main()
@@ -495,6 +522,7 @@ int main()
   TestNodeAnimations();
   TestGlobalIniParsing();
   TestProductionFirebirdSpellJson();
+  TestProductionEmberDrakeJson();
 
   if (failures != 0) {
     std::fprintf(stderr, "ConfigTests: %d failure(s)\n", failures);

@@ -18,7 +18,7 @@ MVP (этапы 1–5) и этап 7 (`7.1`–`7.9`: три стихийных �
    ```
    (или установите собранный архив `dist/Firebird-0.1.0-Release.zip`, создаваемый командой `.\tools\Dev.ps1 package`).
 2. Активируйте мод `Firebird` и ESL-плагин `FirebirdSpell.esp` в Mod Organizer 2 (при уже открытом MO2 нажмите `F5`).
-3. В игре откройте консоль (`~`) и добавьте три стихийных заклинания:
+3. В игре откройте консоль (`~`) и добавьте нужное заклинание:
    ```text
    help Firebird 4
    player.addspell <FormID_FirebirdSpell>
@@ -28,11 +28,16 @@ MVP (этапы 1–5) и этап 7 (`7.1`–`7.9`: три стихийных �
 
    help LightningBird 4
    player.addspell <FormID_LightningBirdSpell>
+
+   help "Ember Drake" 4 SPEL
+   player.addspell <FormID_EmberDrakeSpell>
    ```
 4. При установленном **SKSE Menu Framework** нажмите `F1` в игре -> раздел **Firebird** (4 вкладки; меню автоматически выбирает последнюю применённую игроком птицу; на вкладке `Wings & Trails` доступны 1-кликовые пресеты `Классический GhostTrails (18/с)`, `Только GhostTrails (без меша)`, `Плавный Smooth (3)`, `Редкий (4/с)`, `Без шлейфа (0)`, чекбокс `Скрыть базовую модель`, слайдер `Силуэтов в секунду`, кнопка «Применить шлейф ко всем птицам», настройка скорости поворота, высоты скольжения над землёй и сохранение в `FirebirdSpell.json` / `Firebird.ini`).
 5. Лог плагина: `%USERPROFILE%\Documents\My Games\Skyrim Special Edition\SKSE\Firebird.log`.
 
 Firebird, FrostBird и LightningBird относятся к Разрушению уровня «Ученик». При обычном касте Skyrim применяет умение и перки кастера. Все три используют ванильный эффект Impact для двойного каста. Стихийные эффекты Intense Flames, Deep Freeze и Disintegrate проверяют перк кастера и здоровье цели. FrostBird также замедляет цель по правилам ванильного Ice Storm.
+
+**Ember Drake** — прототип огненного мини-дракона размером с ястреба. У него две подвижные секции на каждом крыле, подвижный хвост, светящиеся глаза и искры в полёте. Заклинание использует наведение, огненный взрыв, наземный след и перки Разрушения Firebird.
 
 ## Профиль для нового снаряда
 
@@ -63,7 +68,7 @@ Firebird, FrostBird и LightningBird относятся к Разрушению 
 Требования: Windows x64, MSVC 2022+, `xmake` 3.0.8+, `Python` 3.10+, локальный checkout `CommonLibSSE-NG` (`D:\Games\Issen\CommonLibSSE-NG` или переменная `CommonLibSSE_NG`).
 
 ```powershell
-# Полный pre-commit gate: инварианты (вкл. ESP/3xNIF/FormID/espscan) + 4 набора unit-тестов + Firebird.dll + compile_commands.json
+# Полный pre-commit gate: инварианты (вкл. ESP/4xNIF/FormID/espscan) + 4 набора unit-тестов + Firebird.dll + compile_commands.json
 powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check
 
 # Только быстрые unit-тесты домена (~2 с)
@@ -74,6 +79,7 @@ powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 invariants
 
 # Проверка детерминированных ассетов (3 NIF и ESP)
 python .\tools\BuildHawkNif.py --check
+python .\tools\BuildDrakeNif.py --check
 python .\tools\BuildEsp.py --check
 
 # Сборка диагностической версии с подробными DEBUG-логами
@@ -91,8 +97,8 @@ powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 package
 - `src/domain/` — чистая доменная логика (C++23 модули `Firebird.FlightMath`, `Firebird.Navigation`, `Firebird.Coverage`, `Firebird.Config`) без зависимостей от `RE::*`, `SKSE::*`, `REL::*`, `PCH.h` и `Windows.h`.
 - `src/` — инфраструктурный слой SKSE (`PCH.h`, `Logger.ixx`, `Settings.ixx`, `SettingsMenu.ixx`, `Targeting.ixx`, `ObstacleAvoidance.ixx`, `Materials.ixx`, `SilhouettePool.ixx`, `BirdRuntime.ixx`, `ProjectileAnimation.ixx`, `ProjectileHooks.ixx`, `Plugin.cpp`).
 - `tests/` — нативные C++23 unit-тесты (`FlightMathTests`, `CoverageTests`, `NavigationTests`, `ConfigTests`).
-- `config/` — `Firebird.ini` (глобальные лимиты) и `Firebird/FirebirdSpell.json` (профили снарядов `Firebird`, `FrostBird` и `LightningBird`).
-- `content/` — детерминированный ESL-плагин `FirebirdSpell.esp` (`tools/BuildEsp.py`) и три стихийных SSE-меша ястребов `meshes/Firebird/{FirebirdHawk,FrostBirdHawk,LightningBirdHawk}.nif` (`tools/BuildHawkNif.py`).
+- `config/` — глобальные лимиты `Firebird.ini`, профили ястребов `Firebird/FirebirdSpell.json` и профиль дракона `Firebird/EmberDrake.json`.
+- `content/` — детерминированный ESL-плагин `FirebirdSpell.esp` и SSE-меши ястребов и дракона в `meshes/Firebird/`.
 - `archive/owl/` — архив прототипа ледяной совы (`BuildOwlNif.py`, `FrostOwl.nif`, `FrostOwl*.dds`), не входящий в активный деплой.
-- `tools/` — `Dev.ps1` (единый CLI), `BuildEsp.py`, `BuildHawkNif.py` и `CheckInvariants.py` (авто-инварианты + `.githooks/pre-commit`).
+- `tools/` — `Dev.ps1` (единый CLI), генераторы `BuildEsp.py`, `BuildHawkNif.py`, `BuildDrakeNif.py` и `CheckInvariants.py` (авто-инварианты + `.githooks/pre-commit`).
 - `docs/` — [`SPEC.md`](docs/SPEC.md), [`PLAN.md`](docs/PLAN.md), [`STATUS.md`](docs/STATUS.md), [`ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`TESTING.md`](docs/TESTING.md), [`JOURNAL.md`](docs/JOURNAL.md).

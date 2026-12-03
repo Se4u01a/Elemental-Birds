@@ -37,6 +37,11 @@ LightningBird (Shock Hawk, 0x01000870..0x01000884):
   0x01000883 EXPL LightningBirdTrailExpl  - Silent invisible explosion placing LightningBirdTrailHazard on contact
   0x01000884 HAZD LightningBirdTrailHazard- Lightning ground patch (Magic\\ShockWallFX01.nif, 3.5s, limit=80)
 
+Ember Drake (0x01000890..0x01000892):
+  0x01000890 PROJ EmberDrakeProj          - Homing drake missile (Firebird\\EmberDrake.nif)
+  0x01000891 MGEF EmberDrakeEffect        - Fire damage using the Firebird explosion
+  0x01000892 SPEL EmberDrakeSpell         - Playable Apprentice Destruction spell
+
 Every vanilla Skyrim.esm FormID, NIF path, and binary subrecord layout was audited directly against Skyrim.esm.
 """
 
@@ -82,7 +87,11 @@ FID_PROJ_LIGHTNING_TRAIL = 0x01000882
 FID_EXPL_LIGHTNING_TRAIL = 0x01000883
 FID_HAZD_LIGHTNING_TRAIL = 0x01000884
 
-NEXT_OBJECT_ID           = 0x00000885
+FID_PROJ_EMBER_DRAKE     = 0x01000890
+FID_MGEF_EMBER_DRAKE     = 0x01000891
+FID_SPEL_EMBER_DRAKE     = 0x01000892
+
+NEXT_OBJECT_ID           = 0x00000893
 
 # Exported FormID map consumed by tools/CheckInvariants.py for JSON <-> ESP sync verification.
 EXPORTED_FORMS: dict[str, tuple[str, int]] = {
@@ -113,6 +122,9 @@ EXPORTED_FORMS: dict[str, tuple[str, int]] = {
     "LightningBirdTrailProj": ("PROJ", FID_PROJ_LIGHTNING_TRAIL & 0x00FFFFFF),
     "LightningBirdTrailExpl": ("EXPL", FID_EXPL_LIGHTNING_TRAIL & 0x00FFFFFF),
     "LightningBirdTrailHazard": ("HAZD", FID_HAZD_LIGHTNING_TRAIL & 0x00FFFFFF),
+    "EmberDrakeProj": ("PROJ", FID_PROJ_EMBER_DRAKE & 0x00FFFFFF),
+    "EmberDrakeEffect": ("MGEF", FID_MGEF_EMBER_DRAKE & 0x00FFFFFF),
+    "EmberDrakeSpell": ("SPEL", FID_SPEL_EMBER_DRAKE & 0x00FFFFFF),
 }
 
 # Verified vanilla Skyrim.esm FormIDs (master index 0x00) — Fire
@@ -482,6 +494,116 @@ def build_trail_spel(fid: int, edid: str, full: str, mgef_fid: int) -> bytes:
     )
 
 
+def build_fire_projectile(fid: int, edid: str, name: str, model: str, bounds: tuple[int, ...]) -> bytes:
+    return rec(
+        "PROJ",
+        fid,
+        sub("EDID", zstr(edid + "Proj"))
+        + obnd(*bounds)
+        + sub("FULL", zstr(name))
+        + sub("MODL", zstr(model))
+        + sub(
+            "DATA",
+            build_proj_data(
+                flags=0x0002,  # kExplosion (contact explosion without timer)
+                proj_type=0x0001,  # kMissile
+                gravity=0.0,
+                speed=900.0,
+                proj_range=12000.0,
+                light=VANILLA_LIGHT_FIREBALL,
+                explosion=FID_EXPL_FIREBIRD,
+                sound_loop=VANILLA_SND_PROJ_LOOP,
+                fade_out=0.5,
+                force=1.5,
+                collision_radius=18.0,
+                relaunch_interval=0.25,
+            ),
+        )
+        + sub("NAM1", b"\x00")
+        + sub("VNAM", struct.pack("<I", 1)),
+    )
+
+
+def build_fire_effect(fid: int, edid: str, name: str, projectile: int, creature: str) -> bytes:
+    sounds = struct.pack(
+        "<IIIIIIII",
+        0, VANILLA_SND_DRAW,
+        1, VANILLA_SND_CHARGE,
+        2, VANILLA_SND_READY,
+        3, VANILLA_SND_RELEASE,
+    )
+    return rec(
+        "MGEF",
+        fid,
+        sub("EDID", zstr(edid + "Effect"))
+        + sub("FULL", zstr(name))
+        + sub("MDOB", struct.pack("<I", VANILLA_STAT_FIRE_MGEF))
+        + sub("KSIZ", struct.pack("<I", 1))
+        + sub("KWDA", struct.pack("<I", VANILLA_KW_MAGIC_FIRE))
+        + sub(
+            "DATA",
+            build_mgef_data(
+                flags=0x10221005,  # FireDamageFFAimedArea flags (including PowerAffectsMagnitude)
+                base_cost=2.3,
+                skill=20,  # Destruction
+                resist=41,  # FireResist
+                light=VANILLA_LIGHT_HAND_FIRE,
+                taper_weight=0.3,
+                hit_shader=VANILLA_SHADER_FIRE_HIT,
+                min_skill=APPRENTICE_DESTRUCTION_SKILL,
+                spellmaking_area=BIRD_DAMAGE_AREA_FEET,
+                cast_time=0.35,
+                taper_curve=2.0,
+                taper_duration=1.0,
+                archetype=0,  # ValueModifier
+                primary_av=24,  # Health
+                projectile=projectile,
+                explosion=FID_EXPL_FIREBIRD,
+                cast_type=1,  # Fire and Forget
+                delivery=2,  # Aimed
+                casting_art=VANILLA_ART_FIREBALL_HAND,
+                impact_set=VANILLA_IMPACT_FIREBOLT,
+                sound_level=1,
+            ),
+        )
+        + sub("SNDD", sounds)
+        + sub(
+            "DNAM",
+            zstr(
+                f"Releases a homing {creature} that leaves a burning trail and explodes on impact "
+                "for <mag> points of fire damage."
+            ),
+        ),
+    )
+
+
+def build_fire_spell(fid: int, edid: str, name: str, effect: int) -> bytes:
+    return rec(
+        "SPEL",
+        fid,
+        sub("EDID", zstr(edid + "Spell"))
+        + obnd()
+        + sub("FULL", zstr(name))
+        + sub("MDOB", struct.pack("<I", VANILLA_STAT_FIREBALL_INV))
+        + sub("ETYP", struct.pack("<I", VANILLA_EQUIP_EITHER))
+        + sub("DESC", b"\x00")
+        + sub(
+            "SPIT",
+            build_spel_spit(
+                cost=25,
+                flags=0x00000001,  # CostOverride
+                charge_time=0.35,
+                cast_type=1,
+                delivery=2,
+                half_cost_perk=VANILLA_PERK_DESTR_APPR,
+            ),
+        )
+        + spell_effect(effect, 60.0, area=BIRD_DAMAGE_AREA_FEET)
+        + spell_effect(VANILLA_MGEF_IMPACT, 0.25)
+        + spell_effect(VANILLA_MGEF_INTENSE_FLAMES, 99.0, area=BIRD_DAMAGE_AREA_FEET, duration=15),
+    )
+
+
 def build_firebird_esp() -> bytes:
     # 1. EXPL records (6)
     expl_firebird = rec(
@@ -639,33 +761,12 @@ def build_firebird_esp() -> bytes:
         ),
     )
 
-    # 3. PROJ records (6)
-    proj_firebird = rec(
-        "PROJ",
-        FID_PROJ_FIREBIRD,
-        sub("EDID", zstr("FirebirdProj"))
-        + obnd(-66, -51, -10, 66, 27, 8)
-        + sub("FULL", zstr("Firebird"))
-        + sub("MODL", zstr("Firebird\\FirebirdHawk.nif"))
-        + sub(
-            "DATA",
-            build_proj_data(
-                flags=0x0002,  # kExplosion (contact explosion without timer)
-                proj_type=0x0001,  # kMissile
-                gravity=0.0,
-                speed=900.0,
-                proj_range=12000.0,
-                light=VANILLA_LIGHT_FIREBALL,
-                explosion=FID_EXPL_FIREBIRD,
-                sound_loop=VANILLA_SND_PROJ_LOOP,
-                fade_out=0.5,
-                force=1.5,
-                collision_radius=18.0,
-                relaunch_interval=0.25,
-            ),
-        )
-        + sub("NAM1", b"\x00")
-        + sub("VNAM", struct.pack("<I", 1)),
+    # 3. PROJ records (7)
+    proj_firebird = build_fire_projectile(
+        FID_PROJ_FIREBIRD, "Firebird", "Firebird", r"Firebird\FirebirdHawk.nif", (-66, -51, -10, 66, 27, 8),
+    )
+    proj_drake = build_fire_projectile(
+        FID_PROJ_EMBER_DRAKE, "EmberDrake", "Ember Drake", r"Firebird\EmberDrake.nif", (-59, -68, -11, 59, 39, 22),
     )
 
     proj_trail = build_trail_proj(FID_PROJ_TRAIL, "FirebirdTrailProj", FID_EXPL_TRAIL)
@@ -732,15 +833,7 @@ def build_firebird_esp() -> bytes:
         FID_PROJ_LIGHTNING_TRAIL, "LightningBirdTrailProj", FID_EXPL_LIGHTNING_TRAIL
     )
 
-    # 4. MGEF records (6)
-    sndd_firebird = struct.pack(
-        "<IIIIIIII",
-        0, VANILLA_SND_DRAW,
-        1, VANILLA_SND_CHARGE,
-        2, VANILLA_SND_READY,
-        3, VANILLA_SND_RELEASE,
-    )
-
+    # 4. MGEF records (7)
     sndd_frostbird = struct.pack(
         "<IIIIIIII",
         0, VANILLA_SND_FROST_DRAW,
@@ -757,49 +850,8 @@ def build_firebird_esp() -> bytes:
         3, VANILLA_SND_SHOCK_RELEASE,
     )
 
-    mgef_firebird = rec(
-        "MGEF",
-        FID_MGEF_FIREBIRD,
-        sub("EDID", zstr("FirebirdEffect"))
-        + sub("FULL", zstr("Firebird"))
-        + sub("MDOB", struct.pack("<I", VANILLA_STAT_FIRE_MGEF))
-        + sub("KSIZ", struct.pack("<I", 1))
-        + sub("KWDA", struct.pack("<I", VANILLA_KW_MAGIC_FIRE))
-        + sub(
-            "DATA",
-            build_mgef_data(
-                flags=0x10221005,  # FireDamageFFAimedArea flags (including PowerAffectsMagnitude)
-                base_cost=2.3,
-                skill=20,  # Destruction
-                resist=41,  # FireResist
-                light=VANILLA_LIGHT_HAND_FIRE,
-                taper_weight=0.3,
-                hit_shader=VANILLA_SHADER_FIRE_HIT,
-                min_skill=APPRENTICE_DESTRUCTION_SKILL,
-                spellmaking_area=BIRD_DAMAGE_AREA_FEET,
-                cast_time=0.35,
-                taper_curve=2.0,
-                taper_duration=1.0,
-                archetype=0,  # ValueModifier
-                primary_av=24,  # Health
-                projectile=FID_PROJ_FIREBIRD,
-                explosion=FID_EXPL_FIREBIRD,
-                cast_type=1,  # Fire and Forget
-                delivery=2,  # Aimed
-                casting_art=VANILLA_ART_FIREBALL_HAND,
-                impact_set=VANILLA_IMPACT_FIREBOLT,
-                sound_level=1,
-            ),
-        )
-        + sub("SNDD", sndd_firebird)
-        + sub(
-            "DNAM",
-            zstr(
-                "Releases a homing fiery hawk that leaves a burning trail and explodes on impact "
-                "for <mag> points of fire damage."
-            ),
-        ),
-    )
+    mgef_firebird = build_fire_effect(FID_MGEF_FIREBIRD, "Firebird", "Firebird", FID_PROJ_FIREBIRD, "fiery hawk")
+    mgef_drake = build_fire_effect(FID_MGEF_EMBER_DRAKE, "EmberDrake", "Ember Drake", FID_PROJ_EMBER_DRAKE, "fire drake")
 
     mgef_trail = build_trail_mgef(
         FID_MGEF_TRAIL, "FirebirdTrailEffect", "Firebird Trail Drop", FID_PROJ_TRAIL, FID_EXPL_TRAIL
@@ -909,31 +961,9 @@ def build_firebird_esp() -> bytes:
         FID_EXPL_LIGHTNING_TRAIL,
     )
 
-    # 5. SPEL records (6)
-    spel_firebird = rec(
-        "SPEL",
-        FID_SPEL_FIREBIRD,
-        sub("EDID", zstr("FirebirdSpell"))
-        + obnd()
-        + sub("FULL", zstr("Firebird"))
-        + sub("MDOB", struct.pack("<I", VANILLA_STAT_FIREBALL_INV))
-        + sub("ETYP", struct.pack("<I", VANILLA_EQUIP_EITHER))
-        + sub("DESC", b"\x00")
-        + sub(
-            "SPIT",
-            build_spel_spit(
-                cost=25,
-                flags=0x00000001,  # CostOverride
-                charge_time=0.35,
-                cast_type=1,
-                delivery=2,
-                half_cost_perk=VANILLA_PERK_DESTR_APPR,
-            ),
-        )
-        + spell_effect(FID_MGEF_FIREBIRD, 60.0, area=BIRD_DAMAGE_AREA_FEET)
-        + spell_effect(VANILLA_MGEF_IMPACT, 0.25)
-        + spell_effect(VANILLA_MGEF_INTENSE_FLAMES, 99.0, area=BIRD_DAMAGE_AREA_FEET, duration=15),
-    )
+    # 5. SPEL records (7)
+    spel_firebird = build_fire_spell(FID_SPEL_FIREBIRD, "Firebird", "Firebird", FID_MGEF_FIREBIRD)
+    spel_drake = build_fire_spell(FID_SPEL_EMBER_DRAKE, "EmberDrake", "Ember Drake", FID_MGEF_EMBER_DRAKE)
 
     spel_trail = build_trail_spel(FID_SPEL_TRAIL, "FirebirdTrailSpell", "Firebird Trail", FID_MGEF_TRAIL)
 
@@ -1004,7 +1034,8 @@ def build_firebird_esp() -> bytes:
             + mgef_frostbird
             + mgef_frost_trail
             + mgef_lightningbird
-            + mgef_lightning_trail,
+            + mgef_lightning_trail
+            + mgef_drake,
         )
         + grup_top(
             "SPEL",
@@ -1013,7 +1044,8 @@ def build_firebird_esp() -> bytes:
             + spel_frostbird
             + spel_frost_trail
             + spel_lightningbird
-            + spel_lightning_trail,
+            + spel_lightning_trail
+            + spel_drake,
         )
         + grup_top(
             "PROJ",
@@ -1022,7 +1054,8 @@ def build_firebird_esp() -> bytes:
             + proj_frostbird
             + proj_frost_trail
             + proj_lightningbird
-            + proj_lightning_trail,
+            + proj_lightning_trail
+            + proj_drake,
         )
         + grup_top(
             "EXPL",
@@ -1036,12 +1069,11 @@ def build_firebird_esp() -> bytes:
         + grup_top("HAZD", hazd_trail + hazd_frost_trail + hazd_lightning_trail)
     )
 
-    # 27 non-TES4 records + 5 top-level GRUP headers = 32
-    num_records_and_grups = 27 + 5
+    num_records_and_grups = len(EXPORTED_FORMS) + 5  # 5 top-level GRUP headers
     tes4_payload = (
         sub("HEDR", struct.pack("<fII", 1.70, num_records_and_grups, NEXT_OBJECT_ID))
         + sub("CNAM", zstr("Sequoia"))
-        + sub("SNAM", zstr("Firebird, FrostBird, and LightningBird homing hawk spells and continuous trails (ESL)"))
+        + sub("SNAM", zstr("Elemental homing hawk and Ember Drake spells with continuous trails (ESL)"))
         + sub("MAST", zstr("Skyrim.esm"))
         + sub("DATA", struct.pack("<Q", 0))
         + sub("INTV", struct.pack("<I", 1))

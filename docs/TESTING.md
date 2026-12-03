@@ -7,9 +7,10 @@
   - изоляцию `src/domain/` от `RE::*`/`SKSE::*`/`REL::*`/`REX::*`/`PCH.h`/`Windows.h`;
   - UTF-8 без BOM, LF/CRLF, чистый ASCII в `.ps1` (архив `archive/` исключён из проверок активного кода);
   - валидность `config/Firebird.ini` и `config/Firebird/*.json`;
-  - байтовую синхронность `content/FirebirdSpell.esp` с `tools/BuildEsp.py`, ESL-флаг `0x0200`, `FormVersion = 44`, диапазон ESL FormID `0x800..0xFFF`, синхронность FormID между `BuildEsp.py` и `config/Firebird/FirebirdSpell.json`, а также разбор всех 27 записей (`Firebird*`, `FrostBird*`, `LightningBird*`) через `D:\Games\SkyrimTools\scripts\esp\espscan.py`;
+  - байтовую синхронность `content/FirebirdSpell.esp` с `tools/BuildEsp.py`, ESL-флаг `0x0200`, `FormVersion = 44`, диапазон ESL FormID `0x800..0xFFF`, синхронность FormID между `BuildEsp.py` и JSON-профилями, а также разбор всех 30 записей (`Firebird*`, `FrostBird*`, `LightningBird*`, `EmberDrake*`) через `D:\Games\SkyrimTools\scripts\esp\espscan.py`;
   - целостность всех 3 SSE-мешей ястребов `content/meshes/Firebird/{FirebirdHawk,FrostBirdHawk,LightningBirdHawk}.nif` (SSE-заголовок `user=12/user2=100`, отсутствие LE `NiTriShape`/Havok/`EditorMarker`, наличие всех узлов крыльев и корпуса, а также ожидаемых `BSXFlags` и `AddOnNode`-эмиттеров у `FrostBird` и `LightningBird`);
   - контракт боевых записей `SPEL`/`MGEF`: школа и ранг, соответствующий перк стоимости, доступность двойного каста по флагам, стихийные ключевые слова и сопротивления, связь с `PROJ`, точные `EFID`/`EFIT` урона и дополнительных ванильных эффектов;
+  - детерминированную геометрию `EmberDrake.nif`, связь модели с `PROJ` и совпадение имён суставов с `EmberDrake.json`;
   - единый `set_version` в `xmake.lua`.
 - **Unit tests (нативные C++23 бинарники без Skyrim):**
   - `Firebird.FlightMathTests` — углы/направления Skyrim, ровный фаербольный дефолтный вылет (`launchPitchOffsetDeg = 0.0`, `launchDelay = 0.22`, `turnRateDegPerSec = 125`, `meleeEngageDistance = 260`, `meleeTurnMultiplier = 1.60`) и явный pitch-оффсет в `Launch`, smoothstep-вход в наведение (`homingRamp`), демпфирование малых углов (`< 20°`) вдалеке, прогрессивное монотонное усиление доворота по мере сближения (`1000 -> 450 -> 180 -> 80 u`) + 60 Гц 3D-симуляция перехвата боковой маневрирующей цели без промаха/орбиты (`TestProgressiveProximityHomingCannotMiss`), защита от удара о землю в фазе `Launch` (`allowSteerInLaunch`), таймаут без цели `NoTargetTimeout`, ранний мили-выход `EngageHomingEarly()`, разворот на 180°, разгон до `accelerateToSpeed`, завершение по `maxFlightTime`/`Stopped`, интерполяция шагов `FireTrailTracker`, безлимитный режим `maxDrops == 0` (5000 u / 140 u = 35 капель), `ComputeFireTrailOrigin`, `WingFlapController` (`1.96` Гц) и умный скоринг приоритета целей `ScoreTargetCandidate`.
@@ -19,12 +20,13 @@
   - `TestProjectileModePublication` в `Firebird.FlightMathTests` проверяет гравитацию у нескольких одновременно активных снарядов, дефолт движка для обычного снаряда, обновление настроек и очистку снимка.
   - `TestNodeRotation` в `Firebird.FlightMathTests` проверяет оборот за заданный период, синусоидальное качание, одинаковую фазу при равном времени полёта и независимость двух запусков. `TestNodeAnimations` в `Firebird.ConfigTests` проверяет сохранение и загрузку двух анимаций, значения по умолчанию и отклонение неверных записей. Тест боевых профилей проверяет совместимость старого JSON.
   - `TestWingFlapReferenceSequence` в `Firebird.FlightMathTests` сравнивает углы, фазу и масштаб амплитуды с эталоном исходного расчёта при взлёте, наборе высоты, вираже и пикировании. В последовательность входят длинный кадр, нулевой шаг и изменение настроек во время полёта.
+  - `TestProductionEmberDrakeJson` проверяет загрузку боевого профиля дракона, полёт с обходом препятствий, использование огненного следа и включённую анимацию крыльев и хвоста.
 - **Сборка плагина (`Firebird.dll`):** компиляция SE/AE/VR единой DLL через `xmake` + `CommonLibSSE-NG` с `/W4 /WX` (Release и Diagnostics) и генерацией `compile_commands.json`.
 - **Ручные / полевые проверки:** выполняются в Skyrim SE 1.5.97 / AE 1.6.1170 через MO2 и отмечаются пройденными в `docs/STATUS.md` только после фактического прогона и проверки `Firebird.log`.
 
 ## 2. Команды сборки, проверок и диагностики
 ```powershell
-# Полный pre-commit gate (инварианты + ESP/3xNIF/FormID/espscan + 4 набора unit-тестов + Firebird.dll + compile_commands.json)
+# Полный pre-commit gate (инварианты + ESP/4xNIF/FormID/espscan + 4 набора unit-тестов + Firebird.dll + compile_commands.json)
 powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check
 
 # Быстрый цикл unit-тестов (~2 с)
@@ -33,8 +35,9 @@ powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 test
 # Только быстрые авто-инварианты (< 1 с)
 powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 invariants
 
-# Перегенерация / проверка детерминированных ассетов (3 NIF и ESP)
+# Проверка детерминированных ассетов (4 NIF и ESP)
 python .\tools\BuildHawkNif.py --check
+python .\tools\BuildDrakeNif.py --check
 python .\tools\BuildEsp.py --check
 
 # Сборка диагностической DLL с подробными DEBUG-логами
@@ -65,7 +68,7 @@ powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 package
 
 | ID | Сценарий | Ожидаемый результат | Связь с требованиями |
 |---|---|---|---|
-| `TEST-01` | Загрузка игры с `Firebird.dll` и `FirebirdSpell.esp` на SE 1.5.97 / AE 1.6.1170 | В `Firebird.log` зафиксированы `MissileProjectile read-only hooks installed`, `FrameUpdate`/`Shutdown`, `ghost controller hooks`, `registered 4 settings pages in SKSE Menu Framework` (при наличии SMF) и `activated 3 projectile profile(s)` | `MVP-1`, `Этапы 7.3–7.10` |
+| `TEST-01` | Загрузка игры с `Firebird.dll` и `FirebirdSpell.esp` на SE 1.5.97 / AE 1.6.1170 | В `Firebird.log` зафиксированы `MissileProjectile read-only hooks installed`, `FrameUpdate`/`Shutdown`, `ghost controller hooks`, `registered 4 settings pages in SKSE Menu Framework` (при наличии SMF) и `activated 4 projectile profile(s)` со штатным набором конфигов | `MVP-1`, `Этапы 7.3–7.14` |
 | `TEST-02` | Каст `Firebird` при наличии врага на средней/дальней дистанции (в радиусе 3000 ед.) | Огненный ястреб вылетает прямо как фаербол (`launchDelay = 0.22s`), затем по плавной кинематографичной дуге (`turnRateDegPerSec = 125°/с` + smoothstep-вход) разворачивается к врагу носом вперёд и взрывается огненным AoE при контакте | `SPEC §4.1`, `Этап 7.8` |
 | `TEST-03` | Наблюдение 3D-шлейфа силуэтов крыльев (`SmoothPhantom` и классический `Stepped` GhostTrails) | За летящей птицей скользят плавные фантомы-эхо (по умолчанию `SmoothPhantom`, 3 фантома) или классическая череда силуэтов GhostTrails (`Stepped`, 18/с), остывающие по стихийному градиенту и растворяющиеся без тёмных/выжженных артефактов | `SPEC §4.3`, `Этапы 7.5b, 7.7, 7.9` |
 | `TEST-05` | Граничные случаи: стена в упор, небо без врагов, смерть цели в полёте, 5 птиц подряд | Нет крашей, зависших силуэтов, превышения `MaxActiveBirds` и просадок FPS; пулы освобождаются через `IdlePoolSeconds = 15s` | `SPEC §8.4` |
@@ -85,3 +88,4 @@ powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 package
 | `TEST-23` | Skyrim SE 1.5.97, профиль `SBORKA`, `LightningBird` с `Stepped` и включённым наземным следом. Кастовать подряд с минимальной паузой, чтобы одновременно летело несколько птиц. | Серии кастов проходят без вылета. Сохраняются наведение и наземный след. Если вылет повторился, нужны минидамп первого исключения `0xC0000005` (ProcDump) или `crash-*` и журналы `Firebird.log` / `RunicInfusion.log`. | `Этап 7.10` |
 | `TEST-24` | В копии профиля `Firebird` выключить `wingAnimation.enabled`. В `nodeAnimations` добавить `bopWingL05` с `axis: "Y"`, `frequencyHz: 1.0` и без амплитуды, `bopWingR05` с той же осью и частотой и `amplitudeDeg: 35.0`, а также заведомо отсутствующий узел. Сделать два каста по удалённому врагу, затем повторить со вторым режимом шлейфа (`Stepped` / `SmoothPhantom`). После теста восстановить профиль и повторить `TEST-07`. | Одно крыло вращается, второе качается. Траектория и наведение работают, поза отражается в обоих режимах шлейфа, отсутствующий узел пропускается, второй снаряд начинает анимацию со своей нулевой фазы. Восстановленный профиль снова даёт обычные взмахи и крен. | `Этап 7.11` |
 | `TEST-25` | На тестовом сейве с изученными птицами сравнить одноручные и двойные касты по одному и тому же врагу. Отключить наземный след для замера прямых попаданий. Сравнить касты с перком «Ученик» и без него, затем со стихийными перками своего элемента и без них, включая цель с низким здоровьем. После замеров включить след и проверить отдельный урон от попадания в него. | Птицы показываются в разделе «Разрушение». Видны расход магии и прирост навыка от попаданий, перк «Ученик» уменьшает стоимость, Augmented Flames/Frost/Shock усиливают урон соответствующей стихии. Двойной каст с Impact ошеломляет подходящую цель, стихийные перки срабатывают по ванильным условиям, мороз замедляет цель. След наносит штатный контактный урон. | `Этап 7.13` |
+| `TEST-26` | Найти `help "Ember Drake" 4 SPEL`, добавить спелл через `player.addspell <FormID>`. Кастовать с одной руки по удалённому врагу, затем повторить в просторном помещении. | Дракон размером с ястреба летит носом вперёд, машет крыльями, качает хвостом и оставляет искры, силуэты и огонь у земли. Обходит препятствие и взрывается при контакте. Firebird запускает ястреба. | `Этап 7.14` |

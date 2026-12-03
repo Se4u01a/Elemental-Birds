@@ -213,7 +213,7 @@ def generated_magic_records(blob: bytes) -> dict[int, list[tuple[bytes, bytes]]]
         end = offset + size
         if size < 24 or end > len(blob):
             raise ValueError("invalid GRUP size")
-        if group in (b"SPEL", b"MGEF"):
+        if group in (b"SPEL", b"MGEF", b"PROJ"):
             record = offset + 24
             while record < end:
                 data_size, _, form_id = struct.unpack_from("<III", blob, record + 4)
@@ -253,6 +253,9 @@ def check_destruction_spells(blob: bytes, errors: list[str]) -> None:
         (0x01000873, 0x01000872, 0x01000870, 0x0001CEAF, 42, (
             (0x000153D3, 0.25, 0, 0), (0x000F3F0F, 200.0, 15, 1),
         )),
+        (0x01000892, 0x01000891, 0x01000890, 0x0001CEAD, 41, (
+            (0x000153D3, 0.25, 0, 0), (0x000F3930, 99.0, 15, 15),
+        )),
     )
     for spell, effect, projectile, keyword, resistance, additional in cases:
         rows = records.get(spell, [])
@@ -285,6 +288,17 @@ def check_destruction_spells(blob: bytes, errors: list[str]) -> None:
             or damage.get(b"KWDA") != struct.pack("<I", keyword)
         ):
             errors.append(f"{label} has incorrect Destruction damage-effect data")
+
+    drake = dict(records.get(0x01000890, []))
+    data = drake.get(b"DATA", b"")
+    if (
+        drake.get(b"MODL") != b"Firebird\\EmberDrake.nif\0"
+        or len(data) != 92
+        or struct.unpack_from("<HH", data) != (2, 1)
+        or struct.unpack_from("<I", data, 0x24)[0] != 0x01000801
+        or struct.unpack_from("<f", data, 0x48)[0] != 18.0
+    ):
+        errors.append("EmberDrakeProj must link its rigged mesh and use the Firebird contact explosion")
 
 
 def check_esp_and_formid_sync(errors: list[str]) -> None:
@@ -327,37 +341,43 @@ def check_esp_and_formid_sync(errors: list[str]) -> None:
             errors.append(f"BuildEsp.py FormID {edid}=0x{local_id:06X} outside ESL range 0x800..0xFFF")
         forms_by_local_id[local_id] = (rec_type, edid)
 
-    json_path = ROOT / "config" / "Firebird" / "FirebirdSpell.json"
-    if json_path.is_file():
-        data = json.loads(json_path.read_text(encoding="utf-8"))
+    for json_path in sorted((ROOT / "config" / "Firebird").glob("*.json")):
+        try:
+            data = json.loads(json_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            continue  # Reported by check_configs.
+        if not isinstance(data, dict) or not isinstance(data.get("projectiles"), list):
+            continue
         for idx, item in enumerate(data.get("projectiles", [])):
-            proj_spec = item.get("projectile", "")
+            if not isinstance(item, dict):
+                continue
+            proj_spec = str(item.get("projectile", ""))
             match = FORM_SPEC_RE.match(proj_spec)
             if match and match.group(1).lower() == "firebirdspell.esp":
                 local_id = int(match.group(2), 16)
                 found = forms_by_local_id.get(local_id)
                 if not found or found[0] != "PROJ":
                     errors.append(
-                        f"FirebirdSpell.json projectiles[{idx}].projectile '{proj_spec}' "
+                        f"{json_path.name} projectiles[{idx}].projectile '{proj_spec}' "
                         f"does not match a PROJ FormID in tools/BuildEsp.py"
                     )
             ft = item.get("fireTrail", {})
             if isinstance(ft, dict) and ft.get("enabled"):
-                spell_spec = ft.get("spell", "")
+                spell_spec = str(ft.get("spell", ""))
                 sm = FORM_SPEC_RE.match(spell_spec)
                 if sm and sm.group(1).lower() == "firebirdspell.esp":
                     local_id = int(sm.group(2), 16)
                     found = forms_by_local_id.get(local_id)
                     if not found or found[0] != "SPEL":
                         errors.append(
-                            f"FirebirdSpell.json projectiles[{idx}].fireTrail.spell '{spell_spec}' "
+                            f"{json_path.name} projectiles[{idx}].fireTrail.spell '{spell_spec}' "
                             f"does not match a SPEL FormID in tools/BuildEsp.py"
                         )
 
     # Run SkyrimTools espscan.py when available in the local environment.
     if SKYRIM_TOOLS_ESPSCAN.is_file():
         found_edids: set[str] = set()
-        for prefix in ("Firebird", "FrostBird", "LightningBird"):
+        for prefix in ("Firebird", "FrostBird", "LightningBird", "EmberDrake"):
             proc = subprocess.run(
                 [sys.executable, str(SKYRIM_TOOLS_ESPSCAN), str(esp_path), "text", prefix],
                 capture_output=True,
@@ -409,6 +429,27 @@ def check_hawk_nifs(errors: list[str]) -> None:
                 )
 
 
+def check_drake_nif(errors: list[str]) -> None:
+    generator = load_module("BuildDrakeNif.py", "firebird_build_drake")
+    if generator is None:
+        errors.append("Cannot import tools/BuildDrakeNif.py")
+        return
+    try:
+        blob = generator.OUTPUT.read_bytes()
+        generator.verify_drake_nif(blob)
+        if blob != generator.build_drake_nif():
+            errors.append("EmberDrake.nif is out of sync with tools/BuildDrakeNif.py")
+        path = ROOT / "config" / "Firebird" / "EmberDrake.json"
+        profile, = json.loads(path.read_text(encoding="utf-8"))["projectiles"]
+        wings = profile["wingAnimation"]
+        joints = tuple(wings[name] for name in ("leftInnerNode", "leftOuterNode", "rightInnerNode", "rightOuterNode"))
+        tail = tuple(animation["node"] for animation in profile["nodeAnimations"])
+        if (wings["bodyNode"], joints, tail) != (generator.BODY_NODE, generator.WING_NODES, generator.TAIL_NODES):
+            errors.append("EmberDrake.json animation bindings differ from EmberDrake.nif")
+    except (OSError, ValueError, TypeError, IndexError, KeyError, struct.error) as error:
+        errors.append(f"Cannot verify Ember Drake content: {error}")
+
+
 def check_xmake_version(errors: list[str]) -> None:
     xmake_path = ROOT / "xmake.lua"
     if not xmake_path.is_file():
@@ -428,6 +469,7 @@ def main() -> int:
     check_configs(errors)
     check_esp_and_formid_sync(errors)
     check_hawk_nifs(errors)
+    check_drake_nif(errors)
     check_xmake_version(errors)
 
     if errors:
@@ -437,7 +479,7 @@ def main() -> int:
 
     print(
         f"[INVARIANT OK] Checked {len(files)} files: domain isolation, UTF-8/EOL, PS5.1 ASCII, "
-        f"configs, ESP/FormID sync, Firebird/FrostBird/LightningBird hawk NIFs, xmake version"
+        f"configs, ESP/FormID sync, hawk and Ember Drake NIFs, xmake version"
     )
     return 0
 
