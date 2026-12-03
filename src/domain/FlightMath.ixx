@@ -556,6 +556,48 @@ export namespace Firebird::Flight
     float        bankMaxDeg{ 35.0f };
   };
 
+  struct PreparedWingFlapParams
+  {
+    explicit PreparedWingFlapParams(const WingFlapParams& params) noexcept :
+      enabled(params.enabled),
+      frequencyHz(std::max(0.0f, params.frequencyHz)),
+      extraFrequencyFactor(std::max(1.0f, params.climbFrequencyBoost) - 1.0f),
+      innerAmplitudeRad(std::max(0.0f, params.innerAmplitudeDeg) * kDegToRad),
+      outerAmplitudeRad(std::max(0.0f, params.outerAmplitudeDeg) * kDegToRad),
+      outerBiasRad(params.outerBiasDeg * kDegToRad),
+      outerPhaseLagRad(params.outerPhaseLagDeg * kDegToRad),
+      diveEnabled(params.glideDivePitchDeg > 1.0f),
+      diveStartDeg(params.glideDivePitchDeg * 0.65f),
+      diveSpanDeg(std::max(1.0f, params.glideDivePitchDeg - diveStartDeg)),
+      bankMaxRad(std::max(0.0f, params.bankMaxDeg) * kDegToRad)
+    {}
+
+    bool  enabled;
+    float frequencyHz;
+    float extraFrequencyFactor;
+    float innerAmplitudeRad;
+    float outerAmplitudeRad;
+    float outerBiasRad;
+    float outerPhaseLagRad;
+    bool  diveEnabled;
+    float diveStartDeg;
+    float diveSpanDeg;
+    float bankMaxRad;
+  };
+
+  struct WingFlapFrame
+  {
+    explicit WingFlapFrame(float delta) noexcept :
+      deltaSeconds(std::isfinite(delta) && delta > 0.0f ? std::min(delta, 0.25f) : 0.0f),
+      amplitudeBlend(deltaSeconds > 0.0f ? (1.0f - std::exp(-deltaSeconds / 0.18f)) : 1.0f),
+      bankBlend(deltaSeconds > 0.0f ? (1.0f - std::exp(-deltaSeconds / 0.14f)) : 1.0f)
+    {}
+
+    float deltaSeconds;
+    float amplitudeBlend;
+    float bankBlend;
+  };
+
   // Angles match Skyrim's NiMatrix3 MakeYRotation convention:
   // positive Y rotation raises +X (right wing) and lowers -X (left wing).
   struct WingFlapPose
@@ -578,17 +620,16 @@ export namespace Firebird::Flight
     }
 
     WingFlapPose Step(
-      float                 deltaSeconds,
-      float                 pitchRad,
-      float                 yawRateRadPerSec,
-      bool                  isLaunchPhase,
-      const WingFlapParams& params) noexcept
+      const WingFlapFrame&          frame,
+      float                         pitchRad,
+      float                         yawRateRadPerSec,
+      bool                          isLaunchPhase,
+      const PreparedWingFlapParams& params) noexcept
     {
       if (!params.enabled) {
         return {};
       }
 
-      const float dt = (std::isfinite(deltaSeconds) && deltaSeconds > 0.0f) ? std::min(deltaSeconds, 0.25f) : 0.0f;
       const float safePitch = std::isfinite(pitchRad) ? pitchRad : 0.0f;
       const float safeYawRate = std::isfinite(yawRateRadPerSec) ? yawRateRadPerSec : 0.0f;
 
@@ -598,39 +639,31 @@ export namespace Firebird::Flight
       const float launchEffort = isLaunchPhase ? 1.0f : 0.0f;
       const float effort = std::max(launchEffort, std::max(climbEffort, turnEffort * 0.7f));
 
-      const float boost = std::max(1.0f, params.climbFrequencyBoost);
-      const float effectiveHz = std::max(0.0f, params.frequencyHz) * (1.0f + (boost - 1.0f) * effort);
-      phase_ = std::fmod(phase_ + kTwoPi * effectiveHz * dt, kTwoPi);
+      const float effectiveHz = params.frequencyHz * (1.0f + params.extraFrequencyFactor * effort);
+      phase_ = std::fmod(phase_ + kTwoPi * effectiveHz * frame.deltaSeconds, kTwoPi);
       if (phase_ < 0.0f) {
         phase_ += kTwoPi;
       }
 
       float targetAmpScale = 1.0f;
-      if (params.glideDivePitchDeg > 1.0f) {
+      if (params.diveEnabled) {
         const float pitchDeg = safePitch * kRadToDeg;
-        const float diveStart = params.glideDivePitchDeg * 0.65f;
-        const float diveSpan = std::max(1.0f, params.glideDivePitchDeg - diveStart);
-        const float t = std::clamp((pitchDeg - diveStart) / diveSpan, 0.0f, 1.0f);
+        const float t = std::clamp((pitchDeg - params.diveStartDeg) / params.diveSpanDeg, 0.0f, 1.0f);
         const float smooth = t * t * (3.0f - 2.0f * t);
         targetAmpScale = 1.0f - (1.0f - 0.18f) * smooth;
       }
 
-      const float ampBlend = dt > 0.0f ? (1.0f - std::exp(-dt / 0.18f)) : 1.0f;
-      amplitudeScale_ += (targetAmpScale - amplitudeScale_) * ampBlend;
+      amplitudeScale_ += (targetAmpScale - amplitudeScale_) * frame.amplitudeBlend;
 
       // Positive yawRate turns clockwise (right): bank right by lowering +X (negative Y rotation).
-      const float bankMaxRad = std::max(0.0f, params.bankMaxDeg) * kDegToRad;
-      const float targetBank = -std::clamp(safeYawRate / (180.0f * kDegToRad), -1.0f, 1.0f) * bankMaxRad;
-      const float bankBlend = dt > 0.0f ? (1.0f - std::exp(-dt / 0.14f)) : 1.0f;
-      bodyBankRad_ += (targetBank - bodyBankRad_) * bankBlend;
+      const float targetBank = -std::clamp(safeYawRate / (180.0f * kDegToRad), -1.0f, 1.0f) * params.bankMaxRad;
+      bodyBankRad_ += (targetBank - bodyBankRad_) * frame.bankBlend;
 
-      const float innerAmpRad = std::max(0.0f, params.innerAmplitudeDeg) * kDegToRad * amplitudeScale_;
-      const float outerAmpRad = std::max(0.0f, params.outerAmplitudeDeg) * kDegToRad * amplitudeScale_;
-      const float outerBiasRad = params.outerBiasDeg * kDegToRad * amplitudeScale_;
-      const float phaseLagRad = params.outerPhaseLagDeg * kDegToRad;
-
+      const float innerAmpRad = params.innerAmplitudeRad * amplitudeScale_;
+      const float outerAmpRad = params.outerAmplitudeRad * amplitudeScale_;
+      const float outerBiasRad = params.outerBiasRad * amplitudeScale_;
       const float rightInner = std::sin(phase_) * innerAmpRad;
-      const float rightOuter = std::sin(phase_ - phaseLagRad) * outerAmpRad - outerBiasRad;
+      const float rightOuter = std::sin(phase_ - params.outerPhaseLagRad) * outerAmpRad - outerBiasRad;
 
       return WingFlapPose{
         .rightInnerRad = rightInner,

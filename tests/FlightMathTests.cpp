@@ -334,6 +334,58 @@ namespace
       "a new projectile starts at zero while an earlier cast keeps its phase");
   }
 
+  void TestWingFlapReferenceSequence()
+  {
+    struct FlightFrame
+    {
+      float delta;
+      float pitchDeg;
+      float yawRateDegPerSec;
+      bool launch;
+    };
+    constexpr FlightFrame frames[]{
+      { 1.0f / 60.0f, 0.0f, 0.0f, true },
+      { 1.0f / 30.0f, -23.0f, 20.0f, false },
+      { 0.1f, 0.0f, 138.0f, false },
+      { 0.5f, 41.0f, -220.0f, false },
+      { 0.0f, 65.0f, 45.0f, false },
+      { 1.0f / 60.0f, -5.0f, 0.0f, false }
+    };
+    // Recorded from the original per-projectile calculation. Values are inner and outer
+    // right angles, body bank, phase (all radians), and amplitude scale.
+    constexpr std::array<float, 5> reference[]{
+      { 0x1.d55932p-3f, -0x1.9ecdaep-2f, 0.0f, 0x1.1bbd16p-2f, 1.0f },
+      { 0x1.330570p-1f, -0x1.201be6p-3f, -0x1.d73948p-7f, 0x1.987188p-1f, 1.0f },
+      { 0x1.4ae038p-1f, 0x1.64f10ap-2f, -0x1.f804c6p-3f, 0x1.215a22p+1f, 1.0f },
+      { -0x1.f13100p-5f, -0x1.d2156cp-3f, 0x1.de621cp-2f, 0x1.85fde0p+2f, 0x1.89b230p-2f },
+      { -0x1.d18c74p-6f, -0x1.b46bb0p-4f, -0x1.38c358p-3f, 0x1.85fde0p+2f, 0x1.70a3d8p-3f },
+      { 0x1.278b40p-8f, 0x1.e3b708p-4f, -0x1.15a908p-3f, 0x1.c52800p-6f, 0x1.0293c8p-2f }
+    };
+    static_assert(std::size(frames) == std::size(reference));
+
+    F::WingFlapParams params{ .enabled = true };
+    F::PreparedWingFlapParams prepared(params);
+    F::WingFlapController controller;
+    for (std::size_t i = 0; i < std::size(frames); ++i) {
+      const auto& frame = frames[i];
+      if (i == std::size(frames) - 1) {
+        params.innerAmplitudeDeg = 37.0f;
+        params.outerAmplitudeDeg = 26.0f;
+        params.outerBiasDeg = -7.0f;
+        params.outerPhaseLagDeg = -48.0f;
+        params.bankMaxDeg = 24.0f;
+        prepared = F::PreparedWingFlapParams(params);
+      }
+      const auto pose = controller.Step(
+        F::WingFlapFrame(frame.delta), frame.pitchDeg * F::kDegToRad, frame.yawRateDegPerSec * F::kDegToRad,
+        frame.launch, prepared);
+      const std::array actual{
+        pose.rightInnerRad, pose.rightOuterRad, pose.bodyBankRad, controller.Phase(), controller.AmplitudeScale()
+      };
+      Check(actual == reference[i], "prepared wing poses match the original flight sequence");
+    }
+  }
+
   void TestWingFlapKinematics()
   {
     // Default wingbeat frequency is slowed by 30% from 2.8 Hz -> 1.96 Hz
@@ -353,9 +405,10 @@ namespace
     params.outerPhaseLagDeg = 45.0f;
     params.glideDivePitchDeg = 40.0f;
     params.bankMaxDeg = 30.0f;
+    const F::PreparedWingFlapParams prepared(params);
 
     F::WingFlapController levelCtrl;
-    const auto pQuarter = levelCtrl.Step(0.125f, 0.0f, 0.0f, false, params);  // 1/4 cycle at 2 Hz -> phase = pi/2
+    const auto pQuarter = levelCtrl.Step(F::WingFlapFrame(0.125f), 0.0f, 0.0f, false, prepared);
     Check(Near(levelCtrl.Phase(), F::kHalfPi, 1.0e-3f), "level flight advances phase at base frequencyHz");
     Check(Near(pQuarter.rightInnerRad, 45.0f * F::kDegToRad, 1.0e-3f), "inner right wing hits peak amplitude at pi/2");
     Check(Near(pQuarter.leftInnerRad, -pQuarter.rightInnerRad, 1.0e-4f), "left inner wing mirrors right inner wing");
@@ -363,14 +416,15 @@ namespace
 
     // Climb/launch boosts frequency by climbFrequencyBoost
     F::WingFlapController climbCtrl;
-    climbCtrl.Step(0.10f, -30.0f * F::kDegToRad, 0.0f, true, params);
+    climbCtrl.Step(F::WingFlapFrame(0.10f), -30.0f * F::kDegToRad, 0.0f, true, prepared);
     const float expectedClimbPhase = F::kTwoPi * (2.0f * 1.5f) * 0.10f;
     Check(Near(climbCtrl.Phase(), expectedClimbPhase, 1.0e-3f), "launch/climb boosts wingbeat frequency");
 
     // Steep dive (> glideDivePitchDeg) damps flap amplitude toward glide tuck
+    const F::WingFlapFrame frame(0.05f);
     F::WingFlapController diveCtrl;
     for (int i = 0; i < 30; ++i) {
-      diveCtrl.Step(0.05f, 55.0f * F::kDegToRad, 0.0f, false, params);
+      diveCtrl.Step(frame, 55.0f * F::kDegToRad, 0.0f, false, prepared);
     }
     Check(diveCtrl.AmplitudeScale() < 0.25f, "steep dive damps wing amplitude into glide");
 
@@ -378,14 +432,14 @@ namespace
     F::WingFlapController bankCtrl;
     F::WingFlapPose bankPose{};
     for (int i = 0; i < 20; ++i) {
-      bankPose = bankCtrl.Step(0.05f, 0.0f, 180.0f * F::kDegToRad, false, params);
+      bankPose = bankCtrl.Step(frame, 0.0f, 180.0f * F::kDegToRad, false, prepared);
     }
     Check(bankPose.bodyBankRad < -25.0f * F::kDegToRad && bankPose.bodyBankRad >= -30.5f * F::kDegToRad,
       "right turn banks body smoothly right within bankMaxDeg");
 
     // Disabled config returns zero pose
     params.enabled = false;
-    const auto offPose = levelCtrl.Step(0.05f, 0.0f, 1.0f, false, params);
+    const auto offPose = levelCtrl.Step(frame, 0.0f, 1.0f, false, F::PreparedWingFlapParams(params));
     Check(Near(offPose.rightInnerRad, 0.0f) && Near(offPose.bodyBankRad, 0.0f), "disabled wing animation outputs neutral pose");
   }
 
@@ -589,6 +643,7 @@ int main()
   TestFireTrailDistanceCadence();
   TestFireTrailOriginAndVariableSpeed();
   TestNodeRotation();
+  TestWingFlapReferenceSequence();
   TestWingFlapKinematics();
   TestSmoothHomingRampAndLaunchGroundSkim();
   TestProgressiveProximityHomingCannotMiss();

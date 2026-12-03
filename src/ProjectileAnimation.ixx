@@ -5,6 +5,7 @@ module;
 export module Firebird.ProjectileAnimation;
 import Firebird.Config;
 import Firebird.FlightMath;
+import Firebird.Settings;
 
 export namespace Firebird
 {
@@ -23,9 +24,9 @@ export namespace Firebird
     // Main thread only. Resolve the 3D and its nodes each frame because the engine can recreate them.
     void Update(
       RE::Projectile& projectile,
-      const Config::WingAnimationConfig& wings,
+      const ResolvedProfile& profile,
       const Flight::FlightController& flight,
-      float delta,
+      const Flight::WingFlapFrame* wingFrame,
       float pitch,
       float yawRate)
     {
@@ -57,9 +58,10 @@ export namespace Firebird
         applyRotation(animation.node, animation.axis, angle, false);
       }
 
-      if (wings.params.enabled) {
+      if (wingFrame) {
+        const auto& wings = profile.config.wingAnimation;
         const bool launch = flight.Phase() == Flight::FlightPhase::Launch;
-        const auto pose = wingFlap_.Step(delta, pitch, yawRate, launch, wings.params);
+        const auto pose = wingFlap_.Step(*wingFrame, pitch, yawRate, launch, profile.WingFlap());
         const auto axis = wings.params.axis;
         if (wings.params.bankMaxDeg > 0.0f) {
           applyRotation(wings.bodyNode, axis, pose.bodyBankRad, true);

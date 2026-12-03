@@ -6,17 +6,37 @@ module;
 
 export module Firebird.Settings;
 import Firebird.Config;
+import Firebird.FlightMath;
 import Firebird.ProjectileModes;
 
 export namespace Firebird
 {
   struct ResolvedProfile
   {
+    explicit ResolvedProfile(Config::ProjectileProfile profile) :
+      config(std::move(profile)),
+      wingFlap_(config.wingAnimation.params)
+    {}
+
     RE::FormID                projectileFormId{};
     RE::FormID                fireTrailSpellFormId{};
     std::string               displayName{};
     std::filesystem::path     sourceFile{};
     Config::ProjectileProfile config{};
+
+    void SetConfig(Config::ProjectileProfile updated)
+    {
+      config = std::move(updated);
+      wingFlap_ = Flight::PreparedWingFlapParams(config.wingAnimation.params);
+    }
+
+    [[nodiscard]] const Flight::PreparedWingFlapParams& WingFlap() const noexcept
+    {
+      return wingFlap_;
+    }
+
+  private:
+    Flight::PreparedWingFlapParams wingFlap_;
   };
 
   struct ProfileSnapshotEntry
@@ -181,18 +201,16 @@ export namespace Firebird
             continue;
           }
 
-          ResolvedProfile resolved{};
+          ResolvedProfile resolved(std::move(profile));
           resolved.projectileFormId = projForm->GetFormID();
           resolved.sourceFile = file;
           const char* rawName = projForm->GetName();
-          const std::string specStr = Config::FormatFormSpec(profile.projectile);
+          const std::string specStr = Config::FormatFormSpec(resolved.config.projectile);
           if (rawName && rawName[0] != '\0') {
             resolved.displayName = std::string(rawName) + " (" + specStr + ")";
           } else {
             resolved.displayName = specStr;
           }
-          resolved.config = std::move(profile);
-
           if (resolved.config.fireTrail.spell) {
             resolved.fireTrailSpellFormId = ResolveFireTrailSpell(
               dataHandler,
@@ -266,7 +284,7 @@ export namespace Firebird
         }
       }
 
-      resolved.config = std::move(updated);
+      resolved.SetConfig(std::move(updated));
       ++revision_;
       return true;
     }

@@ -412,6 +412,7 @@ export namespace Firebird
         return;
       }
 
+      std::optional<Flight::WingFlapFrame> wingFrame;
       for (auto& [_, bird] : birds_) {
         const auto* profile = settings_.FindProfile(bird.projectileBaseId);
         if (!profile) {
@@ -428,7 +429,14 @@ export namespace Firebird
           continue;
         }
 
-        bird.animator.Update(*proj, wingCfg, bird.controller, delta, bird.lastPitch, bird.lastYawRate);
+        const Flight::WingFlapFrame* frame = nullptr;
+        if (wingCfg.params.enabled) {
+          if (!wingFrame) {
+            wingFrame.emplace(delta);
+          }
+          frame = &*wingFrame;
+        }
+        bird.animator.Update(*proj, *profile, bird.controller, frame, bird.lastPitch, bird.lastYawRate);
       }
     }
 
