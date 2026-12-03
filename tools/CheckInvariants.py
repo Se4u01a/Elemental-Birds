@@ -205,6 +205,88 @@ def load_module(script_name: str, module_name: str):
     return mod
 
 
+def generated_magic_records(blob: bytes) -> dict[int, list[tuple[bytes, bytes]]]:
+    records: dict[int, list[tuple[bytes, bytes]]] = {}
+    offset = 24 + struct.unpack_from("<I", blob, 4)[0]
+    while offset < len(blob):
+        size, group = struct.unpack_from("<I4s", blob, offset + 4)
+        end = offset + size
+        if size < 24 or end > len(blob):
+            raise ValueError("invalid GRUP size")
+        if group in (b"SPEL", b"MGEF"):
+            record = offset + 24
+            while record < end:
+                data_size, _, form_id = struct.unpack_from("<III", blob, record + 4)
+                subrecord = record + 24
+                record_end = subrecord + data_size
+                if record_end > end:
+                    raise ValueError("record exceeds its GRUP")
+                fields = []
+                while subrecord < record_end:
+                    tag, length = struct.unpack_from("<4sH", blob, subrecord)
+                    start = subrecord + 6
+                    if start + length > record_end:
+                        raise ValueError("subrecord exceeds its record")
+                    fields.append((tag, blob[start : start + length]))
+                    subrecord = start + length
+                records[form_id] = fields
+                record = record_end
+        offset = end
+    return records
+
+
+def check_destruction_spells(blob: bytes, errors: list[str]) -> None:
+    try:
+        records = generated_magic_records(blob)
+    except (ValueError, struct.error) as error:
+        errors.append(f"Cannot read FirebirdSpell.esp for Destruction checks: {error}")
+        return
+    # Reference effect lists from Skyrim.esm Fireball, IceStorm and ChainLightning,
+    # with Firebird's own damage effect and 15-foot area.
+    cases = (
+        (0x01000803, 0x01000802, 0x01000800, 0x0001CEAD, 41, (
+            (0x000153D3, 0.25, 0, 0), (0x000F3930, 99.0, 15, 15),
+        )),
+        (0x01000863, 0x01000862, 0x01000860, 0x0001CEAE, 43, (
+            (0x000B729F, 50.0, 0, 5), (0x000F3935, 0.0, 15, 3), (0x000153D3, 0.25, 0, 0),
+        )),
+        (0x01000873, 0x01000872, 0x01000870, 0x0001CEAF, 42, (
+            (0x000153D3, 0.25, 0, 0), (0x000F3F0F, 200.0, 15, 1),
+        )),
+    )
+    for spell, effect, projectile, keyword, resistance, additional in cases:
+        rows = records.get(spell, [])
+        fields = dict(rows)
+        label = f"FirebirdSpell.esp SPEL 0x{spell:08X}"
+        # EitherHand, normal Spell, Fire & Forget, Aimed and Apprentice Destruction.
+        # Manual base cost 25, with the NoDualCastMods flag clear.
+        expected_spit = struct.pack("<IIIfIIffI", 25, 1, 0, 0.35, 1, 2, 0.0, 0.0, 0x000C44BF)
+        if fields.get(b"ETYP") != struct.pack("<I", 0x00013F44) or fields.get(b"SPIT") != expected_spit:
+            errors.append(f"{label} must be a dual-cast compatible Apprentice Destruction spell")
+        expected_effects = [
+            field
+            for form_id, magnitude, area, duration in ((effect, 60.0, 15, 0), *additional)
+            for field in ((b"EFID", struct.pack("<I", form_id)), (b"EFIT", struct.pack("<fII", magnitude, area, duration)))
+        ]
+        if [field for field in rows if field[0] in (b"EFID", b"EFIT")] != expected_effects:
+            errors.append(f"{label} has incorrect damage, Impact or elemental perk effects")
+
+        damage = dict(records.get(effect, []))
+        data = damage.get(b"DATA", b"")
+        if (
+            len(data) != 152
+            or struct.unpack_from("<f", data, 0x04)[0] <= 0.0
+            or struct.unpack_from("<ii", data, 0x0C) != (20, resistance)
+            or struct.unpack_from("<II", data, 0x28) != (25, 15)
+            or struct.unpack_from("<I", data, 0x48)[0] != projectile
+            or struct.unpack_from("<II", data, 0x50) != (1, 2)
+            or struct.unpack_from("<f", data, 0x68)[0] <= 0.0
+            or not struct.unpack_from("<I", data)[0] & (1 << 21)
+            or damage.get(b"KWDA") != struct.pack("<I", keyword)
+        ):
+            errors.append(f"{label} has incorrect Destruction damage-effect data")
+
+
 def check_esp_and_formid_sync(errors: list[str]) -> None:
     esp_path = ROOT / "content" / "FirebirdSpell.esp"
     build_esp = load_module("BuildEsp.py", "firebird_build_esp")
@@ -234,6 +316,8 @@ def check_esp_and_formid_sync(errors: list[str]) -> None:
         errors.append("content/FirebirdSpell.esp is missing ESL Light Master flag (0x0200)")
     if form_ver != 44:
         errors.append(f"content/FirebirdSpell.esp has FormVersion {form_ver}, expected 44")
+
+    check_destruction_spells(actual_blob, errors)
 
     # Verify ESL local FormID range (0x800..0xFFF) and JSON <-> ESP FormID sync.
     exported: dict[str, tuple[str, int]] = build_esp.EXPORTED_FORMS

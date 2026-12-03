@@ -137,6 +137,8 @@ VANILLA_IMAD_FIREBALL_EXP   = 0x000439C1  # MAGFireBallExpImod
 VANILLA_STAT_FIREBALL_INV   = 0x0004E264  # MAGINVFireballArt (SPEL menu object)
 VANILLA_SPEL_WALL_HAZARD    = 0x0008F3F1  # HazardWallofFireSpell
 VANILLA_PERK_DESTR_APPR     = 0x000C44BF  # DestructionApprentice25
+VANILLA_MGEF_IMPACT         = 0x000153D3  # PerkImpactStaggerPushFFAimed
+VANILLA_MGEF_INTENSE_FLAMES = 0x000F3930  # PerkIntenseFlamesConfDownFFAimedArea (Fireball)
 
 # Verified vanilla Skyrim.esm FormIDs (master index 0x00) — Frost
 VANILLA_IMPACT_FROST_EXP    = 0x00018A2E  # MAGFrost01ImpactSet
@@ -157,6 +159,8 @@ VANILLA_IMPACT_FROST_STORM  = 0x00049B64  # MAGFrostIceStorm01ImpactSet
 VANILLA_SPEL_FROST_HAZARD   = 0x0008F3F5  # HazardWallofFrostSpell
 VANILLA_STAT_FROST_INV      = 0x0009DB72  # MAGINVIceSpellArt
 VANILLA_SND_FROSTWALL_LOOP  = 0x000BAD15  # MAGFrostWallNodeLP
+VANILLA_MGEF_FROST_SLOW     = 0x000B729F  # FrostSlowFFAimed
+VANILLA_MGEF_DEEP_FREEZE    = 0x000F3935  # PerkDeepFreezeParalysisFFAimedArea15 (IceStorm)
 
 # Verified vanilla Skyrim.esm FormIDs (master index 0x00) — Shock
 VANILLA_KW_MAGIC_SHOCK      = 0x0001CEAF  # MagicDamageShock
@@ -176,6 +180,10 @@ VANILLA_IMPACT_SHOCK        = 0x00059ED9  # MAGShockImpactSet
 VANILLA_IMAD_SHOCK_EXP      = 0x00091939  # MAGShockExpImod
 VANILLA_STAT_SHOCK_INV      = 0x0009FA64  # MAGINVShockSpellArt
 VANILLA_SND_SHOCKWALL_LOOP  = 0x000BAD14  # MAGShockWallNodeLP
+VANILLA_MGEF_DISINTEGRATE   = 0x000F3F0F  # PerkDisintegrateFFAimedArea (ChainLightning)
+
+APPRENTICE_DESTRUCTION_SKILL = 25
+BIRD_DAMAGE_AREA_FEET = 15
 
 # Ground trail hazard tuning: high live limit + 3.5s fade so old patches dissolve smoothly
 # while fresh patches keep appearing across the entire flight without hitting a cap.
@@ -355,6 +363,10 @@ def build_spel_spit(
     )
 
 
+def spell_effect(mgef: int, magnitude: float, area: int = 0, duration: int = 0) -> bytes:
+    return sub("EFID", struct.pack("<I", mgef)) + sub("EFIT", struct.pack("<fII", magnitude, area, duration))
+
+
 def build_trail_expl(fid: int, edid: str, full: str, placed_hazd: int) -> bytes:
     return rec(
         "EXPL",
@@ -466,8 +478,7 @@ def build_trail_spel(fid: int, edid: str, full: str, mgef_fid: int) -> bytes:
                 half_cost_perk=0,
             ),
         )
-        + sub("EFID", struct.pack("<I", mgef_fid))
-        + sub("EFIT", struct.pack("<fII", 0.0, 0, 0)),
+        + spell_effect(mgef_fid, 0.0),
     )
 
 
@@ -757,15 +768,15 @@ def build_firebird_esp() -> bytes:
         + sub(
             "DATA",
             build_mgef_data(
-                flags=0x10221005,  # Hostile | Detrimental | NoDuration | FXPersist | PowerAffectsMagnitude
+                flags=0x10221005,  # FireDamageFFAimedArea flags (including PowerAffectsMagnitude)
                 base_cost=2.3,
                 skill=20,  # Destruction
                 resist=41,  # FireResist
                 light=VANILLA_LIGHT_HAND_FIRE,
                 taper_weight=0.3,
                 hit_shader=VANILLA_SHADER_FIRE_HIT,
-                min_skill=0,
-                spellmaking_area=15,
+                min_skill=APPRENTICE_DESTRUCTION_SKILL,
+                spellmaking_area=BIRD_DAMAGE_AREA_FEET,
                 cast_time=0.35,
                 taper_curve=2.0,
                 taper_duration=1.0,
@@ -812,8 +823,8 @@ def build_firebird_esp() -> bytes:
                 light=VANILLA_LIGHT_HAND_FROST,
                 taper_weight=0.0,
                 hit_shader=VANILLA_SHADER_FROST_HIT,
-                min_skill=0,
-                spellmaking_area=15,
+                min_skill=APPRENTICE_DESTRUCTION_SKILL,
+                spellmaking_area=BIRD_DAMAGE_AREA_FEET,
                 cast_time=0.35,
                 taper_curve=0.0,
                 taper_duration=0.0,
@@ -862,8 +873,8 @@ def build_firebird_esp() -> bytes:
                 light=VANILLA_LIGHT_HAND_SHOCK,
                 taper_weight=0.0,
                 hit_shader=VANILLA_SHADER_SHOCK_HIT,
-                min_skill=0,
-                spellmaking_area=15,
+                min_skill=APPRENTICE_DESTRUCTION_SKILL,
+                spellmaking_area=BIRD_DAMAGE_AREA_FEET,
                 cast_time=0.35,
                 taper_curve=0.0,
                 taper_duration=0.0,
@@ -919,8 +930,9 @@ def build_firebird_esp() -> bytes:
                 half_cost_perk=VANILLA_PERK_DESTR_APPR,
             ),
         )
-        + sub("EFID", struct.pack("<I", FID_MGEF_FIREBIRD))
-        + sub("EFIT", struct.pack("<fII", 60.0, 15, 0)),
+        + spell_effect(FID_MGEF_FIREBIRD, 60.0, area=BIRD_DAMAGE_AREA_FEET)
+        + spell_effect(VANILLA_MGEF_IMPACT, 0.25)
+        + spell_effect(VANILLA_MGEF_INTENSE_FLAMES, 99.0, area=BIRD_DAMAGE_AREA_FEET, duration=15),
     )
 
     spel_trail = build_trail_spel(FID_SPEL_TRAIL, "FirebirdTrailSpell", "Firebird Trail", FID_MGEF_TRAIL)
@@ -945,8 +957,10 @@ def build_firebird_esp() -> bytes:
                 half_cost_perk=VANILLA_PERK_DESTR_APPR,
             ),
         )
-        + sub("EFID", struct.pack("<I", FID_MGEF_FROSTBIRD))
-        + sub("EFIT", struct.pack("<fII", 60.0, 15, 0)),
+        + spell_effect(FID_MGEF_FROSTBIRD, 60.0, area=BIRD_DAMAGE_AREA_FEET)
+        + spell_effect(VANILLA_MGEF_FROST_SLOW, 50.0, duration=5)
+        + spell_effect(VANILLA_MGEF_DEEP_FREEZE, 0.0, area=BIRD_DAMAGE_AREA_FEET, duration=3)
+        + spell_effect(VANILLA_MGEF_IMPACT, 0.25),
     )
 
     spel_frost_trail = build_trail_spel(
@@ -973,8 +987,9 @@ def build_firebird_esp() -> bytes:
                 half_cost_perk=VANILLA_PERK_DESTR_APPR,
             ),
         )
-        + sub("EFID", struct.pack("<I", FID_MGEF_LIGHTNINGBIRD))
-        + sub("EFIT", struct.pack("<fII", 60.0, 15, 0)),
+        + spell_effect(FID_MGEF_LIGHTNINGBIRD, 60.0, area=BIRD_DAMAGE_AREA_FEET)
+        + spell_effect(VANILLA_MGEF_IMPACT, 0.25)
+        + spell_effect(VANILLA_MGEF_DISINTEGRATE, 200.0, area=BIRD_DAMAGE_AREA_FEET, duration=1),
     )
 
     spel_lightning_trail = build_trail_spel(
