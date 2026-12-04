@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "ArcRing",
+  "name": "Arc Ring",
+  "forms": { "projectile": 2048, "effect": 2049, "spell": 2050 },
+  "model": "ArcRing.nif",
+  "bounds": [-21, -21, -4, 21, 21, 4],
+  "cost": 30,
+  "damage": 40,
+  "profile": {
+    "flight": { "searchRadius": 3000, "turnRateDegPerSec": 145, "accelerateToSpeed": 1050 },
+    "avoidance": { "enabled": true, "navmeshEnabled": true },
+    "ghostTrail": { "enabled": true, "mode": "Stepped" },
+    "nodeAnimations": [{ "node": "RingRotor", "axis": "Z", "frequencyHz": 1.25 }]
+  },
+  "clip": [
+    { "node": "RingPivot", "axis": "X", "frequencyHz": 0.8, "sampleCount": 32,
+      "keys": [[0, 0], [0.25, 16], [0.75, -16]] }
+  ]
+}

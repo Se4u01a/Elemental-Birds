@@ -152,7 +152,7 @@ Firebird/
 │   ├── domain/FlightMath.ixx       # Фазы полёта, сглаженный разворот, углы
 │   ├── domain/ProjectileModes.ixx # Атомарный снимок гравитации отслеживаемых снарядов
 │   ├── Targeting.ixx               # Поиск ближайшей валидной враждебной цели
-│   ├── BirdRuntime.ixx             # Владелец активных птиц (unordered_map<RefHandle, ActiveBird>) + очередь огненной полосы
+│   ├── ProjectileRuntime.ixx             # Владелец активных птиц (unordered_map<RefHandle, ActiveBird>) + очередь огненной полосы
 │   ├── ProjectileAnimation.ixx     # Применение позы крыльев и отдельных узлов NIF
 │   ├── Coverage.ixx                # Политики фильтрации поверхностей (из GhostTrails + режим Projectile)
 │   ├── Materials.ixx               # Создание BSLightingShaderProperty + отдельного BSFadeNode (из GhostTrails)
@@ -171,7 +171,7 @@ Firebird/
   - `GetGravity` и `CanReorient` могут вызываться из рабочих задач. Они используют только опубликованный главным потоком атомарный снимок режимов. Движковый `UpdateImpl` выполняется без хука Firebird начиная с этапа 7.10.
 - **Безопасность ссылок:**
   - Между кадрами хранятся только `RE::ObjectRefHandle` / `RE::ActorHandle`, разрешаемые в краткоживущий `NiPointer` на текущем кадре — никаких сырых `RE::Projectile*` или `RE::Actor*`.
-  - Смена ячейки, `kPreLoadGame`, `kNewGame`, `Revert`, `Shutdown` и возврат в `MainMenu` синхронно очищают `BirdRuntime` и `SilhouettePool` до разрушения графа сцены.
+  - Смена ячейки, `kPreLoadGame`, `kNewGame`, `Revert`, `Shutdown` и возврат в `MainMenu` синхронно очищают `ProjectileRuntime` и `SilhouettePool` до разрушения графа сцены.
 
 ---
 
@@ -210,7 +210,7 @@ Firebird/
 - **Критерий приёмки:** на SE и AE тестовый снаряд взлетает, плавно разворачивается к ближайшему врагу носом вперёд, не падает от гравитации и взрывается при попадании.
 
 ### Этап 2. Огненная полоса (MVP-2)
-- Добавить в `BirdRuntime` очередь отложенного спавна капель (по пройденной дистанции `stepDistance`), выполняемую в `FrameUpdate` через `RE::Projectile::LaunchSpell`.
+- Добавить в `ProjectileRuntime` очередь отложенного спавна капель (по пройденной дистанции `stepDistance`), выполняемую в `FrameUpdate` через `RE::Projectile::LaunchSpell`.
 - Проверить, что капли не бьют саму птицу/кастера и корректно поджигают землю и врагов.
 - **Критерий приёмки:** за летящей птицей тянется ровная горящая полоса `BGSHazard` без рекурсии хуков и просадок FPS.
 

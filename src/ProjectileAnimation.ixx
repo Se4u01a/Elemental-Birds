@@ -54,7 +54,9 @@ export namespace Firebird
       };
 
       for (const auto& animation : nodes_) {
-        const auto angle = Flight::SampleNodeRotation(flight.Elapsed(), animation.frequencyHz, animation.amplitudeDeg);
+        const auto angle = animation.samplesDeg.empty() ?
+          Flight::SampleNodeRotation(flight.Elapsed(), animation.frequencyHz, animation.amplitudeDeg) :
+          Flight::SampleBakedRotation(flight.Elapsed(), animation.frequencyHz, animation.samplesDeg);
         applyRotation(animation.node, animation.axis, angle, false);
       }
 

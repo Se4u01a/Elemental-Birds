@@ -27,25 +27,15 @@
         "startIntensity": 2.2,
         "endIntensity": 0.6
       },
-      "wingAnimation": {
-        "enabled": true,
-        "axis": "Y",
-        "frequencyHz": 1.65,
-        "climbFrequencyBoost": 1.25,
-        "innerAmplitudeDeg": 34.0,
-        "outerAmplitudeDeg": 19.0,
-        "outerBiasDeg": 4.0,
-        "outerPhaseLagDeg": 36.0,
-        "bankMaxDeg": 32.0,
-        "bodyNode": "DrakeBody",
-        "leftInnerNode": "DrakeWingL",
-        "leftOuterNode": "DrakeWingTipL",
-        "rightInnerNode": "DrakeWingR",
-        "rightOuterNode": "DrakeWingTipR"
-      },
+      "wingAnimation": { "enabled": false },
       "nodeAnimations": [
-        { "node": "DrakeTail", "axis": "Z", "frequencyHz": 1.75, "amplitudeDeg": 11.0 },
-        { "node": "DrakeTailTip", "axis": "Z", "frequencyHz": 1.75, "amplitudeDeg": 8.0 }
+        {"node": "DrakeWingL", "axis": "Y", "frequencyHz": 1.15, "samplesDeg": [16, 38, 44, 12, -32, -26, -12, 2]},
+        {"node": "DrakeWingTipL", "axis": "Y", "frequencyHz": 1.15, "samplesDeg": [-30, -50, -32, 4, 22, 18, 0, -12]},
+        {"node": "DrakeWingR", "axis": "Y", "frequencyHz": 1.15, "samplesDeg": [-16, -38, -44, -12, 32, 26, 12, -2]},
+        {"node": "DrakeWingTipR", "axis": "Y", "frequencyHz": 1.15, "samplesDeg": [30, 50, 32, -4, -22, -18, 0, 12]},
+        {"node": "DrakeTail", "axis": "Z", "frequencyHz": 1.15, "samplesDeg": [0, 4, 7, 5, 0, -4, -7, -5]},
+        {"node": "DrakeTailTip", "axis": "Z", "frequencyHz": 1.15, "samplesDeg": [-5, 0, 6, 9, 5, 0, -6, -9]},
+        {"node": "DrakeBody", "axis": "X", "frequencyHz": 1.15, "samplesDeg": [1, 3, 4, 1, -3, -2, -1, 0]}
       ],
       "avoidance": {
         "enabled": true

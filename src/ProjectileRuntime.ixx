@@ -2,7 +2,7 @@ module;
 
 #include "PCH.h"
 
-export module Firebird.BirdRuntime;
+export module Firebird.ProjectileRuntime;
 import Firebird.Config;
 import Firebird.Coverage;
 import Firebird.FlightMath;
@@ -16,13 +16,13 @@ import Firebird.Targeting;
 
 export namespace Firebird
 {
-  // Game-thread owner of all active tracked Firebird projectiles, deferred FireTrail drops,
+  // Game-thread owner of all profile-bound missile instances, deferred FireTrail drops,
   // and deferred projectile kills (e.g. 3s no-target timeout).
   // Never retains raw RE::Projectile*, RE::Actor*, or ResolvedProfile* pointers across frames.
-  class BirdRuntime
+  class ProjectileRuntime
   {
   public:
-    explicit BirdRuntime(const SettingsStore& settings) noexcept : settings_(settings) {}
+    explicit ProjectileRuntime(const SettingsStore& settings) noexcept : settings_(settings) {}
 
     void SetOperational(bool operational) noexcept
     {
@@ -38,6 +38,21 @@ export namespace Firebird
       pendingDrops_.clear();
       pendingKills_.clear();
       frameProjectiles_.clear();
+    }
+
+    void UpdateFrame(float delta, double gameTime, Silhouettes::SilhouettePoolManager& silhouettes,
+      bool captureSilhouettes)
+    {
+      PruneInvalid();
+      UpdateFlight(delta);
+      FlushFireTrail();
+      FlushExpiredKills();
+      UpdateNavigation(delta);
+      AnimateProjectiles(delta);
+      if (captureSilhouettes) {
+        silhouettes.Tick(gameTime, settings_.Limits().idlePoolSeconds);
+        EmitGhostTrails(silhouettes, gameTime);
+      }
     }
 
     // Called after the engine's frame update. Copy handles under the manager lock, then

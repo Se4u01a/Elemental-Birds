@@ -6,6 +6,8 @@ SKSE-плагин для **Skyrim SE 1.5.97 / AE 1.6.1170 / VR 1.4.15** (еди�
 
 ## Статус проекта
 
+Общий SKSE-плагин и пакет заклинаний Firebird можно установить отдельно. Фабрика v1 собирает внешний мод из описания заклинания и модели. Пример Arc Ring включает навигацию, доворот, запечённую анимацию и шлейф. [Сборка своего заклинания](docs/SPELL_API.md).
+
 MVP (этапы 1–5) и этап 7 (`7.1`–`7.9`: три стихийных анимированных ястреба **Firebird**, **FrostBird** и **LightningBird**, плавные фантомы-эхо **SmoothPhantom** + возвращённый классический режим **GhostTrails** и опция «Только GhostTrails» без базового меша в SKSE Menu Framework с автовыбором последней птицы, плавная донаводка с прогрессивным усилением доворота вблизи против промахов, двухфазный **Ground Skim** с притягиванием к рельефу только после подушки выравнивания, непрерывный наземный след на весь полёт с плавным угасанием старых пятен, математический облёт **Vertical Vault & Dubins Overshoot**, умный приоритет целей по бою и курсу полёта, а также Clairvoyance-навигация в данжах через `BSPathingLocation` + `kPreferred` + Funnel) полностью реализованы и покрыты 4 наборами unit-тестов + авто-инвариантами. Ассеты прототипа совы сохранены в `archive/owl/`. Обновлённый билд задеплоен в MO2 и готов к проверке `TEST-19`, `TEST-21`, `TEST-22`. Подробности см. в [`docs/STATUS.md`](docs/STATUS.md), дорожная карта — в [`docs/PLAN.md`](docs/PLAN.md).
 
 ## Установка и тест в Skyrim (MO2)
@@ -37,7 +39,7 @@ MVP (этапы 1–5) и этап 7 (`7.1`–`7.9`: три стихийных �
 
 Firebird, FrostBird и LightningBird относятся к Разрушению уровня «Ученик». При обычном касте Skyrim применяет умение и перки кастера. Все три используют ванильный эффект Impact для двойного каста. Стихийные эффекты Intense Flames, Deep Freeze и Disintegrate проверяют перк кастера и здоровье цели. FrostBird также замедляет цель по правилам ванильного Ice Storm.
 
-**Ember Drake** — прототип огненного мини-дракона размером с ястреба. У него две подвижные секции на каждом крыле, подвижный хвост, светящиеся глаза и искры в полёте. Заклинание использует наведение, огненный взрыв, наземный след и перки Разрушения Firebird.
+**Ember Drake** — прототип огненного мини-дракона размером с ястреба. Его собственный цикл анимации управляет корпусом, двумя секциями каждого крыла и двумя суставами хвоста. У модели удлинённая шея, широкие перепончатые крылья, светящиеся глаза и искры в полёте. Заклинание использует наведение, огненный взрыв, наземный след и перки Разрушения Firebird.
 
 ## Профиль для нового снаряда
 
@@ -95,7 +97,7 @@ powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 package
 ## Структура проекта
 
 - `src/domain/` — чистая доменная логика (C++23 модули `Firebird.FlightMath`, `Firebird.Navigation`, `Firebird.Coverage`, `Firebird.Config`) без зависимостей от `RE::*`, `SKSE::*`, `REL::*`, `PCH.h` и `Windows.h`.
-- `src/` — инфраструктурный слой SKSE (`PCH.h`, `Logger.ixx`, `Settings.ixx`, `SettingsMenu.ixx`, `Targeting.ixx`, `ObstacleAvoidance.ixx`, `Materials.ixx`, `SilhouettePool.ixx`, `BirdRuntime.ixx`, `ProjectileAnimation.ixx`, `ProjectileHooks.ixx`, `Plugin.cpp`).
+- `src/` — инфраструктурный слой SKSE (`PCH.h`, `Logger.ixx`, `Settings.ixx`, `SettingsMenu.ixx`, `Targeting.ixx`, `ObstacleAvoidance.ixx`, `Materials.ixx`, `SilhouettePool.ixx`, `ProjectileRuntime.ixx`, `ProjectileAnimation.ixx`, `ProjectileHooks.ixx`, `Plugin.cpp`).
 - `tests/` — нативные C++23 unit-тесты (`FlightMathTests`, `CoverageTests`, `NavigationTests`, `ConfigTests`).
 - `config/` — глобальные лимиты `Firebird.ini`, профили ястребов `Firebird/FirebirdSpell.json` и профиль дракона `Firebird/EmberDrake.json`.
 - `content/` — детерминированный ESL-плагин `FirebirdSpell.esp` и SSE-меши ястребов и дракона в `meshes/Firebird/`.

@@ -86,8 +86,8 @@ def body_mesh() -> tuple[Mesh, Mesh]:
     body: Mesh = []
     glow: Mesh = []
     bands = (SKIN, SCALE_EDGE, SKIN, SKIN, SHADOW, BELLY, BELLY, SHADOW)
-    loft(body, [(-19, -1, 3.2, 3.4), (-11, -0.5, 6.7, 5.8), (1, 0, 8.8, 7.3),
-                (11, 2, 7.8, 6.5), (18, 5, 4.7, 4.6), (24, 8, 3.9, 3.7)], bands)
+    loft(body, [(-19, -1, 3.2, 3.4), (-11, -0.5, 6.7, 5.8), (1, 0, 9.3, 7.5),
+                (11, 2, 8.1, 7.0), (18, 5, 4.7, 4.6), (24, 8, 3.9, 3.7)], bands)
     loft(body, [(19, 9.2, 3.7, 4.3), (23, 10.1, 5.6, 4.9), (28, 9.1, 4.8, 3.3),
                 (36, 7.9, 2.8, 2.4), (38, 7.9, 2.0, 1.5)], bands)
     loft(body, [(23, 6.1, 4.0, 1.9), (29, 4.4, 3.9, 1.3), (37, 5.5, 2.3, 0.7)],
@@ -108,14 +108,20 @@ def body_mesh() -> tuple[Mesh, Mesh]:
         tube(glow, at(2.3, 10, -3.2), at(1.7, 19, 1.3), 1.20, 0.62, GLOW)
     for y, z, height in ((-15, 3, 4), (-9, 5.3, 5), (0, 7, 5.8), (8, 7.9, 5.0), (15, 8, 3.5)):
         tube(body, (0, y, z), (0, y - 3, z + height), 1.55, 0.15, SCALE_EDGE)
-    return body, glow
+    # Stretch the neck between the shoulders and skull. Apply the same mapping
+    # to the jaw, eyes, horns and teeth so the head stays assembled.
+    def extend_neck(mesh: Mesh) -> Mesh:
+        return [tuple(((x, y + max(0.0, min(9.0, (y - 12) * 0.85)), z), color)
+                      for (x, y, z), color in triangle) for triangle in mesh]
+
+    return extend_neck(body), extend_neck(glow)
 
 
 def wing_mesh(outer: bool, side: int) -> Mesh:
     # Both segments meet on x=19, z=1 in shoulder coordinates, the elbow's local Y axis.
     if outer:
-        border = [(0, 0, 0), (12, -3, 0), (23, -10, -1), (32, -24, -3), (21, -19, -2),
-                  (15, -29, -5), (10, -23, -3), (5, -28, -3), (0, -24, 0)]
+        border = [(0, 0, 0), (12, -3, 0), (28, -6, -1), (40, -21, -3), (25, -17, -2),
+                  (19, -32, -5), (10, -23, -3), (5, -28, -3), (0, -24, 0)]
         center = (8.5, -12, 0.5)
         fingers = (3, 5, 7)
     else:

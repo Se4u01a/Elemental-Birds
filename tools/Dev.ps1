@@ -187,6 +187,9 @@ function Run-Package {
         Remove-Item -LiteralPath $archive -Force
     }
     Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $archive -Force
+    Invoke-Step "Packaging standalone runtime and Firebird content" {
+        python (Join-Path $ProjectRoot "tools\SplitPackage.py") $stage $version
+    }
     Write-Host "Packaged archive: $archive"
 }
 
@@ -214,6 +217,9 @@ try {
         "check" {
             Run-Invariants
             Run-UnitTests
+            Invoke-Step "Building author profile validator" { xmake build Firebird.ValidateProfile }
+            $validator = Join-Path $ProjectRoot ("build\windows\x64\" + $Mode + "\Firebird.ValidateProfile.exe")
+            Invoke-Step "Checking spell factory" { python tests/SpellFactoryTests.py $validator }
             Run-Build
             Run-CompileCommands
         }

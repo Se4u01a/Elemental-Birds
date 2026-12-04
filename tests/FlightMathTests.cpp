@@ -131,6 +131,14 @@ namespace
     const float expectedRad = 22.5f * F::kDegToRad;
     Check(Near(turnedRad, expectedRad, 1.0e-3f), "angular turn is strictly bounded by turnRateDegPerSec * dt");
 
+    F::FlightController slower;
+    auto slowParams = params;
+    slowParams.turnRateDegPerSec = 45.0f;
+    const auto slowInit = slower.Initialize(init.velocity, slowParams);
+    const auto slowStep = slower.Step(0.25f, {}, slowInit.velocity, F::Vec3{ 1000.0f, 0.0f, 0.0f }, slowParams);
+    Check(Near(std::acos(init.direction.Dot(slowStep.direction)), expectedRad / 2),
+      "a second cast with half the turn rate traces a shallower arc");
+
     // Opposite target (-Y) must still rotate cleanly without NaN or zero-axis failure
     const auto reverseStep = controller.Step(0.25f, { 0.0f, 0.0f, 0.0f }, { 0.0f, 1000.0f, 0.0f }, F::Vec3{ 0.0f, -1000.0f, 0.0f }, params);
     Check(std::isfinite(reverseStep.direction.x) && std::isfinite(reverseStep.direction.y) && std::isfinite(reverseStep.direction.z),
@@ -309,6 +317,11 @@ namespace
 
   void TestNodeRotation()
   {
+    constexpr std::array keys{ 10.0f, 50.0f, -30.0f, -10.0f };
+    Check(Near(F::SampleBakedRotation(0.125f, 1.0f, keys), 30.0f * F::kDegToRad) &&
+          Near(F::SampleBakedRotation(0.875f, 1.0f, keys), 0.0f) &&
+          Near(F::SampleBakedRotation(1.0f, 1.0f, keys), 10.0f * F::kDegToRad),
+      "clip interpolates neighboring keys and wraps from last to first");
     const auto spin = [](float elapsed) { return F::SampleNodeRotation(elapsed, 2.0f, std::nullopt); };
     Check(Near(spin(0.0f), 0.0f) && Near(spin(0.125f), F::kHalfPi) && Near(spin(0.5f), 0.0f),
       "spin completes a full turn after one period");

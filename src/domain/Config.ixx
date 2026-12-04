@@ -92,6 +92,7 @@ export namespace Firebird::Config
     Flight::RotationAxis  axis{ Flight::RotationAxis::Y };
     float                 frequencyHz{ 1.0f };
     std::optional<float>  amplitudeDeg;
+    std::vector<float>    samplesDeg{};
   };
 
   struct ProjectileProfile
@@ -758,6 +759,10 @@ export namespace Firebird::Config
       return std::unexpected(ConfigError{ "JSON root must be an object" });
     }
 
+    if (const auto version = rootObj->find("schemaVersion"); version != rootObj->end() &&
+        version->second.AsNumber() != 1.0) {
+      return std::unexpected(ConfigError{ "unsupported projectile profile schemaVersion" });
+    }
     const auto projIt = rootObj->find("projectiles");
     if (projIt == rootObj->end() || !projIt->second.IsArray()) {
       return std::unexpected(ConfigError{ "JSON root must contain a 'projectiles' array" });
@@ -1035,6 +1040,19 @@ export namespace Firebird::Config
             if (!amplitude) return std::unexpected(amplitude.error());
             animation.amplitudeDeg = *amplitude;
           }
+          if (const auto samples = nodeObj->find("samplesDeg"); samples != nodeObj->end()) {
+            const auto* values = samples->second.AsArray();
+            if (animation.amplitudeDeg || !values || values->size() < 2 || values->size() > 256) {
+              return std::unexpected(ConfigError{ "samplesDeg requires 2..256 samples and excludes amplitudeDeg" });
+            }
+            for (const auto& sample : *values) {
+              const auto angle = sample.AsNumber();
+              if (!angle || !std::isfinite(*angle) || std::abs(*angle) > 360.0) {
+                return std::unexpected(ConfigError{ "sample angle must be within -360..360 degrees" });
+              }
+              animation.samplesDeg.push_back(static_cast<float>(*angle));
+            }
+          }
           profile.nodeAnimations.push_back(std::move(animation));
         }
       }
@@ -1110,7 +1128,7 @@ export namespace Firebird::Config
 
     std::string out;
     out.reserve(profiles.size() * 1400 + 64);
-    out += "{\n  \"projectiles\": [\n";
+    out += "{\n  \"schemaVersion\": 1,\n  \"projectiles\": [\n";
 
     for (std::size_t idx = 0; idx < profiles.size(); ++idx) {
       const auto& p = profiles[idx];
@@ -1185,6 +1203,14 @@ export namespace Firebird::Config
           out += "        { \"node\": " + detail::EscapeJsonString(animation.node);
           out += ", \"axis\": " + detail::EscapeJsonString(detail::RotationAxisToString(animation.axis));
           out += ", \"frequencyHz\": " + detail::FormatFloat(animation.frequencyHz);
+          if (!animation.samplesDeg.empty()) {
+            out += ", \"samplesDeg\": [";
+            for (std::size_t i = 0; i < animation.samplesDeg.size(); ++i) {
+              if (i > 0) out += ", ";
+              out += detail::FormatFloat(animation.samplesDeg[i]);
+            }
+            out += "]";
+          }
           if (animation.amplitudeDeg) {
             out += ", \"amplitudeDeg\": " + detail::FormatFloat(*animation.amplitudeDeg);
           }

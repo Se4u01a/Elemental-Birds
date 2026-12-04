@@ -227,7 +227,10 @@ export namespace Firebird
           }
 
           const RE::FormID key = resolved.projectileFormId;
-          if (!loadedProfiles.contains(key)) {
+          if (const auto previous = loadedProfiles.find(key); previous != loadedProfiles.end()) {
+            logger::warn("Firebird: duplicate PROJ {} in '{}', overriding '{}'", specStr,
+              file.filename().string(), previous->second.sourceFile.filename().string());
+          } else {
             loadedOrder.push_back(key);
           }
           loadedProfiles.insert_or_assign(key, std::move(resolved));

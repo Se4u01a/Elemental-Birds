@@ -4,7 +4,7 @@ import Firebird.Logger;
 import Firebird.Settings;
 import Firebird.SettingsMenu;
 import Firebird.SilhouettePool;
-import Firebird.BirdRuntime;
+import Firebird.ProjectileRuntime;
 import Firebird.ProjectileHooks;
 import Firebird.ProjectileModes;
 
@@ -14,9 +14,11 @@ namespace
   {
     Firebird::SettingsStore                      settings{};
     Firebird::Silhouettes::SilhouettePoolManager silhouettes{};
-    Firebird::BirdRuntime                        birds{ settings };
+    Firebird::ProjectileRuntime                  projectiles{ settings };
     double                                       gameTime{ 0.0 };
     bool                                         operational{ false };
+    std::optional<RE::FormID>                    location;
+    bool                                         playerDead{ false };
     bool                                         enteredWorld{ false };
     bool                                         frameHooksInstalled{ false };
     bool                                         silhouetteHooksInitialized{ false };
@@ -40,10 +42,12 @@ namespace
       return;
     }
     plugin->silhouettes.Reset();
-    plugin->birds.Reset();
+    plugin->projectiles.Reset();
     Firebird::ProjectileHooks::PublishModes({});
     plugin->gameTime = 0.0;
-    plugin->birds.SetOperational(playable && plugin->operational);
+    plugin->location.reset();
+    plugin->playerDead = false;
+    plugin->projectiles.SetOperational(playable && plugin->operational);
     if (!playable) {
       plugin->enteredWorld = false;
     }
@@ -92,8 +96,24 @@ namespace
         return;
       }
 
+      auto* player = RE::PlayerCharacter::GetSingleton();
+      if (!player) return;
+      if (player->IsDead()) {
+        if (!plugin->playerDead) {
+          ResetSession(false, "player death");
+          plugin->playerDead = true;
+        }
+        return;
+      }
+      plugin->playerDead = false;
+      auto* location = player->GetCurrentLocation();
+      const RE::FormID locationId = location ? location->GetFormID() : 0;
+      if (plugin->location && *plugin->location != locationId) {
+        ResetSession(true, "location change");
+      }
+      plugin->location = locationId;
       plugin->enteredWorld = true;
-      plugin->birds.SetOperational(true);
+      plugin->projectiles.SetOperational(true);
 
       if (!ui->GameIsPaused()) {
         const float delta = RE::Main::QFrameAnimTime();
@@ -101,17 +121,8 @@ namespace
           plugin->gameTime += static_cast<double>(delta);
         }
 
-        plugin->birds.PruneInvalid();
-        plugin->birds.UpdateFlight(delta);
-        Firebird::ProjectileHooks::PublishModes(plugin->birds.CollectProjectileModes(plugin->projectileModes));
-        plugin->birds.FlushFireTrail();
-        plugin->birds.FlushExpiredKills();
-        plugin->birds.UpdateNavigation(delta);
-        plugin->birds.AnimateProjectiles(delta);
-        if (plugin->silhouetteHooksReady) {
-          plugin->silhouettes.Tick(plugin->gameTime, plugin->settings.Limits().idlePoolSeconds);
-          plugin->birds.EmitGhostTrails(plugin->silhouettes, plugin->gameTime);
-        }
+        plugin->projectiles.UpdateFrame(delta, plugin->gameTime, plugin->silhouettes, plugin->silhouetteHooksReady);
+        Firebird::ProjectileHooks::PublishModes(plugin->projectiles.CollectProjectileModes(plugin->projectileModes));
       }
     }
 

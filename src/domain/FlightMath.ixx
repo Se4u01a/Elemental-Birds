@@ -7,6 +7,7 @@ module;
 #include <cstdint>
 #include <numbers>
 #include <optional>
+#include <span>
 
 export module Firebird.FlightMath;
 
@@ -535,6 +536,17 @@ export namespace Firebird::Flight
     Y = 1,
     Z = 2
   };
+
+  // Uniform samples of one loop. The closing key is implicit.
+  inline float SampleBakedRotation(float elapsed, float frequency, std::span<const float> degrees) noexcept
+  {
+    if (degrees.empty()) return 0.0f;
+    const double cycles = static_cast<double>(elapsed) * frequency;
+    const double frame = (cycles - std::floor(cycles)) * static_cast<double>(degrees.size());
+    const auto index = static_cast<std::size_t>(frame);
+    const auto next = (index + 1) % degrees.size();
+    return std::lerp(degrees[index], degrees[next], static_cast<float>(frame - static_cast<double>(index))) * kDegToRad;
+  }
 
   inline float SampleNodeRotation(float elapsedSeconds, float frequencyHz, std::optional<float> amplitudeDeg) noexcept
   {

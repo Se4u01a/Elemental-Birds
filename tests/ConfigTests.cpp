@@ -390,6 +390,9 @@ namespace
       R"([{"node":"Rotor\u0000"}])",
       R"([{"node":"Rotor"},{"node":"rotor"}])",
       R"([{"node":"Rotor","axis":"W"}])",
+      R"([{"node":"Rotor","samplesDeg":[1]}])",
+      R"([{"node":"Rotor","samplesDeg":[0,361]}])",
+      R"([{"node":"Rotor","samplesDeg":[0,20],"amplitudeDeg":5}])",
       R"([{"node":"Rotor","frequencyHz":0}])",
       R"([{"node":"Rotor","amplitudeDeg":181}])"
     };
@@ -501,6 +504,11 @@ namespace
     if (!parsed || parsed->size() != 1) {
       return;
     }
+    const auto saved = Cfg::ParseProfilesJson(Cfg::SerializeProfilesJson(*parsed));
+    Check(saved && saved->size() == 1 && !saved->front().nodeAnimations.empty() &&
+            !parsed->front().nodeAnimations.empty() &&
+            saved->front().nodeAnimations.front().samplesDeg == parsed->front().nodeAnimations.front().samplesDeg,
+      "menu round trip preserves baked clip samples");
     const auto& drake = parsed->front();
     Check(drake.projectile == Cfg::FormSpec{ "FirebirdSpell.esp", 0x890u } &&
             drake.targetMode == Cfg::TargetMode::NearestHostile && drake.avoidance.enabled,
@@ -508,8 +516,8 @@ namespace
     Check(drake.fireTrail.enabled && drake.fireTrail.spell == Cfg::FormSpec{ "FirebirdSpell.esp", 0x810u } &&
             drake.ghostTrail.enabled,
       "Ember Drake uses the existing Firebird flame trail and silhouette trail");
-    Check(drake.wingAnimation.params.enabled && drake.nodeAnimations.size() == 2,
-      "Ember Drake enables wing animation and both tail joints");
+    Check(!drake.wingAnimation.params.enabled && drake.nodeAnimations.size() == 7,
+      "Ember Drake uses its dedicated seven-track clip");
   }
 }
 

@@ -441,11 +441,12 @@ def check_drake_nif(errors: list[str]) -> None:
             errors.append("EmberDrake.nif is out of sync with tools/BuildDrakeNif.py")
         path = ROOT / "config" / "Firebird" / "EmberDrake.json"
         profile, = json.loads(path.read_text(encoding="utf-8"))["projectiles"]
-        wings = profile["wingAnimation"]
-        joints = tuple(wings[name] for name in ("leftInnerNode", "leftOuterNode", "rightInnerNode", "rightOuterNode"))
-        tail = tuple(animation["node"] for animation in profile["nodeAnimations"])
-        if (wings["bodyNode"], joints, tail) != (generator.BODY_NODE, generator.WING_NODES, generator.TAIL_NODES):
-            errors.append("EmberDrake.json animation bindings differ from EmberDrake.nif")
+        tracks = profile["nodeAnimations"]
+        joints = {track["node"] for track in tracks}
+        if profile["wingAnimation"]["enabled"] or joints != {generator.BODY_NODE, *generator.WING_NODES, *generator.TAIL_NODES}:
+            errors.append("Ember Drake needs dedicated clip tracks for its body, wings and tail")
+        if any(len(track["samplesDeg"]) != 8 for track in tracks):
+            errors.append("Incomplete Ember Drake flight cycle")
     except (OSError, ValueError, TypeError, IndexError, KeyError, struct.error) as error:
         errors.append(f"Cannot verify Ember Drake content: {error}")
 
