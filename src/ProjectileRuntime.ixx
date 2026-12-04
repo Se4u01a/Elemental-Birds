@@ -9,6 +9,7 @@ import Firebird.FlightMath;
 import Firebird.Navigation;
 import Firebird.ObstacleAvoidance;
 import Firebird.ProjectileAnimation;
+import Firebird.ProjectileHooks;
 import Firebird.ProjectileModes;
 import Firebird.Settings;
 import Firebird.SilhouettePool;
@@ -45,6 +46,7 @@ export namespace Firebird
     {
       PruneInvalid();
       UpdateFlight(delta);
+      ProjectileHooks::PublishModes(CollectProjectileModes(projectileModes_));
       FlushFireTrail();
       FlushExpiredKills();
       UpdateNavigation(delta);
@@ -120,6 +122,11 @@ export namespace Firebird
       if (!profile || IsProjectileFinished(runtime)) {
         birds_.erase(it);
         return;
+      }
+
+      // Pending projectiles can be observed before the engine has attached their shooter.
+      if (runtime.shooter) {
+        bird.shooterHandle = runtime.shooter;
       }
 
       const auto& flightCfg = profile->config.flight;
@@ -325,10 +332,8 @@ export namespace Firebird
           continue;
         }
 
-        RE::Actor* shooter = nullptr;
-        if (const auto shooterRef = bird.shooterHandle.get()) {
-          shooter = shooterRef->As<RE::Actor>();
-        }
+        const auto shooterRef = bird.shooterHandle.get();
+        auto* shooter = shooterRef ? shooterRef->As<RE::Actor>() : nullptr;
 
         const auto& runtime = proj->GetProjectileRuntimeData();
         const auto pos = proj->GetPosition();
@@ -675,10 +680,8 @@ export namespace Firebird
         return;
       }
 
-      RE::Actor* caster = nullptr;
-      if (const auto shooterRef = runtime.shooter.get()) {
-        caster = shooterRef->As<RE::Actor>();
-      }
+      const auto shooterRef = runtime.shooter.get();
+      auto* caster = shooterRef ? shooterRef->As<RE::Actor>() : nullptr;
       if (!Targeting::CasterMatchesFilter(caster, profile->config.casterFilter)) {
         return;
       }
@@ -748,10 +751,8 @@ export namespace Firebird
       ActiveBird&            bird,
       const ResolvedProfile& profile)
     {
-      RE::Actor* caster = nullptr;
-      if (const auto shooterRef = bird.shooterHandle.get()) {
-        caster = shooterRef->As<RE::Actor>();
-      }
+      const auto shooterRef = bird.shooterHandle.get();
+      auto* caster = shooterRef ? shooterRef->As<RE::Actor>() : nullptr;
 
       const auto origin = projectile->GetPosition();
       const float radius = profile.config.flight.searchRadius;
@@ -799,6 +800,7 @@ export namespace Firebird
     std::vector<PendingFireDrop>                  pendingDrops_;
     std::vector<RE::ObjectRefHandle>              pendingKills_;
     std::vector<RE::ProjectileHandle>             frameProjectiles_;
+    std::array<Flight::ProjectileMode, Flight::kMaxActiveBirds> projectileModes_{};
     bool                                          operational_{ false };
   };
 }

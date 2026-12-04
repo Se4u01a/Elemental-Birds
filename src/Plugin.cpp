@@ -10,20 +10,45 @@ import Firebird.ProjectileModes;
 
 namespace
 {
+  using Firebird::Flight::SessionReset;
+
+  struct PlayerTransitions final :
+    RE::BSTEventSink<RE::TESActorLocationChangeEvent>,
+    RE::BSTEventSink<RE::TESDeathEvent>
+  {
+    RE::BSEventNotifyControl ProcessEvent(
+      const RE::TESActorLocationChangeEvent* event, RE::BSTEventSource<RE::TESActorLocationChangeEvent>*) override
+    {
+      if (event && event->actor && event->actor->IsPlayerRef() && event->oldLoc != event->newLoc) {
+        resets.Request(SessionReset::LocationChange);
+      }
+      return RE::BSEventNotifyControl::kContinue;
+    }
+
+    RE::BSEventNotifyControl ProcessEvent(
+      const RE::TESDeathEvent* event, RE::BSTEventSource<RE::TESDeathEvent>*) override
+    {
+      if (event && event->dead && event->actorDying && event->actorDying->IsPlayerRef()) {
+        resets.Request(SessionReset::PlayerDeath);
+      }
+      return RE::BSEventNotifyControl::kContinue;
+    }
+
+    Firebird::Flight::SessionResetSignal resets{};
+  };
+
   struct PluginState
   {
     Firebird::SettingsStore                      settings{};
     Firebird::Silhouettes::SilhouettePoolManager silhouettes{};
-    Firebird::ProjectileRuntime                  projectiles{ settings };
+    Firebird::ProjectileRuntime                 projectiles{ settings };
+    PlayerTransitions                            playerTransitions{};
     double                                       gameTime{ 0.0 };
     bool                                         operational{ false };
-    std::optional<RE::FormID>                    location;
-    bool                                         playerDead{ false };
     bool                                         enteredWorld{ false };
     bool                                         frameHooksInstalled{ false };
     bool                                         silhouetteHooksInitialized{ false };
     bool                                         silhouetteHooksReady{ false };
-    std::array<Firebird::Flight::ProjectileMode, Firebird::Flight::kMaxActiveBirds> projectileModes{};
   };
 
   std::unique_ptr<PluginState> plugin;
@@ -45,8 +70,6 @@ namespace
     plugin->projectiles.Reset();
     Firebird::ProjectileHooks::PublishModes({});
     plugin->gameTime = 0.0;
-    plugin->location.reset();
-    plugin->playerDead = false;
     plugin->projectiles.SetOperational(playable && plugin->operational);
     if (!playable) {
       plugin->enteredWorld = false;
@@ -96,22 +119,10 @@ namespace
         return;
       }
 
-      auto* player = RE::PlayerCharacter::GetSingleton();
-      if (!player) return;
-      if (player->IsDead()) {
-        if (!plugin->playerDead) {
-          ResetSession(false, "player death");
-          plugin->playerDead = true;
-        }
-        return;
+      const auto reset = plugin->playerTransitions.resets.Consume();
+      if (reset != SessionReset::None) {
+        ResetSession(true, reset == SessionReset::PlayerDeath ? "player death" : "location change");
       }
-      plugin->playerDead = false;
-      auto* location = player->GetCurrentLocation();
-      const RE::FormID locationId = location ? location->GetFormID() : 0;
-      if (plugin->location && *plugin->location != locationId) {
-        ResetSession(true, "location change");
-      }
-      plugin->location = locationId;
       plugin->enteredWorld = true;
       plugin->projectiles.SetOperational(true);
 
@@ -122,7 +133,6 @@ namespace
         }
 
         plugin->projectiles.UpdateFrame(delta, plugin->gameTime, plugin->silhouettes, plugin->silhouetteHooksReady);
-        Firebird::ProjectileHooks::PublishModes(plugin->projectiles.CollectProjectileModes(plugin->projectileModes));
       }
     }
 
@@ -188,6 +198,12 @@ namespace
         plugin->settings.LoadJsonProfiles();
         Firebird::SettingsMenu::Register(plugin->settings);
         Firebird::ProjectileHooks::Install();
+        if (auto* events = RE::ScriptEventSourceHolder::GetSingleton()) {
+          events->AddEventSink<RE::TESActorLocationChangeEvent>(&plugin->playerTransitions);
+          events->AddEventSink<RE::TESDeathEvent>(&plugin->playerTransitions);
+        } else {
+          logger::warn("Firebird: player transition event source unavailable");
+        }
         break;
       case SKSE::MessagingInterface::kInputLoaded:
         if (!plugin->frameHooksInstalled) {

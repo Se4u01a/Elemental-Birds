@@ -26,6 +26,25 @@ namespace
     return std::abs(a - b) <= eps;
   }
 
+  void TestPlayerTransitionReset()
+  {
+    using F::SessionReset;
+    F::SessionResetSignal signal;
+    Check(signal.Consume() == SessionReset::None, "normal frames have no pending session reset");
+
+    signal.Request(SessionReset::LocationChange);
+    signal.Request(SessionReset::LocationChange);
+    Check(signal.Consume() == SessionReset::LocationChange &&
+          signal.Consume() == SessionReset::None, "duplicate location events request one cleanup");
+
+    signal.Request(SessionReset::PlayerDeath);
+    signal.Request(SessionReset::LocationChange);
+    Check(signal.Consume() == SessionReset::PlayerDeath &&
+          signal.Consume() == SessionReset::None, "death and location events coalesce without blocking later frames");
+    signal.Request(SessionReset::LocationChange);
+    Check(signal.Consume() == SessionReset::LocationChange, "later location changes can request independent cleanup");
+  }
+
   void TestProjectileModePublication()
   {
     // Given simultaneous tracked casts and a vanilla projectile
@@ -208,8 +227,9 @@ namespace
     auto s2 = resetCtrl.Initialize({ 0.0f, 1000.0f, 0.0f }, params);
     s2 = resetCtrl.Step(2.5f, { 0.0f, 0.0f, 0.0f }, s2.velocity, std::nullopt, params);
     Check(!s2.Finished() && Near(resetCtrl.TimeWithoutTarget(), 2.5f), "tracks timeWithoutTarget accurately");
-    s2 = resetCtrl.Step(0.1f, { 0.0f, 100.0f, 0.0f }, s2.velocity, F::Vec3{ 0.0f, 1000.0f, 0.0f }, params);
-    Check(!s2.Finished() && Near(resetCtrl.TimeWithoutTarget(), 0.0f), "locking a target resets timeWithoutTarget to zero");
+    s2 = resetCtrl.Step(0.1f, { 0.0f, 100.0f, 0.0f }, s2.velocity, F::Vec3{ 1000.0f, 100.0f, 0.0f }, params);
+    Check(!s2.Finished() && s2.direction.x > 0.1f && Near(resetCtrl.TimeWithoutTarget(), 0.0f),
+      "a late off-axis target starts the turn and resets the no-target timer");
     s2 = resetCtrl.Step(2.0f, { 0.0f, 300.0f, 0.0f }, s2.velocity, std::nullopt, params);
     Check(!s2.Finished(), "survives past 3.0s total flight time after target lock reset");
   }
@@ -646,6 +666,7 @@ namespace
 
 int main()
 {
+  TestPlayerTransitionReset();
   TestProjectileModePublication();
   TestAnglesAndDirections();
   TestLaunchPhaseAndPitchOffset();

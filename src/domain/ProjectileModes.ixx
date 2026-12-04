@@ -15,6 +15,35 @@ export namespace Firebird::Flight
 {
   inline constexpr std::uint32_t kMaxActiveBirds = 256;
 
+  enum class SessionReset : std::uint32_t
+  {
+    None = 0,
+    LocationChange = 1u << 0,
+    PlayerDeath = 1u << 1
+  };
+
+  // Event sinks can signal from any thread. Only the frame owner consumes the request.
+  class SessionResetSignal
+  {
+  public:
+    void Request(SessionReset cause) noexcept
+    {
+      pending_.fetch_or(static_cast<std::uint32_t>(cause), std::memory_order_relaxed);
+    }
+
+    [[nodiscard]] SessionReset Consume() noexcept
+    {
+      const auto pending = pending_.exchange(0, std::memory_order_relaxed);
+      if ((pending & static_cast<std::uint32_t>(SessionReset::PlayerDeath)) != 0) {
+        return SessionReset::PlayerDeath;
+      }
+      return static_cast<SessionReset>(pending);
+    }
+
+  private:
+    std::atomic<std::uint32_t> pending_{ 0 };
+  };
+
   struct ProjectileMode
   {
     std::uint32_t formId{};
