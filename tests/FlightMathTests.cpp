@@ -1,6 +1,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <optional>
 #include <string_view>
 
@@ -309,21 +310,37 @@ namespace
       "maxDrops=0 emits continuous trail past legacy 24-drop limit (5000 u / 140 u = 35 drops)");
   }
 
-  void TestFireTrailOriginAndVariableSpeed()
+  void TestFireTrailPlacementAlongTurn()
   {
-    // Given a bird flying north (+Y) and climbing (+Z)
-    // When computing fire-trail drop origin behind the bird
-    // Then offset moves horizontally behind (-Y) and preserves Z altitude
-    const F::Vec3 climbingDir = F::Vec3{ 0.0f, 0.8f, 0.6f }.Normalized().value();
-    const F::Vec3 origin = F::ComputeFireTrailOrigin({ 100.0f, 200.0f, 50.0f }, climbingDir, 32.0f);
-    Check(Near(origin.x, 100.0f) && Near(origin.y, 168.0f) && Near(origin.z, 50.0f),
-      "fire trail origin shifts behind horizontally without lowering altitude");
+    // Given a bird turning east above a drop in the ground, both legs keep their own X/Y.
+    F::FireTrailTracker tracker;
+    tracker.Reset({ 0.0f, 0.0f, 180.0f });
+    const auto north = tracker.Advance({ 0.0f, 250.0f, 180.0f }, 100.0f, 0);
+    const auto east = tracker.Advance({ 200.0f, 250.0f, 180.0f }, 100.0f, 0);
+    Check(north.count == 2 && east.count == 2, "fire trail cadence carries through a corner");
 
-    // Straight vertical climb has zero horizontal component -> preserves exact sample position
-    const F::Vec3 verticalOrigin = F::ComputeFireTrailOrigin({ 10.0f, 20.0f, 30.0f }, { 0.0f, 0.0f, 1.0f }, 32.0f);
-    Check(Near(verticalOrigin.x, 10.0f) && Near(verticalOrigin.y, 20.0f) && Near(verticalOrigin.z, 30.0f),
-      "vertical flight does not produce NaN or alter origin");
+    constexpr float clearance = 32.0f;
+    const auto beforeTurn = F::ComputeFireTrailOrigin(north.positions[1], 120.0f, clearance);
+    const auto acrossSlope = F::ComputeFireTrailOrigin(east.positions[0], 480.0f, clearance);
+    const auto fartherDown = F::ComputeFireTrailOrigin(east.positions[1], 600.0f, clearance);
+    Check(Near(beforeTurn.x, 0.0f) && Near(beforeTurn.y, 200.0f) && Near(beforeTurn.z, 92.0f),
+      "ground drop stays on the northbound path and launches above the local surface");
+    Check(Near(acrossSlope.x, 50.0f) && Near(acrossSlope.y, 250.0f) && Near(acrossSlope.z, -268.0f),
+      "ground drop follows the eastbound path above the first point on the slope");
+    Check(Near(fartherDown.x, 150.0f) && Near(fartherDown.y, 250.0f) && Near(fartherDown.z, -388.0f),
+      "a second drop in the same frame uses its own ground height");
 
+    const F::Vec3 sample{ 10.0f, 20.0f, 30.0f };
+    const auto skim = F::ComputeFireTrailOrigin(sample, 10.0f, clearance);
+    Check(Near(skim.x, sample.x) && Near(skim.y, sample.y) && Near(skim.z, sample.z),
+      "a low sample launches down from its existing height");
+    const auto noHit = F::ComputeFireTrailOrigin(sample, std::numeric_limits<float>::infinity(), clearance);
+    Check(Near(noHit.x, sample.x) && Near(noHit.y, sample.y) && Near(noHit.z, sample.z),
+      "a missing ground hit still launches down from the sampled position");
+  }
+
+  void TestFireTrailVariableSpeed()
+  {
     // Variable speed (slow then fast) produces same total drops over equal total distance
     F::FireTrailTracker slowFast;
     slowFast.Reset({ 0.0f, 0.0f, 0.0f });
@@ -675,7 +692,8 @@ int main()
   TestNoTargetTimeout();
   TestMeleeManeuveringAndEarlyBreakout();
   TestFireTrailDistanceCadence();
-  TestFireTrailOriginAndVariableSpeed();
+  TestFireTrailPlacementAlongTurn();
+  TestFireTrailVariableSpeed();
   TestNodeRotation();
   TestWingFlapReferenceSequence();
   TestWingFlapKinematics();

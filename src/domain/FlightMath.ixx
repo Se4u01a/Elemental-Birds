@@ -132,19 +132,14 @@ export namespace Firebird::Flight
     return { kHalfPi, WrapAngle(yaw) };
   }
 
-  // Offsets a fire-trail drop behind the projectile along its horizontal flight direction so it
-  // stays clear of the bird's collision phantom without pushing the spawn point below the terrain.
+  // Keep the drop under the sampled flight path and shorten its fall when ground is found.
   inline Vec3 ComputeFireTrailOrigin(
     const Vec3& samplePosition,
-    const Vec3& unitDirection,
-    float       trailingOffset = 32.0f) noexcept
+    float       groundDistance,
+    float       launchClearance) noexcept
   {
-    if (trailingOffset <= 0.0f) {
-      return samplePosition;
-    }
-    const Vec3 horizontal{ unitDirection.x, unitDirection.y, 0.0f };
-    if (const auto unitHoriz = horizontal.Normalized()) {
-      return samplePosition - (*unitHoriz) * trailingOffset;
+    if (std::isfinite(groundDistance) && groundDistance > launchClearance) {
+      return { samplePosition.x, samplePosition.y, samplePosition.z - (groundDistance - launchClearance) };
     }
     return samplePosition;
   }

@@ -501,6 +501,22 @@ export namespace Firebird::ObstacleAvoidance
     }
   }  // namespace detail
 
+  inline float ProbeGroundDistanceBelow(
+    RE::TESObjectCELL*       cell,
+    const Flight::Vec3&      position,
+    float                    maxDepth,
+    const RE::TESObjectREFR* projectile,
+    const RE::TESObjectREFR* shooter) noexcept
+  {
+    auto* world = cell ? cell->GetbhkWorld() : nullptr;
+    if (!world) {
+      return std::numeric_limits<float>::infinity();
+    }
+
+    RE::BSReadLockGuard lock{ world->worldLock };
+    return detail::ProbeGroundAltitudeLocked(world, position, maxDepth, projectile, shooter, nullptr);
+  }
+
   // Two-phase fireball + latched ground-skim control during Launch or targetless flight:
   // flies freely until entering the leveling cushion, then latches terrain-hugging at `minGroundClearance`.
   // Must run strictly on the main thread from FrameUpdate (outside Havok physics step).

@@ -232,7 +232,7 @@ export namespace Firebird
       bird.lastPitch = step.angles.pitch;
 
       ApplyMotion(projectile, step.velocity, step.direction, step.angles);
-      QueueFireTrailDrops(bird, *profile, currentPos, step.direction, step.angles.yaw);
+      QueueFireTrailDrops(bird, *profile, currentPos, step.angles.yaw);
     }
 
   public:
@@ -248,6 +248,12 @@ export namespace Firebird
       batch.swap(pendingDrops_);
 
       for (const auto& drop : batch) {
+        const auto projectile = drop.projectileHandle.get();
+        auto* cell = projectile ? FindFireTrailCell(*projectile, drop.samplePosition) : nullptr;
+        if (!cell) {
+          continue;
+        }
+
         const auto shooterRef = drop.shooterHandle.get();
         auto* shooter = shooterRef ? shooterRef->As<RE::Actor>() : nullptr;
         if (!shooter || shooter->IsDisabled() || shooter->IsDeleted() || !shooter->GetParentCell()) {
@@ -259,18 +265,27 @@ export namespace Firebird
           continue;
         }
         const auto* avEffect = spell->GetAVEffect();
-        if (!avEffect || !avEffect->data.projectileBase) {
+        const auto* base = avEffect ? avEffect->data.projectileBase : nullptr;
+        if (!base) {
           continue;
         }
 
-        RE::ProjectileHandle launched{};
-        const RE::NiPoint3 origin{ drop.origin.x, drop.origin.y, drop.origin.z };
+        const float groundDistance = ObstacleAvoidance::ProbeGroundDistanceBelow(
+          cell, drop.samplePosition, kFireTrailProbeDepth, projectile.get(), shooter);
+        const float clearance = std::max(kFireTrailLaunchClearance, base->data.collisionRadius + 8.0f);
+        const auto launchPosition = Flight::ComputeFireTrailOrigin(drop.samplePosition, groundDistance, clearance);
+        const RE::NiPoint3 origin{ launchPosition.x, launchPosition.y, launchPosition.z };
         const RE::Projectile::ProjectileRot angles{ drop.angles.pitch, drop.angles.yaw };
-        RE::Projectile::LaunchSpell(&launched, shooter, spell, origin, angles);
+        RE::Projectile::LaunchData launchData(shooter, origin, angles, spell);
+        launchData.parentCell = cell;
+        RE::ProjectileHandle launched{};
+        RE::Projectile::Launch(&launched, launchData);
 #ifdef FIREBIRD_DIAGNOSTICS
         logger::debug(
-          "Firebird: spawned fireTrail drop spell={:08X} at ({:.1f}, {:.1f}, {:.1f})",
+          "Firebird: fireTrail drop {} spell={:08X} cell={:08X} at ({:.1f}, {:.1f}, {:.1f})",
+          launched ? "launched" : "launch failed",
           drop.spellFormId,
+          cell->GetFormID(),
           origin.x,
           origin.y,
           origin.z);
@@ -568,14 +583,16 @@ export namespace Firebird
 
   private:
     static constexpr float       kTargetRescanIntervalSeconds = 0.15f;
-    static constexpr float       kFireTrailTrailingOffset = 32.0f;
+    static constexpr float       kFireTrailProbeDepth = 4096.0f;
+    static constexpr float       kFireTrailLaunchClearance = 32.0f;
     static constexpr std::size_t kMaxPendingDrops = 64;
 
     struct PendingFireDrop
     {
+      RE::ObjectRefHandle projectileHandle{};
       RE::ObjectRefHandle shooterHandle{};
       RE::FormID          spellFormId{};
-      Flight::Vec3        origin{};
+      Flight::Vec3        samplePosition{};
       Flight::EulerAngles angles{};
     };
 
@@ -628,11 +645,32 @@ export namespace Firebird
       projectile->data.angle.z = angles.yaw;
     }
 
+    static RE::TESObjectCELL* FindFireTrailCell(
+      const RE::TESObjectREFR& projectile,
+      const Flight::Vec3&      position) noexcept
+    {
+      auto* cell = projectile.GetParentCell();
+      if (!cell) {
+        return nullptr;
+      }
+
+      // The sampled segment can cross an exterior cell boundary before this frame records a drop.
+      if (cell->IsExteriorCell()) {
+        if (const auto* tes = RE::TES::GetSingleton()) {
+          auto* sampleCell = tes->GetCell(RE::NiPoint3{ position.x, position.y, position.z });
+          if (sampleCell && sampleCell->IsAttached() &&
+              sampleCell->GetRuntimeData().worldSpace == cell->GetRuntimeData().worldSpace) {
+            return sampleCell;
+          }
+        }
+      }
+      return cell->IsAttached() ? cell : nullptr;
+    }
+
     void QueueFireTrailDrops(
       ActiveBird&            bird,
       const ResolvedProfile& profile,
       const Flight::Vec3&    currentPos,
-      const Flight::Vec3&    unitDirection,
       float                  yaw)
     {
       const auto& fireCfg = profile.config.fireTrail;
@@ -651,9 +689,10 @@ export namespace Firebird
           break;
         }
         pendingDrops_.push_back(PendingFireDrop{
+          .projectileHandle = bird.projectileHandle,
           .shooterHandle = bird.shooterHandle,
           .spellFormId = profile.fireTrailSpellFormId,
-          .origin = Flight::ComputeFireTrailOrigin(batch.positions[i], unitDirection, kFireTrailTrailingOffset),
+          .samplePosition = batch.positions[i],
           .angles = downAngles
         });
       }
