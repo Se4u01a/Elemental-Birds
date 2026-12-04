@@ -1,13 +1,12 @@
 module;
 
 #include "PCH.h"
-#include <atomic>
 #include <mutex>
 
 export module Firebird.Settings;
 import Firebird.Config;
 import Firebird.FlightMath;
-import Firebird.ProjectileModes;
+import Firebird.SpellMenu;
 
 export namespace Firebird
 {
@@ -20,7 +19,6 @@ export namespace Firebird
 
     RE::FormID                projectileFormId{};
     RE::FormID                fireTrailSpellFormId{};
-    std::string               displayName{};
     std::filesystem::path     sourceFile{};
     Config::ProjectileProfile config{};
 
@@ -42,7 +40,6 @@ export namespace Firebird
   struct ProfileSnapshotEntry
   {
     RE::FormID                projectileFormId{};
-    std::string               displayName{};
     std::string               sourceFileName{};
     bool                      hasValidFireTrailSpell{ false };
     Config::ProjectileProfile config{};
@@ -52,6 +49,7 @@ export namespace Firebird
   {
     Config::GlobalLimits              limits{};
     std::vector<ProfileSnapshotEntry> profiles{};
+    std::vector<SpellMenu::Entry>      spells{};
     std::uint64_t                     revision{ 0 };
   };
 
@@ -139,6 +137,7 @@ export namespace Firebird
         std::scoped_lock lock{ mutex_ };
         profiles_.clear();
         profileOrder_.clear();
+        spells_.clear();
         ++revision_;
         return;
       }
@@ -157,7 +156,6 @@ export namespace Firebird
 
       std::unordered_map<RE::FormID, ResolvedProfile> loadedProfiles;
       std::vector<RE::FormID> loadedOrder;
-      std::size_t loadedCount = 0;
       std::size_t unresolvedCount = 0;
 
       Config::GlobalLimits currentLimits{};
@@ -201,16 +199,17 @@ export namespace Firebird
             continue;
           }
 
+          if (projForm->IsDeleted() || !projForm->IsMissile()) {
+            ++unresolvedCount;
+            logger::warn("Firebird: skipping inactive or non-missile PROJ '{}' from '{}'",
+              Config::FormatFormSpec(profile.projectile), file.filename().string());
+            continue;
+          }
+
           ResolvedProfile resolved(std::move(profile));
           resolved.projectileFormId = projForm->GetFormID();
           resolved.sourceFile = file;
-          const char* rawName = projForm->GetName();
           const std::string specStr = Config::FormatFormSpec(resolved.config.projectile);
-          if (rawName && rawName[0] != '\0') {
-            resolved.displayName = std::string(rawName) + " (" + specStr + ")";
-          } else {
-            resolved.displayName = specStr;
-          }
           if (resolved.config.fireTrail.spell) {
             resolved.fireTrailSpellFormId = ResolveFireTrailSpell(
               dataHandler,
@@ -234,22 +233,36 @@ export namespace Firebird
             loadedOrder.push_back(key);
           }
           loadedProfiles.insert_or_assign(key, std::move(resolved));
-          ++loadedCount;
         }
       }
+
+      std::vector<SpellMenu::Entry> spells;
+      if (!loadedProfiles.empty()) {
+        for (const auto* spell : dataHandler->GetFormArray<RE::SpellItem>()) {
+          if (!spell || spell->IsDeleted()) {
+            continue;
+          }
+          for (const auto* effect : spell->effects) {
+            const auto* projectile = effect && effect->baseEffect ? effect->baseEffect->data.projectileBase : nullptr;
+            if (projectile && loadedProfiles.contains(projectile->GetFormID())) {
+              const char* name = spell->GetFullName();
+              spells.push_back({ spell->GetFormID(), projectile->GetFormID(), name ? name : "" });
+            }
+          }
+        }
+      }
+      SpellMenu::Finalize(spells);
+      logger::info(
+        "Firebird: scanned {} JSON file(s), activated {} projectile profile(s), indexed {} spell entries, skipped {} unresolved",
+        files.size(), loadedProfiles.size(), spells.size(), unresolvedCount);
 
       {
         std::scoped_lock lock{ mutex_ };
         profiles_ = std::move(loadedProfiles);
         profileOrder_ = std::move(loadedOrder);
+        spells_ = std::move(spells);
         ++revision_;
       }
-
-      logger::info(
-        "Firebird: scanned {} JSON file(s), activated {} projectile profile(s), skipped {} unresolved",
-        files.size(),
-        loadedCount,
-        unresolvedCount);
     }
 
     void ReloadAll()
@@ -258,10 +271,9 @@ export namespace Firebird
       LoadJsonProfiles();
     }
 
-    // Must be called on the main thread (e.g. via SKSE TaskInterface).
-    bool ApplyProfileConfig(RE::FormID projectileFormId, Config::ProjectileProfile updated)
+    // Called on the main thread. Publish edits only after the selected profile has been saved.
+    bool SaveProfileConfig(RE::FormID projectileFormId, Config::ProjectileProfile updated)
     {
-      std::scoped_lock lock{ mutex_ };
       const auto it = profiles_.find(projectileFormId);
       if (it == profiles_.end()) {
         return false;
@@ -269,160 +281,34 @@ export namespace Firebird
 
       auto& resolved = it->second;
       updated.projectile = resolved.config.projectile;
-      if (updated.ghostTrail.poolSlots > limits_.slotsPerProjectile) {
-        updated.ghostTrail.poolSlots = limits_.slotsPerProjectile;
+      updated.fireTrail.spell = resolved.config.fireTrail.spell;
+      updated.fireTrail.enabled = updated.fireTrail.enabled && resolved.fireTrailSpellFormId != 0;
+      updated.ghostTrail.poolSlots = std::min(updated.ghostTrail.poolSlots, limits_.slotsPerProjectile);
+
+      const auto& file = resolved.sourceFile;
+      std::ifstream input(file, std::ios::binary);
+      if (!input) {
+        logger::error("Firebird: cannot open profile '{}' for editing", file.string());
+        return false;
       }
-      if (updated.fireTrail.enabled && resolved.fireTrailSpellFormId == 0) {
-        if (updated.fireTrail.spell) {
-          if (auto* dataHandler = RE::TESDataHandler::GetSingleton()) {
-            resolved.fireTrailSpellFormId = ResolveFireTrailSpell(
-              dataHandler,
-              *updated.fireTrail.spell,
-              resolved.projectileFormId,
-              true);
-          }
-        }
-        if (resolved.fireTrailSpellFormId == 0) {
-          updated.fireTrail.enabled = false;
-        }
+      const std::string text{ std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>() };
+      input.close();
+      const auto serialized = Config::UpdateProfileJson(text, updated);
+      if (!serialized) {
+        logger::error("Firebird: cannot save '{}': {}", file.string(), serialized.error().message);
+        return false;
+      }
+      if (!ReplaceProfileFile(file, *serialized)) {
+        return false;
       }
 
-      resolved.SetConfig(std::move(updated));
-      ++revision_;
-      return true;
-    }
-
-    // Must be called on the main thread (e.g. via SKSE TaskInterface).
-    void ApplyGlobalLimits(const Config::GlobalLimits& updated)
-    {
-      std::scoped_lock lock{ mutex_ };
-      limits_.maxActiveBirds = std::clamp(updated.maxActiveBirds, 1u, Flight::kMaxActiveBirds);
-      limits_.slotsPerProjectile = std::clamp(updated.slotsPerProjectile, 1u, 256u);
-      limits_.totalSlots = std::clamp(updated.totalSlots, 1u, 2048u);
-      limits_.clonesPerFrame = std::clamp(updated.clonesPerFrame, 1u, 32u);
-      limits_.cloneBudgetMs = std::clamp(updated.cloneBudgetMs, 1.0f, 100.0f);
-      limits_.idlePoolSeconds = std::clamp(updated.idlePoolSeconds, 1.0f, 3600.0f);
-      limits_.verboseLog = updated.verboseLog;
-
-      for (auto& [_, prof] : profiles_) {
-        if (prof.config.ghostTrail.poolSlots > limits_.slotsPerProjectile) {
-          prof.config.ghostTrail.poolSlots = limits_.slotsPerProjectile;
-        }
-      }
-      ++revision_;
-    }
-
-    bool SaveProfileToDisk(RE::FormID projectileFormId) const
-    {
-      std::filesystem::path targetFile;
-      std::vector<Config::ProjectileProfile> activeInFile;
       {
         std::scoped_lock lock{ mutex_ };
-        const auto it = profiles_.find(projectileFormId);
-        if (it == profiles_.end() || it->second.sourceFile.empty()) {
-          return false;
-        }
-        targetFile = it->second.sourceFile;
-        for (const auto id : profileOrder_) {
-          if (const auto pit = profiles_.find(id); pit != profiles_.end() && pit->second.sourceFile == targetFile) {
-            activeInFile.push_back(pit->second.config);
-          }
-        }
+        resolved.SetConfig(std::move(updated));
+        ++revision_;
       }
-
-      // Preserve any unresolved profiles that may share the same JSON file.
-      std::vector<Config::ProjectileProfile> merged;
-      {
-        std::ifstream existing(targetFile, std::ios::binary);
-        if (existing) {
-          const std::string text(
-            (std::istreambuf_iterator<char>(existing)),
-            std::istreambuf_iterator<char>());
-          if (auto parsed = Config::ParseProfilesJson(text)) {
-            merged = std::move(*parsed);
-          }
-        }
-      }
-
-      if (merged.empty()) {
-        merged = std::move(activeInFile);
-      } else {
-        for (const auto& updated : activeInFile) {
-          bool replaced = false;
-          for (auto& entry : merged) {
-            if (entry.projectile == updated.projectile) {
-              entry = updated;
-              replaced = true;
-              break;
-            }
-          }
-          if (!replaced) {
-            merged.push_back(updated);
-          }
-        }
-      }
-
-      std::error_code ec;
-      if (targetFile.has_parent_path()) {
-        std::filesystem::create_directories(targetFile.parent_path(), ec);
-      }
-
-      const std::string serialized = Config::SerializeProfilesJson(merged);
-      std::ofstream out(targetFile, std::ios::binary | std::ios::trunc);
-      if (!out) {
-        logger::error("Firebird: failed to write profile JSON '{}'", targetFile.string());
-        return false;
-      }
-      out.write(serialized.data(), static_cast<std::streamsize>(serialized.size()));
-      if (!out.good()) {
-        logger::error("Firebird: write error saving '{}'", targetFile.string());
-        return false;
-      }
-      logger::info("Firebird: saved {} profile(s) to '{}'", merged.size(), targetFile.filename().string());
+      logger::info("Firebird: saved PROJ {:08X} to '{}'", projectileFormId, file.filename().string());
       return true;
-    }
-
-    bool SaveIniToDisk() const
-    {
-      Config::GlobalLimits copy{};
-      {
-        std::scoped_lock lock{ mutex_ };
-        copy = limits_;
-      }
-
-      const auto path = IniPath();
-      std::error_code ec;
-      if (path.has_parent_path()) {
-        std::filesystem::create_directories(path.parent_path(), ec);
-      }
-
-      const std::string serialized = Config::SerializeGlobalIni(copy);
-      std::ofstream out(path, std::ios::binary | std::ios::trunc);
-      if (!out) {
-        logger::error("Firebird: failed to write '{}'", path.string());
-        return false;
-      }
-      out.write(serialized.data(), static_cast<std::streamsize>(serialized.size()));
-      if (!out.good()) {
-        logger::error("Firebird: write error saving '{}'", path.string());
-        return false;
-      }
-      logger::info("Firebird: saved global limits to '{}'", path.filename().string());
-      return true;
-    }
-
-    // Lock-free hint updated when the player casts a tracked bird so SKSE Menu Framework
-    // automatically focuses the profile of the bird currently being tested.
-    void RecordLastCast(RE::FormID projectileBaseId) const noexcept
-    {
-      if (projectileBaseId != 0) {
-        lastCastProjectileId_.store(projectileBaseId, std::memory_order_relaxed);
-      }
-    }
-
-    [[nodiscard]] RE::FormID LastCastProjectileId() const noexcept
-    {
-      return lastCastProjectileId_.load(std::memory_order_relaxed);
     }
 
     // Thread-safe copy for ImGui / SKSE Menu Framework UI rendering.
@@ -432,12 +318,12 @@ export namespace Firebird
       SettingsSnapshot snap{};
       snap.limits = limits_;
       snap.revision = revision_;
+      snap.spells = spells_;
       snap.profiles.reserve(profileOrder_.size());
       for (const auto id : profileOrder_) {
         if (const auto it = profiles_.find(id); it != profiles_.end()) {
           snap.profiles.push_back(ProfileSnapshotEntry{
             .projectileFormId = it->second.projectileFormId,
-            .displayName = it->second.displayName,
             .sourceFileName = it->second.sourceFile.filename().string(),
             .hasValidFireTrailSpell = it->second.fireTrailSpellFormId != 0,
             .config = it->second.config
@@ -471,6 +357,27 @@ export namespace Firebird
     }
 
   private:
+    static bool ReplaceProfileFile(const std::filesystem::path& file, std::string_view text)
+    {
+      auto temp = file;
+      temp += ".firebird.tmp";
+      std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+      out.write(text.data(), static_cast<std::streamsize>(text.size()));
+      out.close();
+
+      std::error_code ec;
+      if (out) {
+        std::filesystem::rename(temp, file, ec);
+        if (!ec) {
+          return true;
+        }
+      }
+      logger::error("Firebird: cannot replace '{}' with saved profile: {}", file.string(),
+        ec ? ec.message() : "temporary write failed");
+      std::filesystem::remove(temp, ec);
+      return false;
+    }
+
     static RE::FormID ResolveFireTrailSpell(
       RE::TESDataHandler*     dataHandler,
       const Config::FormSpec& spellSpec,
@@ -504,7 +411,7 @@ export namespace Firebird
     Config::GlobalLimits                            limits_{};
     std::unordered_map<RE::FormID, ResolvedProfile> profiles_;
     std::vector<RE::FormID>                         profileOrder_;
+    std::vector<SpellMenu::Entry>                   spells_;
     std::uint64_t                                   revision_{ 0 };
-    mutable std::atomic<RE::FormID>                 lastCastProjectileId_{ 0 };
   };
 }

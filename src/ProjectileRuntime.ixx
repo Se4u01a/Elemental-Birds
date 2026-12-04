@@ -683,10 +683,6 @@ export namespace Firebird
         return;
       }
 
-      if (caster && caster->IsPlayerRef()) {
-        settings_.RecordLastCast(base->GetFormID());
-      }
-
       ActiveBird bird{};
       bird.projectileHandle = handle;
       bird.shooterHandle = runtime.shooter;

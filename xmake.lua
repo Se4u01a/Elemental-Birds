@@ -67,7 +67,7 @@ target("Firebird.NavigationTests")
 target("Firebird.ConfigTests")
     set_kind("binary")
     set_default(false)
-    add_files("src/domain/FlightMath.ixx", "src/domain/Coverage.ixx", "src/domain/Navigation.ixx", "src/domain/ProjectileModes.ixx", "src/domain/Config.ixx", "tests/ConfigTests.cpp")
+    add_files("src/domain/FlightMath.ixx", "src/domain/Coverage.ixx", "src/domain/Navigation.ixx", "src/domain/ProjectileModes.ixx", "src/domain/Config.ixx", "src/domain/SpellMenu.ixx", "tests/ConfigTests.cpp")
     add_cxxflags("/utf-8", "/Zc:preprocessor", "/W4", "/WX", {tools = "cl"})
 
 target("Firebird.ValidateProfile")

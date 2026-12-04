@@ -78,6 +78,7 @@ export namespace Firebird::Config
 
   struct WingAnimationConfig
   {
+    bool                   configured{ false };
     Flight::WingFlapParams params{};
     std::string            bodyNode{ "BirdOPreyBody01" };
     std::string            leftInnerNode{ "bopWingL05" };
@@ -993,6 +994,7 @@ export namespace Firebird::Config
         auto rightOuter = detail::ReadString(*wingObj, "rightOuterNode", w.rightOuterNode);
         if (!rightOuter) return std::unexpected(rightOuter.error());
 
+        w.configured = true;
         w.params.enabled = *enabled;
         w.params.axis = *axis;
         w.params.frequencyHz = *freq;
@@ -1178,23 +1180,25 @@ export namespace Firebird::Config
       out += "        \"rimPower\": " + detail::FormatFloat(p.ghostTrail.gradient.rimPower) + "\n";
       out += "      },\n";
 
-      out += "      \"wingAnimation\": {\n";
-      out += std::string("        \"enabled\": ") + (p.wingAnimation.params.enabled ? "true" : "false") + ",\n";
-      out += "        \"axis\": " + detail::EscapeJsonString(detail::RotationAxisToString(p.wingAnimation.params.axis)) + ",\n";
-      out += "        \"frequencyHz\": " + detail::FormatFloat(p.wingAnimation.params.frequencyHz) + ",\n";
-      out += "        \"climbFrequencyBoost\": " + detail::FormatFloat(p.wingAnimation.params.climbFrequencyBoost) + ",\n";
-      out += "        \"innerAmplitudeDeg\": " + detail::FormatFloat(p.wingAnimation.params.innerAmplitudeDeg) + ",\n";
-      out += "        \"outerAmplitudeDeg\": " + detail::FormatFloat(p.wingAnimation.params.outerAmplitudeDeg) + ",\n";
-      out += "        \"outerBiasDeg\": " + detail::FormatFloat(p.wingAnimation.params.outerBiasDeg) + ",\n";
-      out += "        \"outerPhaseLagDeg\": " + detail::FormatFloat(p.wingAnimation.params.outerPhaseLagDeg) + ",\n";
-      out += "        \"glideDivePitchDeg\": " + detail::FormatFloat(p.wingAnimation.params.glideDivePitchDeg) + ",\n";
-      out += "        \"bankMaxDeg\": " + detail::FormatFloat(p.wingAnimation.params.bankMaxDeg) + ",\n";
-      out += "        \"bodyNode\": " + detail::EscapeJsonString(p.wingAnimation.bodyNode) + ",\n";
-      out += "        \"leftInnerNode\": " + detail::EscapeJsonString(p.wingAnimation.leftInnerNode) + ",\n";
-      out += "        \"leftOuterNode\": " + detail::EscapeJsonString(p.wingAnimation.leftOuterNode) + ",\n";
-      out += "        \"rightInnerNode\": " + detail::EscapeJsonString(p.wingAnimation.rightInnerNode) + ",\n";
-      out += "        \"rightOuterNode\": " + detail::EscapeJsonString(p.wingAnimation.rightOuterNode) + "\n";
-      out += "      },\n";
+      if (p.wingAnimation.configured || p.wingAnimation.params.enabled) {
+        out += "      \"wingAnimation\": {\n";
+        out += std::string("        \"enabled\": ") + (p.wingAnimation.params.enabled ? "true" : "false") + ",\n";
+        out += "        \"axis\": " + detail::EscapeJsonString(detail::RotationAxisToString(p.wingAnimation.params.axis)) + ",\n";
+        out += "        \"frequencyHz\": " + detail::FormatFloat(p.wingAnimation.params.frequencyHz) + ",\n";
+        out += "        \"climbFrequencyBoost\": " + detail::FormatFloat(p.wingAnimation.params.climbFrequencyBoost) + ",\n";
+        out += "        \"innerAmplitudeDeg\": " + detail::FormatFloat(p.wingAnimation.params.innerAmplitudeDeg) + ",\n";
+        out += "        \"outerAmplitudeDeg\": " + detail::FormatFloat(p.wingAnimation.params.outerAmplitudeDeg) + ",\n";
+        out += "        \"outerBiasDeg\": " + detail::FormatFloat(p.wingAnimation.params.outerBiasDeg) + ",\n";
+        out += "        \"outerPhaseLagDeg\": " + detail::FormatFloat(p.wingAnimation.params.outerPhaseLagDeg) + ",\n";
+        out += "        \"glideDivePitchDeg\": " + detail::FormatFloat(p.wingAnimation.params.glideDivePitchDeg) + ",\n";
+        out += "        \"bankMaxDeg\": " + detail::FormatFloat(p.wingAnimation.params.bankMaxDeg) + ",\n";
+        out += "        \"bodyNode\": " + detail::EscapeJsonString(p.wingAnimation.bodyNode) + ",\n";
+        out += "        \"leftInnerNode\": " + detail::EscapeJsonString(p.wingAnimation.leftInnerNode) + ",\n";
+        out += "        \"leftOuterNode\": " + detail::EscapeJsonString(p.wingAnimation.leftOuterNode) + ",\n";
+        out += "        \"rightInnerNode\": " + detail::EscapeJsonString(p.wingAnimation.rightInnerNode) + ",\n";
+        out += "        \"rightOuterNode\": " + detail::EscapeJsonString(p.wingAnimation.rightOuterNode) + "\n";
+        out += "      },\n";
+      }
 
       if (!p.nodeAnimations.empty()) {
         out += "      \"nodeAnimations\": [\n";
@@ -1242,6 +1246,24 @@ export namespace Firebird::Config
 
     out += "  ]\n}\n";
     return out;
+  }
+
+  inline std::expected<std::string, ConfigError> UpdateProfileJson(
+    std::string_view text, const ProjectileProfile& updated)
+  {
+    auto profiles = ParseProfilesJson(text);
+    if (!profiles) {
+      return std::unexpected(profiles.error());
+    }
+
+    // The last matching definition is the active one when a file contains duplicates.
+    for (auto it = profiles->rbegin(); it != profiles->rend(); ++it) {
+      if (it->projectile == updated.projectile) {
+        *it = updated;
+        return SerializeProfilesJson(*profiles);
+      }
+    }
+    return std::unexpected(ConfigError{ "no profile for " + FormatFormSpec(updated.projectile) });
   }
 
   inline IniParseResult ParseGlobalIni(std::string_view iniText)

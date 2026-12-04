@@ -2,6 +2,7 @@ module;
 
 #include "PCH.h"
 #include <Windows.h>
+#include <atomic>
 
 export module Firebird.SettingsMenu;
 import Firebird.Config;
@@ -9,6 +10,7 @@ import Firebird.Coverage;
 import Firebird.FlightMath;
 import Firebird.Navigation;
 import Firebird.Settings;
+import Firebird.SpellMenu;
 
 export namespace Firebird::SettingsMenu
 {
@@ -26,7 +28,6 @@ export namespace Firebird::SettingsMenu
     {
       void (*AddSectionItem)(const char*, RenderFn){ nullptr };
       void (*SeparatorText)(const char*){ nullptr };
-      void (*Separator)(){ nullptr };
       void (*TextUnformatted)(const char*, const char*){ nullptr };
       bool (*Checkbox)(const char*, bool*){ nullptr };
       bool (*SliderFloat)(const char*, float*, float, float, const char*, int){ nullptr };
@@ -41,7 +42,7 @@ export namespace Firebird::SettingsMenu
       bool (*IsItemHovered)(int){ nullptr };
       bool (*BeginTooltip)(){ nullptr };
       void (*EndTooltip)(){ nullptr };
-      bool (*IsItemDeactivatedAfterEdit)(){ nullptr };
+      bool (*CollapsingHeader)(const char*, int){ nullptr };
       void (*PushID)(const char*){ nullptr };
       void (*PopID)(){ nullptr };
       void (*PushTextWrapPos)(float){ nullptr };
@@ -52,10 +53,10 @@ export namespace Firebird::SettingsMenu
 
       [[nodiscard]] bool Ready() const noexcept
       {
-        return AddSectionItem && SeparatorText && Separator && TextUnformatted &&
+        return AddSectionItem && SeparatorText && TextUnformatted &&
                Checkbox && SliderFloat && SliderInt && ColorEdit4 && Combo &&
                Button && SameLine && Spacing && BeginDisabled && EndDisabled &&
-               IsItemHovered && BeginTooltip && EndTooltip && IsItemDeactivatedAfterEdit &&
+               IsItemHovered && BeginTooltip && EndTooltip && CollapsingHeader &&
                PushID && PopID && PushTextWrapPos && PopTextWrapPos && SetNextItemWidth;
       }
     };
@@ -67,20 +68,46 @@ export namespace Firebird::SettingsMenu
       return out != nullptr;
     }
 
+    enum class Request { Idle, Saving, Saved, SaveFailed, Reloading };
+
     struct MenuState
     {
-      SmfApi           api{};
-      SettingsStore*   settings{ nullptr };
+      SmfApi api{};
+      std::atomic<SettingsStore*> settings{ nullptr };
+      std::atomic<Request> request{ Request::Idle };
+
       SettingsSnapshot draft{};
-      int              selectedProfile{ 0 };
-      RE::FormID       lastObservedCastId{ 0 };
-      bool             draftInitialized{ false };
-      bool             registered{ false };
-      std::string      statusMessage{};
-      std::string      trailStatusMessage{};
+      int selectedSpell{ 0 };
+      bool draftInitialized{ false };
+      bool dirty{ false };
+      bool registered{ false };
     };
 
     inline MenuState g_menu{};
+
+    inline void SyncDraft(const SettingsStore& settings)
+    {
+      if (g_menu.draftInitialized && g_menu.draft.revision == settings.Revision()) {
+        return;
+      }
+
+      std::optional<SpellMenu::Entry> selected;
+      if (!g_menu.draft.spells.empty()) {
+        selected = g_menu.draft.spells[static_cast<std::size_t>(g_menu.selectedSpell)];
+      }
+      g_menu.draft = settings.Snapshot();
+      g_menu.draftInitialized = true;
+      g_menu.dirty = false;
+      g_menu.selectedSpell = 0;
+      if (selected) {
+        const auto match = std::ranges::find_if(g_menu.draft.spells, [&](const SpellMenu::Entry& entry) {
+          return entry.spellFormId == selected->spellFormId && entry.projectileFormId == selected->projectileFormId;
+        });
+        if (match != g_menu.draft.spells.end()) {
+          g_menu.selectedSpell = static_cast<int>(match - g_menu.draft.spells.begin());
+        }
+      }
+    }
 
     inline bool HasCyrillicFont() noexcept
     {
@@ -116,98 +143,6 @@ export namespace Firebird::SettingsMenu
       }
     }
 
-    inline void EnsureDraftSynced()
-    {
-      if (!g_menu.settings) {
-        return;
-      }
-      const std::uint64_t liveRev = g_menu.settings->Revision();
-      if (!g_menu.draftInitialized || g_menu.draft.revision != liveRev) {
-        RE::FormID previousFormId = 0;
-        if (g_menu.draftInitialized &&
-            g_menu.selectedProfile >= 0 &&
-            static_cast<std::size_t>(g_menu.selectedProfile) < g_menu.draft.profiles.size()) {
-          previousFormId = g_menu.draft.profiles[static_cast<std::size_t>(g_menu.selectedProfile)].projectileFormId;
-        }
-
-        g_menu.draft = g_menu.settings->Snapshot();
-        g_menu.draftInitialized = true;
-
-        if (g_menu.draft.profiles.empty()) {
-          g_menu.selectedProfile = 0;
-          return;
-        }
-
-        int restoredIndex = 0;
-        if (previousFormId != 0) {
-          for (std::size_t i = 0; i < g_menu.draft.profiles.size(); ++i) {
-            if (g_menu.draft.profiles[i].projectileFormId == previousFormId) {
-              restoredIndex = static_cast<int>(i);
-              break;
-            }
-          }
-        }
-        g_menu.selectedProfile = std::clamp(restoredIndex, 0, static_cast<int>(g_menu.draft.profiles.size()) - 1);
-      }
-
-      const RE::FormID lastCastId = g_menu.settings->LastCastProjectileId();
-      if (lastCastId != 0 && lastCastId != g_menu.lastObservedCastId) {
-        g_menu.lastObservedCastId = lastCastId;
-        for (std::size_t i = 0; i < g_menu.draft.profiles.size(); ++i) {
-          if (g_menu.draft.profiles[i].projectileFormId == lastCastId) {
-            g_menu.selectedProfile = static_cast<int>(i);
-            break;
-          }
-        }
-      }
-    }
-
-    inline ProfileSnapshotEntry* ActiveProfile() noexcept
-    {
-      if (g_menu.draft.profiles.empty()) {
-        return nullptr;
-      }
-      if (g_menu.selectedProfile < 0 ||
-          static_cast<std::size_t>(g_menu.selectedProfile) >= g_menu.draft.profiles.size()) {
-        g_menu.selectedProfile = 0;
-      }
-      return &g_menu.draft.profiles[static_cast<std::size_t>(g_menu.selectedProfile)];
-    }
-
-    inline void PushProfileChange(const ProfileSnapshotEntry& entry, bool saveToDisk)
-    {
-      if (!g_menu.settings) {
-        return;
-      }
-      if (auto* tasks = SKSE::GetTaskInterface()) {
-        SettingsStore* store = g_menu.settings;
-        const RE::FormID id = entry.projectileFormId;
-        const Config::ProjectileProfile cfg = entry.config;
-        tasks->AddTask([store, id, cfg, saveToDisk]() {
-          store->ApplyProfileConfig(id, cfg);
-          if (saveToDisk) {
-            store->SaveProfileToDisk(id);
-          }
-        });
-      }
-    }
-
-    inline void PushLimitsChange(const Config::GlobalLimits& limits, bool saveToDisk)
-    {
-      if (!g_menu.settings) {
-        return;
-      }
-      if (auto* tasks = SKSE::GetTaskInterface()) {
-        SettingsStore* store = g_menu.settings;
-        tasks->AddTask([store, limits, saveToDisk]() {
-          store->ApplyGlobalLimits(limits);
-          if (saveToDisk) {
-            store->SaveIniToDisk();
-          }
-        });
-      }
-    }
-
     inline void DrawSliderFloat(
       bool        ru,
       const char* ruLabel,
@@ -218,15 +153,11 @@ export namespace Firebird::SettingsMenu
       float       minVal,
       float       maxVal,
       const char* fmt,
-      bool&       changed,
-      bool&       commitSave) noexcept
+      bool&       changed) noexcept
     {
       g_menu.api.SetNextItemWidth(280.0f);
       if (g_menu.api.SliderFloat(Loc(ru, ruLabel, enLabel), &value, minVal, maxVal, fmt, 0)) {
         changed = true;
-      }
-      if (g_menu.api.IsItemDeactivatedAfterEdit()) {
-        commitSave = true;
       }
       Tooltip(ru, ruTip, enTip);
     }
@@ -240,8 +171,7 @@ export namespace Firebird::SettingsMenu
       std::uint32_t& value,
       int            minVal,
       int            maxVal,
-      bool&          changed,
-      bool&          commitSave) noexcept
+      bool&       changed) noexcept
     {
       int v = static_cast<int>(value);
       g_menu.api.SetNextItemWidth(280.0f);
@@ -249,63 +179,11 @@ export namespace Firebird::SettingsMenu
         value = static_cast<std::uint32_t>(std::clamp(v, minVal, maxVal));
         changed = true;
       }
-      if (g_menu.api.IsItemDeactivatedAfterEdit()) {
-        commitSave = true;
-      }
       Tooltip(ru, ruTip, enTip);
     }
 
-    inline ProfileSnapshotEntry* DrawProfileHeader(bool ru)
+    inline void DrawFlight(bool ru, Config::ProjectileProfile& cfg, bool& changed)
     {
-      EnsureDraftSynced();
-      if (g_menu.draft.profiles.empty()) {
-        TextLine(Loc(
-          ru,
-          "Активные профили снарядов не найдены. Проверьте Data/SKSE/Plugins/Firebird/*.json и подключённый FirebirdSpell.esp.",
-          "No active projectile profiles found. Check Data/SKSE/Plugins/Firebird/*.json and loaded plugins."));
-        return nullptr;
-      }
-
-      std::vector<const char*> labels;
-      labels.reserve(g_menu.draft.profiles.size());
-      for (const auto& prof : g_menu.draft.profiles) {
-        labels.push_back(prof.displayName.c_str());
-      }
-
-      g_menu.api.SetNextItemWidth(360.0f);
-      g_menu.api.Combo(
-        Loc(ru, "Профиль снаряда##profile", "Projectile Profile##profile"),
-        &g_menu.selectedProfile,
-        labels.data(),
-        static_cast<int>(labels.size()),
-        -1);
-
-      auto* active = ActiveProfile();
-      if (active) {
-        const std::string fileInfo =
-          std::string(Loc(ru, "Файл конфигурации: ", "Config file: ")) + active->sourceFileName;
-        TextLine(fileInfo.c_str());
-      }
-      g_menu.api.Separator();
-      g_menu.api.Spacing();
-      return active;
-    }
-
-    inline void __stdcall RenderFlightPage()
-    {
-      const bool ru = HasCyrillicFont();
-      g_menu.api.PushID("FirebirdFlight");
-
-      auto* profile = DrawProfileHeader(ru);
-      if (!profile) {
-        g_menu.api.PopID();
-        return;
-      }
-
-      bool changed = false;
-      bool commitSave = false;
-      auto& cfg = profile->config;
-
       g_menu.api.SeparatorText(Loc(ru, "Выбор цели и кастер", "Targeting & Caster"));
       {
         const char* casterItemsRu[] = { "Все (Игрок и NPC)", "Только игрок", "Только NPC" };
@@ -320,7 +198,6 @@ export namespace Firebird::SettingsMenu
               -1)) {
           cfg.casterFilter = static_cast<Config::CasterFilter>(std::clamp(casterIdx, 0, 2));
           changed = true;
-          commitSave = true;
         }
         Tooltip(
           ru,
@@ -329,7 +206,7 @@ export namespace Firebird::SettingsMenu
       }
 
       {
-        const char* modeItemsRu[] = { "Ближайший враг", "Ближайший актёр" };
+        const char* modeItemsRu[] = { "Ближайший враг", "Ближайший актер" };
         const char* modeItemsEn[] = { "Nearest Hostile", "Nearest Actor" };
         int modeIdx = static_cast<int>(cfg.targetMode);
         g_menu.api.SetNextItemWidth(280.0f);
@@ -341,11 +218,10 @@ export namespace Firebird::SettingsMenu
               -1)) {
           cfg.targetMode = static_cast<Config::TargetMode>(std::clamp(modeIdx, 0, 1));
           changed = true;
-          commitSave = true;
         }
         Tooltip(
           ru,
-          "Ближайший враг — приоритет врагам в бою и по курсу полёта; Ближайший актёр — любой живой актёр рядом.",
+          "Ближайший враг — приоритет врагам в бою и по курсу полета; Ближайший актер — любой живой актер рядом.",
           "Nearest Hostile prioritizes in-combat enemies along flight cone; Nearest Actor targets any living actor.");
       }
 
@@ -356,11 +232,10 @@ export namespace Firebird::SettingsMenu
         "Максимальная дистанция захвата цели в единицах Skyrim (70 u ~= 1 м).",
         "Maximum target acquisition range in Skyrim units (70 u ~= 1 m).",
         cfg.flight.searchRadius,
-        150.0f,
-        8000.0f,
+        50.0f,
+        20000.0f,
         "%.0f",
-        changed,
-        commitSave);
+        changed);
 
       DrawSliderFloat(
         ru,
@@ -370,26 +245,24 @@ export namespace Firebird::SettingsMenu
         "Projectile vanishes cleanly if no target is locked for this duration. 0 = disabled.",
         cfg.flight.noTargetTimeout,
         0.0f,
-        15.0f,
+        60.0f,
         "%.2f s",
-        changed,
-        commitSave);
+        changed);
 
       g_menu.api.Spacing();
-      g_menu.api.SeparatorText(Loc(ru, "Динамика полёта", "Flight Dynamics"));
+      g_menu.api.SeparatorText(Loc(ru, "Динамика полета", "Flight Dynamics"));
 
       DrawSliderFloat(
         ru,
         "Скорость поворота (град/с)##turnRate",
         "Turn Rate (deg/s)##turnRate",
-        "Базовая угловая скорость разворота птицы к цели.",
+        "Базовая угловая скорость разворота снаряда к цели.",
         "Base angular turning speed toward the locked target.",
         cfg.flight.turnRateDegPerSec,
-        30.0f,
-        720.0f,
+        0.0f,
+        1440.0f,
         "%.0f deg/s",
-        changed,
-        commitSave);
+        changed);
 
       DrawSliderFloat(
         ru,
@@ -398,11 +271,10 @@ export namespace Firebird::SettingsMenu
         "Целевая скорость разгона снаряда в фазе наведения.",
         "Target homing flight speed.",
         cfg.flight.accelerateToSpeed,
-        200.0f,
-        3500.0f,
+        0.0f,
+        10000.0f,
         "%.0f u/s",
-        changed,
-        commitSave);
+        changed);
 
       DrawSliderFloat(
         ru,
@@ -412,49 +284,45 @@ export namespace Firebird::SettingsMenu
         "Initial glide duration before homing engages (bypassed in melee range).",
         cfg.flight.launchDelay,
         0.0f,
-        2.0f,
+        10.0f,
         "%.2f s",
-        changed,
-        commitSave);
+        changed);
 
       DrawSliderFloat(
         ru,
         "Угол наклона при пуске (град)##launchPitch",
         "Launch Pitch Offset (deg)##launchPitch",
-        "0 — ровный полёт без самопроизвольного набора высоты; отрицательные значения поднимают нос вверх.",
+        "0 — ровный полет без самопроизвольного набора высоты; отрицательные значения поднимают нос вверх.",
         "0 = level flight with no automatic climb; negative values pitch upward on launch.",
         cfg.flight.launchPitchOffsetDeg,
-        -60.0f,
-        45.0f,
+        -85.0f,
+        85.0f,
         "%.1f deg",
-        changed,
-        commitSave);
+        changed);
 
       DrawSliderFloat(
         ru,
         "Множитель гравитации##gravScale",
         "Gravity Scale##gravScale",
-        "0.0 — полностью ровный полёт без падения вниз.",
+        "0.0 — полностью ровный полет без падения вниз.",
         "0.0 = weightless flight without gravity drop.",
         cfg.flight.gravityScale,
         0.0f,
-        3.0f,
+        10.0f,
         "%.2f",
-        changed,
-        commitSave);
+        changed);
 
       DrawSliderFloat(
         ru,
-        "Макс. время полёта (с)##maxFlight",
+        "Макс. время полета (с)##maxFlight",
         "Max Flight Time (s)##maxFlight",
         "Максимальное время жизни снаряда до принудительного завершения.",
         "Maximum lifetime before the projectile expires.",
         cfg.flight.maxFlightTime,
-        1.0f,
-        30.0f,
+        0.1f,
+        60.0f,
         "%.1f s",
-        changed,
-        commitSave);
+        changed);
 
       g_menu.api.Spacing();
       g_menu.api.SeparatorText(Loc(ru, "Ближний бой (мили)", "Melee / Close-Range Tuning"));
@@ -463,27 +331,25 @@ export namespace Firebird::SettingsMenu
         ru,
         "Дистанция ближнего боя (u)##meleeDist",
         "Melee Engage Distance (u)##meleeDist",
-        "Ближе этой дистанции птица сразу переходит в наведение и усиливает манёвренность.",
+        "Ближе этой дистанции снаряд сразу переходит в наведение и усиливает маневренность.",
         "Within this distance, engages homing immediately and boosts agility.",
         cfg.flight.meleeEngageDistance,
         0.0f,
-        900.0f,
+        1500.0f,
         "%.0f u",
-        changed,
-        commitSave);
+        changed);
 
       DrawSliderFloat(
         ru,
         "Множитель поворота при сближении##meleeTurn",
         "Close-Range Turn Multiplier##meleeTurn",
-        "Прогрессивно усиливает способность доворачивать по мере приближения к цели (до 2.8x от этого значения вплотную), чтобы птица не могла промахнуться.",
-        "Progressively ramps turn authority as the bird closes in (up to 2.8x this multiplier at point-blank) so it cannot overshoot or miss.",
+        "Усиливает доворот по мере приближения к цели.",
+        "Increases the turn rate as the projectile approaches its target.",
         cfg.flight.meleeTurnMultiplier,
         1.0f,
-        5.0f,
+        6.0f,
         "%.2fx",
-        changed,
-        commitSave);
+        changed);
 
       DrawSliderFloat(
         ru,
@@ -492,61 +358,40 @@ export namespace Firebird::SettingsMenu
         "При резком развороте рядом с целью скорость временно снижается до этого порога.",
         "Temporarily trims off-axis speed down toward this floor during tight close-range turns.",
         cfg.flight.meleeMinSpeed,
-        200.0f,
-        2000.0f,
+        100.0f,
+        5000.0f,
         "%.0f u/s",
-        changed,
-        commitSave);
-
-      if (changed || commitSave) {
-        PushProfileChange(*profile, commitSave);
-      }
-      g_menu.api.PopID();
+        changed);
     }
 
-    inline void __stdcall RenderAvoidancePage()
+    inline void DrawAvoidance(bool ru, Navigation::AvoidanceParams& a, bool& changed)
     {
-      const bool ru = HasCyrillicFont();
-      g_menu.api.PushID("FirebirdAvoidance");
-
-      auto* profile = DrawProfileHeader(ru);
-      if (!profile) {
-        g_menu.api.PopID();
-        return;
-      }
-
-      bool changed = false;
-      bool commitSave = false;
-      auto& a = profile->config.avoidance;
-
       if (g_menu.api.Checkbox(
             Loc(ru, "Включить обход препятствий и контроль высоты##avoidEn", "Enable Obstacle Avoidance & Altitude##avoidEn"),
             &a.enabled)) {
         changed = true;
-        commitSave = true;
       }
       Tooltip(
         ru,
-        "Включает 3D-сканирование препятствий Havok, проходы по NavMesh и удержание заданной высоты полёта.",
+        "Включает 3D-сканирование препятствий Havok, проходы по NavMesh и удержание заданной высоты полета.",
         "Enables 3D Havok obstacle steering, NavMesh corridor routing, and cruise altitude control.");
 
       g_menu.api.BeginDisabled(!a.enabled);
 
       g_menu.api.Spacing();
-      g_menu.api.SeparatorText(Loc(ru, "Защита от земли (бреющий полёт)", "Ground-Skim Floor Clearance"));
+      g_menu.api.SeparatorText(Loc(ru, "Защита от земли (бреющий полет)", "Ground-Skim Floor Clearance"));
 
       DrawSliderFloat(
         ru,
-        "Высота бреющего полёта над землёй (u)##minGround",
+        "Высота бреющего полета над землей (u)##minGround",
         "Ground-Skim Height (u)##minGround",
-        "Вначале птица летит как обычный фаербол без магнита; после срабатывания подушки выравнивания у земли включается плавное притягивание к рельефу на этом уровне (70 u ~= 1 м).",
+        "Вначале снаряд летит как обычный фаербол без магнита; после срабатывания подушки выравнивания у земли включается плавное притягивание к рельефу на этом уровне (70 u ~= 1 м).",
         "Starts like a normal fireball with zero top-down pull; after the leveling cushion engages near terrain, smoothly hugs downhill and uphill slopes at this height (70 u ~= 1 m).",
         a.minGroundClearance,
         0.0f,
         350.0f,
         "%.0f u",
-        changed,
-        commitSave);
+        changed);
 
       DrawSliderFloat(
         ru,
@@ -558,8 +403,7 @@ export namespace Firebird::SettingsMenu
         60.0f,
         800.0f,
         "%.0f u",
-        changed,
-        commitSave);
+        changed);
 
       g_menu.api.Spacing();
       g_menu.api.SeparatorText(Loc(ru, "3D-сканирование препятствий (Havok)", "3D Obstacle Steering (Havok)"));
@@ -568,14 +412,13 @@ export namespace Firebird::SettingsMenu
         ru,
         "Дальность лучей сканирования (u)##probeDist",
         "Probe Distance (u)##probeDist",
-        "Базовая дистанция обнаружения стен, колонн и дверных проёмов впереди.",
+        "Базовая дистанция обнаружения стен, колонн и дверных проемов впереди.",
         "Base look-ahead distance for walls, pillars, and doorways.",
         a.probeDistance,
         120.0f,
         1500.0f,
         "%.0f u",
-        changed,
-        commitSave);
+        changed);
 
       DrawSliderFloat(
         ru,
@@ -587,8 +430,7 @@ export namespace Firebird::SettingsMenu
         16.0f,
         180.0f,
         "%.0f u",
-        changed,
-        commitSave);
+        changed);
 
       DrawSliderFloat(
         ru,
@@ -600,60 +442,55 @@ export namespace Firebird::SettingsMenu
         0.02f,
         0.25f,
         "%.3f s",
-        changed,
-        commitSave);
+        changed);
 
       DrawSliderFloat(
         ru,
         "Усиление поворота при обходе##avoidBoost",
         "Avoidance Turn Boost##avoidBoost",
-        "Множитель скорости поворота во время облёта препятствия.",
+        "Множитель скорости поворота во время облета препятствия.",
         "Turn-rate multiplier while actively steering around obstacles.",
         a.avoidanceTurnBoost,
         1.0f,
         4.0f,
         "%.2fx",
-        changed,
-        commitSave);
+        changed);
 
       g_menu.api.Spacing();
-      g_menu.api.SeparatorText(Loc(ru, "Потолочный перелёт и Dubins-разворот", "Vertical Vault & Dubins Overshoot"));
+      g_menu.api.SeparatorText(Loc(ru, "Потолочный перелет и Dubins-разворот", "Vertical Vault & Dubins Overshoot"));
 
       if (g_menu.api.Checkbox(
             Loc(ru, "Взмывать вверх над препятствиями (Vertical Vault)##vvEn", "Vault Over Obstacles When Sky Open (Vertical Vault)##vvEn"),
             &a.verticalVaultEnabled)) {
         changed = true;
-        commitSave = true;
       }
       Tooltip(
         ru,
-        "Если впереди стена или камень, а потолок открыт, птица плавно взмывает вверх и перелетает препятствие.",
-        "When an obstacle blocks the path and ceiling clearance allows, the bird climbs smoothly over it.");
+        "Когда сверху достаточно места, снаряд набирает высоту для обхода препятствия.",
+        "When ceiling clearance allows, the projectile climbs over obstacles.");
 
       g_menu.api.BeginDisabled(!a.verticalVaultEnabled);
       DrawSliderFloat(
         ru,
-        "Мин. высота потолка для взлёта (u)##vvCeil",
+        "Мин. высота потолка для взлета (u)##vvCeil",
         "Min Ceiling Clearance for Vault (u)##vvCeil",
-        "Минимальный запас пустого пространства над птицей для вертикального перелёта (в низких пещерах отключается автоматически).",
+        "Минимальная свободная высота над снарядом для обхода препятствия сверху.",
         "Minimum overhead clearance required to vault upward (auto-suppressed in low caves).",
         a.vaultMinCeiling,
         64.0f,
         500.0f,
         "%.0f u",
-        changed,
-        commitSave);
+        changed);
       g_menu.api.EndDisabled();
 
       if (g_menu.api.Checkbox(
-            Loc(ru, "Пролёт с широким доворотом (Dubins Overshoot)##dubEn", "Overshoot & Wide Re-Entry Turn (Dubins)##dubEn"),
+            Loc(ru, "Пролет с широким доворотом (Dubins Overshoot)##dubEn", "Overshoot & Wide Re-Entry Turn (Dubins)##dubEn"),
             &a.dubinsOvershootEnabled)) {
         changed = true;
-        commitSave = true;
       }
       Tooltip(
         ru,
-        "Если цель попала внутрь минимального радиуса разворота R_min = v / omega, птица пролетает чуть дальше и заходит по чистой широкой дуге.",
+        "Когда цель находится внутри минимального радиуса разворота, снаряд заходит по широкой дуге.",
         "If the target is inside the minimum turning circle R_min = v / omega, extends forward then re-enters on a clean wide arc.");
 
       g_menu.api.BeginDisabled(!a.dubinsOvershootEnabled);
@@ -661,14 +498,13 @@ export namespace Firebird::SettingsMenu
         ru,
         "Запас радиуса разворота Dubins##dubMargin",
         "Dubins Turn Radius Margin##dubMargin",
-        "Множитель радиуса R_min (больше = шире дуга пролёта перед доворотом).",
+        "Множитель радиуса R_min (больше = шире дуга пролета перед доворотом).",
         "Multiplier on R_min turning circle (higher = wider extension before turning back).",
         a.dubinsTurnMargin,
         0.70f,
         2.00f,
         "%.2fx",
-        changed,
-        commitSave);
+        changed);
       g_menu.api.EndDisabled();
 
       g_menu.api.Spacing();
@@ -678,7 +514,6 @@ export namespace Firebird::SettingsMenu
             Loc(ru, "Использовать NavMesh для обхода стен и комнат##navEn", "Enable NavMesh Corridor Routing##navEn"),
             &a.navmeshEnabled)) {
         changed = true;
-        commitSave = true;
       }
       Tooltip(
         ru,
@@ -690,18 +525,17 @@ export namespace Firebird::SettingsMenu
         ru,
         "Высота точек пути NavMesh (u)##navHeight",
         "NavMesh Waypoint Height (u)##navHeight",
-        "Высота подъёма путевых точек над полом (автоматически ограничивается ниже потолка и арок).",
+        "Высота подъема путевых точек над полом (автоматически ограничивается ниже потолка и арок).",
         "Lift height of NavMesh waypoints above floor (auto-clamped below ceilings and lintels).",
         a.navmeshFlightHeight,
         40.0f,
         350.0f,
         "%.0f u",
-        changed,
-        commitSave);
+        changed);
 
       DrawSliderFloat(
         ru,
-        "Интервал пересчёта пути (с)##navRepath",
+        "Интервал пересчета пути (с)##navRepath",
         "NavMesh Repath Interval (s)##navRepath",
         "Частота обновления маршрута A* пока цель скрыта за препятствием.",
         "How often the A* corridor path refreshes while target LOS is blocked.",
@@ -709,53 +543,30 @@ export namespace Firebird::SettingsMenu
         0.10f,
         2.0f,
         "%.2f s",
-        changed,
-        commitSave);
+        changed);
 
       DrawSliderUint(
         ru,
-        "Макс. узлов A* за расчёт##navNodes",
+        "Макс. узлов A* за расчет##navNodes",
         "Max A* Expanded Nodes##navNodes",
         "Лимит треугольников NavMesh на один поиск пути (в подземельях автоматически повышается минимум до 3072).",
         "Triangle expansion budget per A* query (automatically boosted to at least 3072 inside dungeon interiors).",
         a.navmeshMaxNodes,
         64,
         4096,
-        changed,
-        commitSave);
+        changed);
       g_menu.api.EndDisabled();
 
       g_menu.api.EndDisabled();
-
-      if (changed || commitSave) {
-        PushProfileChange(*profile, commitSave);
-      }
-      g_menu.api.PopID();
     }
 
-    inline void __stdcall RenderWingsAndTrailsPage()
+    inline void DrawWings(bool ru, Flight::WingFlapParams& w, bool& changed)
     {
-      const bool ru = HasCyrillicFont();
-      g_menu.api.PushID("FirebirdWingsTrails");
-
-      auto* profile = DrawProfileHeader(ru);
-      if (!profile) {
-        g_menu.api.PopID();
-        return;
-      }
-
-      bool changed = false;
-      bool commitSave = false;
-      auto& w = profile->config.wingAnimation.params;
-      auto& f = profile->config.fireTrail;
-      auto& g = profile->config.ghostTrail;
-
       g_menu.api.SeparatorText(Loc(ru, "Анимация взмахов крыльев", "Wing Flapping Animation"));
       if (g_menu.api.Checkbox(
             Loc(ru, "Включить анимацию крыльев##wingEn", "Enable Wing Animation##wingEn"),
             &w.enabled)) {
         changed = true;
-        commitSave = true;
       }
 
       g_menu.api.BeginDisabled(!w.enabled);
@@ -771,7 +582,6 @@ export namespace Firebird::SettingsMenu
               -1)) {
           w.axis = static_cast<Flight::RotationAxis>(std::clamp(axisIdx, 0, 2));
           changed = true;
-          commitSave = true;
         }
       }
 
@@ -785,21 +595,19 @@ export namespace Firebird::SettingsMenu
         0.3f,
         8.0f,
         "%.2f Hz",
-        changed,
-        commitSave);
+        changed);
 
       DrawSliderFloat(
         ru,
         "Ускорение при наборе высоты##wingClimb",
         "Climb Frequency Boost##wingClimb",
-        "Ускорение взмахов при подъёме вверх и резких манёврах.",
+        "Ускорение взмахов при подъеме вверх и резких маневрах.",
         "Frequency multiplier while climbing or banking hard.",
         w.climbFrequencyBoost,
         1.0f,
         3.0f,
         "%.2fx",
-        changed,
-        commitSave);
+        changed);
 
       DrawSliderFloat(
         ru,
@@ -811,8 +619,7 @@ export namespace Firebird::SettingsMenu
         0.0f,
         80.0f,
         "%.1f deg",
-        changed,
-        commitSave);
+        changed);
 
       DrawSliderFloat(
         ru,
@@ -824,8 +631,7 @@ export namespace Firebird::SettingsMenu
         0.0f,
         80.0f,
         "%.1f deg",
-        changed,
-        commitSave);
+        changed);
 
       DrawSliderFloat(
         ru,
@@ -837,8 +643,7 @@ export namespace Firebird::SettingsMenu
         -120.0f,
         120.0f,
         "%.0f deg",
-        changed,
-        commitSave);
+        changed);
 
       DrawSliderFloat(
         ru,
@@ -850,8 +655,7 @@ export namespace Firebird::SettingsMenu
         0.0f,
         80.0f,
         "%.0f deg",
-        changed,
-        commitSave);
+        changed);
 
       DrawSliderFloat(
         ru,
@@ -863,26 +667,18 @@ export namespace Firebird::SettingsMenu
         0.0f,
         65.0f,
         "%.0f deg",
-        changed,
-        commitSave);
+        changed);
       g_menu.api.EndDisabled();
 
       g_menu.api.Spacing();
-      g_menu.api.SeparatorText(Loc(ru, "Стихийный след на земле", "Elemental Ground Trail"));
+    }
 
-      g_menu.api.BeginDisabled(!profile->hasValidFireTrailSpell);
+    inline void DrawGroundTrail(bool ru, Config::FireTrailConfig& f, bool& changed)
+    {
       if (g_menu.api.Checkbox(
             Loc(ru, "Включить стихийный след на земле##ftEn", "Enable Ground Trail##ftEn"),
             &f.enabled)) {
         changed = true;
-        commitSave = true;
-      }
-      g_menu.api.EndDisabled();
-      if (!profile->hasValidFireTrailSpell) {
-        Tooltip(
-          ru,
-          "В профиле не найдено валидное заклинание fireTrail.spell.",
-          "Profile does not have a resolved fireTrail.spell form.");
       }
 
       g_menu.api.BeginDisabled(!f.enabled);
@@ -890,31 +686,31 @@ export namespace Firebird::SettingsMenu
         ru,
         "Шаг пятен следа (u)##ftStep",
         "Ground Trail Spacing (u)##ftStep",
-        "Дистанция полёта между сбросами стихийного следа на землю.",
+        "Дистанция полета между сбросами стихийного следа на землю.",
         "Travel distance between ground trail patches.",
         f.stepDistance,
         24.0f,
         600.0f,
         "%.0f u",
-        changed,
-        commitSave);
+        changed);
 
       DrawSliderUint(
         ru,
-        "Макс. сбросов (0 = весь полёт)##ftMax",
+        "Макс. сбросов (0 = весь полет)##ftMax",
         "Max Drops (0 = full flight)##ftMax",
-        "0 — след стелется на протяжении всего полёта, пока старые пятна затухают; > 0 — жёсткий лимит на одну птицу.",
+        "0 — след стелется на протяжении всего полета, пока старые пятна затухают; > 0 — лимит на один снаряд.",
         "0 = continuous trail for the entire flight while old patches fade out; > 0 = hard cap per projectile.",
         f.maxDrops,
         0,
         256,
-        changed,
-        commitSave);
+        changed);
       g_menu.api.EndDisabled();
 
       g_menu.api.Spacing();
-      g_menu.api.SeparatorText(Loc(ru, "3D-силуэтный шлейф (Ghost Trail)", "3D Silhouette Ghost Trail"));
+    }
 
+    inline void DrawGhostTrail(bool ru, Config::GhostTrailConfig& g, bool& changed)
+    {
       if (g_menu.api.Checkbox(
             Loc(ru, "Включить 3D-шлейф силуэтов##gtEn", "Enable 3D Ghost Trail##gtEn"),
             &g.enabled)) {
@@ -922,12 +718,11 @@ export namespace Firebird::SettingsMenu
           g.hideBaseMesh = false;
         }
         changed = true;
-        commitSave = true;
       }
       Tooltip(
         ru,
-        "Снимите галочку или нажмите «Без шлейфа (0)», чтобы увидеть чистую птицу вообще без Ghost Trails.",
-        "Uncheck or click 'No Trail (0)' to preview the bird with zero Ghost Trails.");
+        "Снимите галочку или нажмите «Без шлейфа (0)», чтобы увидеть снаряд без силуэтов.",
+        "Uncheck or click 'No Trail (0)' to preview the projectile without silhouettes.");
 
       const std::uint32_t maxSlotsUint = std::max(1u, g_menu.draft.limits.slotsPerProjectile);
 
@@ -942,7 +737,6 @@ export namespace Firebird::SettingsMenu
         g.lifetime = 0.45f;
         g.poolSlots = std::min(16u, maxSlotsUint);
         changed = true;
-        commitSave = true;
       }
       Tooltip(
         ru,
@@ -959,12 +753,11 @@ export namespace Firebird::SettingsMenu
         g.lifetime = 0.45f;
         g.poolSlots = std::min(16u, maxSlotsUint);
         changed = true;
-        commitSave = true;
       }
       Tooltip(
         ru,
-        "Классический GhostTrails (18/с) со скрытой базовой моделью птицы — видны только светящиеся силуэты.",
-        "Classic GhostTrails (18/s) with the solid bird mesh hidden so only the glowing silhouettes are visible.");
+        "Классический GhostTrails (18/с) со скрытой базовой моделью снаряда — видны только светящиеся силуэты.",
+        "Classic GhostTrails (18/s) with the projectile mesh hidden so only the glowing silhouettes are visible.");
 
       if (g_menu.api.Button(Loc(ru, "Плавный Smooth (3)##gtPresetSmooth", "Smooth Phantom (3)##gtPresetSmooth"), ImVec2{ 0.0f, 0.0f })) {
         g.enabled = true;
@@ -975,7 +768,6 @@ export namespace Firebird::SettingsMenu
         g.phantomDelayStep = 0.050f;
         g.phantomFadeOut = 0.30f;
         changed = true;
-        commitSave = true;
       }
       g_menu.api.SameLine(0.0f, 8.0f);
       if (g_menu.api.Button(Loc(ru, "Редкий (4/с)##gtPresetSparse", "Sparse (4/s)##gtPresetSparse"), ImVec2{ 0.0f, 0.0f })) {
@@ -985,68 +777,24 @@ export namespace Firebird::SettingsMenu
         g.interval = 0.25f;
         g.lifetime = 0.45f;
         changed = true;
-        commitSave = true;
       }
       g_menu.api.SameLine(0.0f, 8.0f);
       if (g_menu.api.Button(Loc(ru, "Без шлейфа (0)##gtPresetOff", "No Trail (0)##gtPresetOff"), ImVec2{ 0.0f, 0.0f })) {
         g.enabled = false;
         g.hideBaseMesh = false;
         changed = true;
-        commitSave = true;
-      }
-
-      if (g_menu.draft.profiles.size() > 1) {
-        if (g_menu.api.Button(
-              Loc(ru, "Применить шлейф ко всем птицам##gtApplyAll", "Apply Trail To All Birds##gtApplyAll"),
-              ImVec2{ 0.0f, 0.0f })) {
-          for (auto& entry : g_menu.draft.profiles) {
-            auto& dst = entry.config.ghostTrail;
-            dst.enabled = g.enabled;
-            dst.hideBaseMesh = g.hideBaseMesh;
-            dst.mode = g.mode;
-            dst.interval = g.interval;
-            dst.lifetime = g.lifetime;
-            dst.poolSlots = g.poolSlots;
-            dst.phantomCount = g.phantomCount;
-            dst.phantomBaseDelay = g.phantomBaseDelay;
-            dst.phantomDelayStep = g.phantomDelayStep;
-            dst.phantomFadeOut = g.phantomFadeOut;
-          }
-          if (auto* tasks = SKSE::GetTaskInterface(); tasks && g_menu.settings) {
-            SettingsStore* store = g_menu.settings;
-            const auto profilesCopy = g_menu.draft.profiles;
-            tasks->AddTask([store, profilesCopy]() {
-              for (const auto& entry : profilesCopy) {
-                store->ApplyProfileConfig(entry.projectileFormId, entry.config);
-                store->SaveProfileToDisk(entry.projectileFormId);
-              }
-            });
-          }
-          g_menu.trailStatusMessage = Loc(
-            ru,
-            "Настройки шлейфа применены ко всем птицам (цвета стихий сохранены).",
-            "Trail settings applied to all birds (elemental colors preserved).");
-        }
-        Tooltip(
-          ru,
-          "Копирует включение, режим (Классический GhostTrails / Smooth), скрытие меша, частоту, время жизни и фантомы во все профили птиц, не меняя цвета стихий.",
-          "Copies enabled state, mode (Classic GhostTrails / Smooth), hide-mesh option, frequency, lifetime, and phantom settings to every bird while keeping elemental colors.");
-        if (!g_menu.trailStatusMessage.empty()) {
-          TextLine(g_menu.trailStatusMessage.c_str());
-        }
       }
 
       g_menu.api.BeginDisabled(!g.enabled);
       if (g_menu.api.Checkbox(
-            Loc(ru, "Скрыть базовую модель (только силуэты GhostTrails)##gtHideBase", "Hide Base Bird Mesh (GhostTrails Only)##gtHideBase"),
+            Loc(ru, "Скрыть базовую модель (только силуэты GhostTrails)##gtHideBase", "Hide Projectile Mesh (GhostTrails Only)##gtHideBase"),
             &g.hideBaseMesh)) {
         changed = true;
-        commitSave = true;
       }
       Tooltip(
         ru,
-        "Скрывает твёрдую модель птицы, оставляя только светящиеся 3D-силуэты GhostTrails.",
-        "Hides the solid live bird mesh so only the glowing 3D GhostTrails silhouettes remain visible.");
+        "Скрывает твердую модель снаряда, оставляя только светящиеся 3D-силуэты GhostTrails.",
+        "Hides the projectile mesh while leaving the 3D silhouettes visible.");
 
       {
         const char* gtModeRu[] = { "Классический GhostTrails (Stepped)", "Плавные фантомы-эхо (SmoothPhantom)" };
@@ -1061,7 +809,6 @@ export namespace Firebird::SettingsMenu
               -1)) {
           g.mode = static_cast<Coverage::GhostTrailMode>(std::clamp(gtModeIdx, 0, 1));
           changed = true;
-          commitSave = true;
         }
         Tooltip(
           ru,
@@ -1074,26 +821,24 @@ export namespace Firebird::SettingsMenu
           ru,
           "Число плавных фантомов-эхо##gtPhCount",
           "Smooth Phantom Echo Count##gtPhCount",
-          "Сколько живых интерполированных фантомов летит за птицей.",
-          "Number of live interpolated phantom echoes trailing the bird.",
+          "Сколько фантомов летит за снарядом.",
+          "Number of interpolated phantoms trailing the projectile.",
           g.phantomCount,
           1,
           6,
-          changed,
-          commitSave);
+          changed);
 
         DrawSliderFloat(
           ru,
           "Базовая задержка 1-го фантома (с)##gtPhBase",
           "First Echo Delay (s)##gtPhBase",
-          "Отставание ближайшего фантома от живой птицы.",
-          "Trailing delay of the closest phantom echo behind the live bird.",
+          "Отставание ближайшего фантома от снаряда.",
+          "Delay of the closest phantom behind the projectile.",
           g.phantomBaseDelay,
           0.015f,
           0.35f,
           "%.3f s",
-          changed,
-          commitSave);
+          changed);
 
         DrawSliderFloat(
           ru,
@@ -1105,8 +850,7 @@ export namespace Firebird::SettingsMenu
           0.015f,
           0.35f,
           "%.3f s",
-          changed,
-          commitSave);
+          changed);
 
         DrawSliderFloat(
           ru,
@@ -1118,8 +862,7 @@ export namespace Firebird::SettingsMenu
           0.05f,
           1.50f,
           "%.2f s",
-          changed,
-          commitSave);
+          changed);
       } else {
         float ratePerSec = std::clamp(1.0f / std::max(0.015f, g.interval), 0.5f, 40.0f);
         g_menu.api.SetNextItemWidth(280.0f);
@@ -1133,9 +876,6 @@ export namespace Firebird::SettingsMenu
           g.interval = std::clamp(1.0f / std::max(0.5f, ratePerSec), 0.015f, 2.0f);
           changed = true;
         }
-        if (g_menu.api.IsItemDeactivatedAfterEdit()) {
-          commitSave = true;
-        }
         Tooltip(
           ru,
           "Частота появления силуэтов в секунду (меньше = реже шлейф; синхронизировано с интервалом).",
@@ -1145,14 +885,13 @@ export namespace Firebird::SettingsMenu
           ru,
           "Интервал силуэтов (с)##gtInt",
           "Silhouette Interval (s)##gtInt",
-          "Время между появлением силуэтов позади птицы (больше = реже).",
+          "Время между появлением силуэтов за снарядом.",
           "Interval between emitted silhouettes (higher = sparser).",
           g.interval,
           0.015f,
           2.00f,
           "%.3f s",
-          changed,
-          commitSave);
+          changed);
 
         DrawSliderFloat(
           ru,
@@ -1164,8 +903,7 @@ export namespace Firebird::SettingsMenu
           0.05f,
           3.0f,
           "%.2f s",
-          changed,
-          commitSave);
+          changed);
       }
 
       const int maxPoolSlots = std::max(1, static_cast<int>(g_menu.draft.limits.slotsPerProjectile));
@@ -1178,8 +916,7 @@ export namespace Firebird::SettingsMenu
         g.poolSlots,
         1,
         maxPoolSlots,
-        changed,
-        commitSave);
+        changed);
 
       {
         float startCol[4]{
@@ -1193,9 +930,6 @@ export namespace Firebird::SettingsMenu
           g.gradient.startColor = { startCol[0], startCol[1], startCol[2], startCol[3] };
           changed = true;
         }
-        if (g_menu.api.IsItemDeactivatedAfterEdit()) {
-          commitSave = true;
-        }
 
         float endCol[4]{
           g.gradient.endColor.r,
@@ -1207,9 +941,6 @@ export namespace Firebird::SettingsMenu
         if (g_menu.api.ColorEdit4(Loc(ru, "Конечный цвет затухания##gtCol1", "End Fade Color##gtCol1"), endCol, 0)) {
           g.gradient.endColor = { endCol[0], endCol[1], endCol[2], endCol[3] };
           changed = true;
-        }
-        if (g_menu.api.IsItemDeactivatedAfterEdit()) {
-          commitSave = true;
         }
       }
 
@@ -1223,8 +954,7 @@ export namespace Firebird::SettingsMenu
         0.0f,
         15.0f,
         "%.2f",
-        changed,
-        commitSave);
+        changed);
 
       DrawSliderFloat(
         ru,
@@ -1236,8 +966,7 @@ export namespace Firebird::SettingsMenu
         0.0f,
         15.0f,
         "%.2f",
-        changed,
-        commitSave);
+        changed);
 
       DrawSliderFloat(
         ru,
@@ -1249,195 +978,152 @@ export namespace Firebird::SettingsMenu
         0.0f,
         10.0f,
         "%.2f",
-        changed,
-        commitSave);
+        changed);
       g_menu.api.EndDisabled();
-
-      if (changed || commitSave) {
-        g_menu.trailStatusMessage.clear();
-        PushProfileChange(*profile, commitSave);
-      }
-      g_menu.api.PopID();
     }
 
-    inline void __stdcall RenderLimitsAndSavePage()
+    inline void DrawAnimations(bool ru, Config::ProjectileProfile& profile, bool& changed)
     {
+      if (profile.wingAnimation.configured) {
+        DrawWings(ru, profile.wingAnimation.params, changed);
+      }
+
+      if (!profile.nodeAnimations.empty()) {
+        TextLine(Loc(ru, "Дорожки анимации. Изменения действуют со следующего каста.",
+          "Animation tracks. Changes take effect on the next cast."));
+      }
+      for (auto& track : profile.nodeAnimations) {
+        g_menu.api.PushID(track.node.c_str());
+        const auto label = SpellMenu::DisplayText(track.node);
+        TextLine(label.c_str());
+        DrawSliderFloat(
+          ru, "Частота (Гц)##frequency", "Frequency (Hz)##frequency",
+          "Количество циклов в секунду.", "Loops per second.",
+          track.frequencyHz, 0.1f, 20.0f, "%.2f Hz", changed);
+        if (track.amplitudeDeg) {
+          DrawSliderFloat(
+            ru, "Амплитуда (град)##amplitude", "Amplitude (deg)##amplitude",
+            "Максимальный угол качания в каждую сторону.", "Maximum angle to either side.",
+            *track.amplitudeDeg, 0.0f, 180.0f, "%.1f deg", changed);
+        }
+        g_menu.api.PopID();
+      }
+    }
+
+    inline ProfileSnapshotEntry* SelectSpell(bool ru)
+    {
+      if (g_menu.draft.spells.empty()) {
+        TextLine(Loc(ru, "Нет загруженных заклинаний с профилями Firebird.",
+          "No loaded spells have Firebird profiles."));
+        return nullptr;
+      }
+
+      std::vector<const char*> names;
+      names.reserve(g_menu.draft.spells.size());
+      for (const auto& entry : g_menu.draft.spells) {
+        names.push_back(entry.label.c_str());
+      }
+      g_menu.api.SetNextItemWidth(360.0f);
+      g_menu.api.BeginDisabled(g_menu.dirty);
+      if (g_menu.api.Combo(
+            Loc(ru, "Заклинание##spell", "Spell##spell"),
+            &g_menu.selectedSpell, names.data(), static_cast<int>(names.size()), -1)) {
+        g_menu.request.store(Request::Idle);
+      }
+      g_menu.api.EndDisabled();
+
+      const auto& active = g_menu.draft.spells[static_cast<std::size_t>(g_menu.selectedSpell)];
+      const auto profile = std::ranges::find(g_menu.draft.profiles, active.projectileFormId,
+        &ProfileSnapshotEntry::projectileFormId);
+      return profile == g_menu.draft.profiles.end() ? nullptr : &*profile;
+    }
+
+    inline void DrawProfile(bool ru, ProfileSnapshotEntry& profile)
+    {
+      auto& config = profile.config;
+      // DefaultOpen is 1 << 5 in the SKSE Menu Framework SDK.
+      if (g_menu.api.CollapsingHeader(Loc(ru, "Полет и цель##flight", "Flight & Targeting##flight"), 1 << 5)) {
+        DrawFlight(ru, config, g_menu.dirty);
+      }
+      if (g_menu.api.CollapsingHeader(Loc(ru, "Обход препятствий##avoidance", "Obstacle Avoidance##avoidance"), 0)) {
+        DrawAvoidance(ru, config.avoidance, g_menu.dirty);
+      }
+      if ((config.wingAnimation.configured || !config.nodeAnimations.empty()) &&
+          g_menu.api.CollapsingHeader(Loc(ru, "Анимация##animation", "Animation##animation"), 0)) {
+        DrawAnimations(ru, config, g_menu.dirty);
+      }
+      if (profile.hasValidFireTrailSpell &&
+          g_menu.api.CollapsingHeader(Loc(ru, "Наземный след##groundTrail", "Ground Trail##groundTrail"), 0)) {
+        DrawGroundTrail(ru, config.fireTrail, g_menu.dirty);
+      }
+      if (g_menu.api.CollapsingHeader(Loc(ru, "Шлейф силуэтов##ghostTrail", "Ghost Trails##ghostTrail"), 0)) {
+        DrawGhostTrail(ru, config.ghostTrail, g_menu.dirty);
+      }
+    }
+
+    inline void __stdcall RenderSpells()
+    {
+      auto* settings = g_menu.settings.load();
+      if (!settings) {
+        return;
+      }
+
+      const auto request = g_menu.request.load();
+      const bool busy = request == Request::Saving || request == Request::Reloading;
+      if (!busy) {
+        SyncDraft(*settings);
+      }
       const bool ru = HasCyrillicFont();
-      g_menu.api.PushID("FirebirdLimitsSave");
-      EnsureDraftSynced();
+      auto* tasks = SKSE::GetTaskInterface();
+      g_menu.api.PushID("FirebirdSpells");
+      g_menu.api.BeginDisabled(busy);
 
-      bool limitsChanged = false;
-      bool saveIni = false;
-      auto& lim = g_menu.draft.limits;
-
-      g_menu.api.SeparatorText(Loc(ru, "Глобальные лимиты производительности (Firebird.ini)", "Global Performance Limits (Firebird.ini)"));
-
-      DrawSliderUint(
-        ru,
-        "Макс. активных птиц одновременно##limBirds",
-        "Max Active Birds##limBirds",
-        "Сколько снарядов Firebird могут одновременно управляться в полёте.",
-        "Maximum number of homing birds tracked simultaneously.",
-        lim.maxActiveBirds,
-        1,
-        64,
-        limitsChanged,
-        saveIni);
-
-      DrawSliderUint(
-        ru,
-        "Лимит слотов силуэтов на снаряд##limPerProj",
-        "Slots Per Projectile##limPerProj",
-        "Верхний предел пула силуэтов на один тип снаряда.",
-        "Upper cap on silhouette pool slots per projectile base form.",
-        lim.slotsPerProjectile,
-        1,
-        64,
-        limitsChanged,
-        saveIni);
-
-      DrawSliderUint(
-        ru,
-        "Общий лимит слотов силуэтов##limTotal",
-        "Total Silhouette Slots##limTotal",
-        "Общее максимальное число силуэтов в мире одновременно.",
-        "Global maximum number of active silhouettes across all projectiles.",
-        lim.totalSlots,
-        1,
-        512,
-        limitsChanged,
-        saveIni);
-
-      DrawSliderUint(
-        ru,
-        "Клонов 3D-модели за кадр##limClones",
-        "Clones Per Frame##limClones",
-        "Сколько новых 3D-клонов силуэтов можно создать за один кадр при разогреве пула.",
-        "Maximum new 3D silhouette clones allocated per frame during pool warm-up.",
-        lim.clonesPerFrame,
-        1,
-        16,
-        limitsChanged,
-        saveIni);
-
-      DrawSliderFloat(
-        ru,
-        "Бюджет времени клонирования (мс)##limBudget",
-        "Clone Budget (ms)##limBudget",
-        "Ограничение времени на клонирование 3D-узлов в одном кадре.",
-        "Per-frame time budget for cloning silhouette geometry.",
-        lim.cloneBudgetMs,
-        1.0f,
-        30.0f,
-        "%.0f ms",
-        limitsChanged,
-        saveIni);
-
-      DrawSliderFloat(
-        ru,
-        "Очистка простоя пула (с)##limIdle",
-        "Idle Pool Timeout (s)##limIdle",
-        "Через сколько секунд бездействия освобождаются неиспользуемые слоты силуэтов.",
-        "Seconds of inactivity before idle silhouette pools are released.",
-        lim.idlePoolSeconds,
-        1.0f,
-        300.0f,
-        "%.0f s",
-        limitsChanged,
-        saveIni);
-
-      if (g_menu.api.Checkbox(
-            Loc(ru, "Подробное логирование (только Diagnostics сборка)##limVerbose", "Verbose Logging (Diagnostics Build Only)##limVerbose"),
-            &lim.verboseLog)) {
-        limitsChanged = true;
-        saveIni = true;
-      }
-
-      if (limitsChanged || saveIni) {
-        PushLimitsChange(lim, saveIni);
-      }
-
-      g_menu.api.Spacing();
-      g_menu.api.SeparatorText(Loc(ru, "Сохранение и управление конфигурацией", "Save & Configuration Actions"));
-
-      if (g_menu.api.Button(Loc(ru, "Сохранить всё на диск##btnSaveAll", "Save All to Disk##btnSaveAll"), ImVec2{ 0.0f, 0.0f })) {
-        if (auto* tasks = SKSE::GetTaskInterface(); tasks && g_menu.settings) {
-          SettingsStore* store = g_menu.settings;
-          const auto limitsCopy = g_menu.draft.limits;
-          const auto profilesCopy = g_menu.draft.profiles;
-          tasks->AddTask([store, limitsCopy, profilesCopy]() {
-            store->ApplyGlobalLimits(limitsCopy);
-            store->SaveIniToDisk();
-            for (const auto& entry : profilesCopy) {
-              store->ApplyProfileConfig(entry.projectileFormId, entry.config);
-              store->SaveProfileToDisk(entry.projectileFormId);
-            }
+      auto* active = SelectSpell(ru);
+      if (active) {
+        const auto source = SpellMenu::DisplayText(active->sourceFileName);
+        TextLine(source.c_str());
+        g_menu.api.BeginDisabled(!g_menu.dirty);
+        if (g_menu.api.Button(Loc(ru, "Применить и сохранить##save", "Apply and Save##save"), {}) && tasks) {
+          g_menu.request.store(Request::Saving);
+          tasks->AddTask([settings, id = active->projectileFormId, config = active->config]() mutable {
+            const bool saved = settings->SaveProfileConfig(id, std::move(config));
+            g_menu.request.store(saved ? Request::Saved : Request::SaveFailed);
           });
-          g_menu.statusMessage = Loc(ru, "Настройки сохранены в Firebird.ini и JSON.", "Settings saved to Firebird.ini and JSON.");
         }
-      }
-
-      g_menu.api.SameLine(0.0f, 12.0f);
-      if (g_menu.api.Button(Loc(ru, "Перезагрузить с диска##btnReload", "Reload From Disk##btnReload"), ImVec2{ 0.0f, 0.0f })) {
-        if (auto* tasks = SKSE::GetTaskInterface(); tasks && g_menu.settings) {
-          SettingsStore* store = g_menu.settings;
-          tasks->AddTask([store]() {
-            store->ReloadAll();
-          });
-          g_menu.statusMessage = Loc(ru, "Конфигурация перезагружена с диска.", "Configuration reloaded from disk.");
+        g_menu.api.SameLine(0.0f, 12.0f);
+        if (g_menu.api.Button(Loc(ru, "Отменить правки##discard", "Discard Changes##discard"), {})) {
+          g_menu.draftInitialized = false;
+          g_menu.dirty = false;
+          g_menu.request.store(Request::Idle);
         }
+        g_menu.api.EndDisabled();
       }
 
-      g_menu.api.Spacing();
-      if (g_menu.api.Button(Loc(ru, "Сбросить профиль по умолчанию##btnResetProf", "Reset Active Profile Defaults##btnResetProf"), ImVec2{ 0.0f, 0.0f })) {
-        if (auto* active = ActiveProfile()) {
-          Config::ProjectileProfile defaults{};
-          defaults.projectile = active->config.projectile;
-          defaults.flight.launchDelay = 0.22f;
-          defaults.flight.launchPitchOffsetDeg = 0.0f;
-          defaults.flight.turnRateDegPerSec = 125.0f;
-          defaults.flight.meleeEngageDistance = 260.0f;
-          defaults.flight.meleeTurnMultiplier = 1.60f;
-          defaults.flight.meleeMinSpeed = 620.0f;
-          defaults.fireTrail.spell = active->config.fireTrail.spell;
-          defaults.fireTrail.enabled = active->hasValidFireTrailSpell;
-          defaults.fireTrail.maxDrops = 0u;
-          defaults.ghostTrail.enabled = true;
-          defaults.ghostTrail.mode = Coverage::GhostTrailMode::SmoothPhantom;
-          defaults.ghostTrail.interval = 0.055f;
-          defaults.ghostTrail.lifetime = 0.45f;
-          defaults.ghostTrail.poolSlots = std::min(16u, g_menu.draft.limits.slotsPerProjectile);
-          defaults.ghostTrail.gradient = active->config.ghostTrail.gradient;
-          defaults.wingAnimation.params.enabled = true;
-          defaults.wingAnimation.params.frequencyHz = 1.96f;
-          defaults.wingAnimation.params.innerAmplitudeDeg = 50.0f;
-          defaults.wingAnimation.params.outerAmplitudeDeg = 32.0f;
-          defaults.wingAnimation.bodyNode = active->config.wingAnimation.bodyNode;
-          defaults.wingAnimation.leftInnerNode = active->config.wingAnimation.leftInnerNode;
-          defaults.wingAnimation.leftOuterNode = active->config.wingAnimation.leftOuterNode;
-          defaults.wingAnimation.rightInnerNode = active->config.wingAnimation.rightInnerNode;
-          defaults.wingAnimation.rightOuterNode = active->config.wingAnimation.rightOuterNode;
-          defaults.avoidance.enabled = true;
-          defaults.avoidance.avoidanceTurnBoost = 1.45f;
-          defaults.avoidance.minGroundClearance = 100.0f;
-          active->config = std::move(defaults);
-          PushProfileChange(*active, true);
-          g_menu.statusMessage = Loc(ru, "Активный профиль сброшен к стандартным значениям.", "Active profile reset to defaults.");
-        }
+      g_menu.api.BeginDisabled(g_menu.dirty);
+      if (g_menu.api.Button(Loc(ru, "Перечитать профили##reload", "Reload Profiles##reload"), {}) && tasks) {
+        g_menu.request.store(Request::Reloading);
+        tasks->AddTask([settings]() {
+          settings->ReloadAll();
+          g_menu.request.store(Request::Idle);
+        });
+      }
+      g_menu.api.EndDisabled();
+
+      if (busy) {
+        TextLine(request == Request::Saving ? Loc(ru, "Сохранение...", "Saving...") : Loc(ru, "Загрузка...", "Loading..."));
+      } else if (g_menu.request.load() == Request::SaveFailed) {
+        TextLine(Loc(ru, "Не удалось записать профиль. Подробности в Firebird.log.",
+          "Could not save this profile. See Firebird.log."));
+      } else if (!g_menu.dirty && g_menu.request.load() == Request::Saved) {
+        TextLine(Loc(ru, "Профиль сохранен.", "Profile saved."));
       }
 
-      g_menu.api.SameLine(0.0f, 12.0f);
-      if (g_menu.api.Button(Loc(ru, "Сбросить INI по умолчанию##btnResetIni", "Reset INI Defaults##btnResetIni"), ImVec2{ 0.0f, 0.0f })) {
-        g_menu.draft.limits = Config::GlobalLimits{};
-        PushLimitsChange(g_menu.draft.limits, true);
-        g_menu.statusMessage = Loc(ru, "Глобальные лимиты сброшены к стандартным значениям.", "Global limits reset to defaults.");
-      }
-
-      if (!g_menu.statusMessage.empty()) {
+      if (active) {
         g_menu.api.Spacing();
-        TextLine(g_menu.statusMessage.c_str());
+        DrawProfile(ru, *active);
       }
 
+      g_menu.api.EndDisabled();
       g_menu.api.PopID();
     }
   }  // namespace detail
@@ -1462,7 +1148,6 @@ export namespace Firebird::SettingsMenu
     auto& api = detail::g_menu.api;
     detail::BindProc(smf, "AddSectionItem", api.AddSectionItem);
     detail::BindProc(smf, "igSeparatorText", api.SeparatorText);
-    detail::BindProc(smf, "igSeparator", api.Separator);
     detail::BindProc(smf, "igTextUnformatted", api.TextUnformatted);
     detail::BindProc(smf, "igCheckbox", api.Checkbox);
     detail::BindProc(smf, "igSliderFloat", api.SliderFloat);
@@ -1477,7 +1162,7 @@ export namespace Firebird::SettingsMenu
     detail::BindProc(smf, "igIsItemHovered", api.IsItemHovered);
     detail::BindProc(smf, "igBeginTooltip", api.BeginTooltip);
     detail::BindProc(smf, "igEndTooltip", api.EndTooltip);
-    detail::BindProc(smf, "igIsItemDeactivatedAfterEdit", api.IsItemDeactivatedAfterEdit);
+    detail::BindProc(smf, "igCollapsingHeader_TreeNodeFlags", api.CollapsingHeader);
     detail::BindProc(smf, "igPushID_Str", api.PushID);
     detail::BindProc(smf, "igPopID", api.PopID);
     detail::BindProc(smf, "igPushTextWrapPos", api.PushTextWrapPos);
@@ -1492,24 +1177,15 @@ export namespace Firebird::SettingsMenu
     }
 
     detail::g_menu.settings = &settings;
-    detail::g_menu.lastObservedCastId = 0;
-    detail::g_menu.draftInitialized = false;
     detail::g_menu.registered = true;
 
-    api.AddSectionItem("Firebird/Flight & Targeting", &detail::RenderFlightPage);
-    api.AddSectionItem("Firebird/Avoidance & Altitude", &detail::RenderAvoidancePage);
-    api.AddSectionItem("Firebird/Wings & Trails", &detail::RenderWingsAndTrailsPage);
-    api.AddSectionItem("Firebird/Limits & Save", &detail::RenderLimitsAndSavePage);
-
-    logger::info("Firebird: registered 4 settings pages in SKSE Menu Framework");
+    api.AddSectionItem("Firebird/Spells", &detail::RenderSpells);
+    logger::info("Firebird: registered spell editor in SKSE Menu Framework");
     return true;
   }
 
   inline void Unbind() noexcept
   {
     detail::g_menu.settings = nullptr;
-    detail::g_menu.lastObservedCastId = 0;
-    detail::g_menu.draftInitialized = false;
-    detail::g_menu.trailStatusMessage.clear();
   }
 }

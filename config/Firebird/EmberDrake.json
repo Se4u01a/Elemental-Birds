@@ -27,7 +27,6 @@
         "startIntensity": 2.2,
         "endIntensity": 0.6
       },
-      "wingAnimation": { "enabled": false },
       "nodeAnimations": [
         {"node": "DrakeWingL", "axis": "Y", "frequencyHz": 1.15, "samplesDeg": [16, 38, 44, 12, -32, -26, -12, 2]},
         {"node": "DrakeWingTipL", "axis": "Y", "frequencyHz": 1.15, "samplesDeg": [-30, -50, -32, 4, 22, 18, 0, -12]},

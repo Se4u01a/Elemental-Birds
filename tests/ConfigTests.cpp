@@ -10,6 +10,7 @@
 import Firebird.Config;
 import Firebird.FlightMath;
 import Firebird.Navigation;
+import Firebird.SpellMenu;
 
 namespace
 {
@@ -28,6 +29,62 @@ namespace
   bool Near(float a, float b, float eps = 1.0e-3f)
   {
     return std::abs(a - b) <= eps;
+  }
+
+  void TestSpellMenu()
+  {
+    // Two effects can use the same projectile. Two spells can also share its profile.
+    using Firebird::SpellMenu::Entry;
+    std::vector entries{
+      Entry{ 4, 10, "Ёлочный полёт" },
+      Entry{ 4, 10, "Ёлочный полёт" },
+      Entry{ 4, 11, "Ёлочный полёт" },
+      Entry{ 7, 10, "Firebird" },
+      Entry{ 8, 12, "Arc Ring" },
+      Entry{ 9, 13, "" }
+    };
+    Firebird::SpellMenu::Finalize(entries);
+    Check(entries.size() == 5, "index deduplicates effects while keeping distinct spell and projectile bindings");
+    if (entries.size() != 5) {
+      return;
+    }
+    Check(entries[0].label == "00000009" && entries[1].label == "Arc Ring" && entries[2].label == "Firebird",
+      "unnamed forms get a fallback and spells are sorted by display name");
+    Check(entries[3].label == "Елочный полет [00000004/0000000A]" &&
+            entries[4].label == "Елочный полет [00000004/0000000B]",
+      "missing Cyrillic glyphs are replaced and distinct bindings stay selectable");
+  }
+
+  void TestUpdateSingleProfile()
+  {
+    constexpr std::string_view original = R"({"projectiles":[
+      {"projectile":"Test.esp|0x800","flight":{"turnRateDegPerSec":55}},
+      {"projectile":"Test.esp|0x801","nodeAnimations":[{"node":"Rotor","samplesDeg":[0,15,0,-15]}]},
+      {"projectile":"Test.esp|0x800","flight":{"turnRateDegPerSec":80},"wingAnimation":{"enabled":false}}
+    ]})";
+    const auto parsed = Cfg::ParseProfilesJson(original);
+    if (!parsed || parsed->size() != 3) {
+      Check(false, "opens three profiles in one file");
+      return;
+    }
+    auto active = parsed->back();
+    active.flight.turnRateDegPerSec = 120.0f;
+    const auto stored = Cfg::UpdateProfileJson(original, active);
+    const auto updated = stored ? Cfg::ParseProfilesJson(*stored) : parsed;
+    Check(stored && updated && updated->size() == 3 && updated->back().flight.turnRateDegPerSec == 120.0f,
+      "save updates the last, active definition of the selected projectile");
+    if (updated && updated->size() == 3) {
+      const auto& tracks = (*updated)[1].nodeAnimations;
+      Check(updated->front().flight.turnRateDegPerSec == 55.0f &&
+              tracks.size() == 1 && tracks.front().samplesDeg == (*parsed)[1].nodeAnimations.front().samplesDeg,
+        "save preserves other profiles and earlier definitions in the same file");
+      Check(updated->back().wingAnimation.configured && !updated->back().wingAnimation.params.enabled &&
+              !(*updated)[1].wingAnimation.configured,
+        "wing controls remain available for the configured rig and absent for a node clip");
+    }
+    active.projectile.localFormId = 0x803;
+    Check(!Cfg::UpdateProfileJson(original, active) && !Cfg::UpdateProfileJson("{", active),
+      "save refuses to overwrite an invalid file or append a profile after its definition disappears");
   }
 
   void TestFormSpecParsing()
@@ -523,6 +580,8 @@ namespace
 
 int main()
 {
+  TestSpellMenu();
+  TestUpdateSingleProfile();
   TestFormSpecParsing();
   TestValidSpecJson();
   TestJsonAndIniRoundTripSerialization();

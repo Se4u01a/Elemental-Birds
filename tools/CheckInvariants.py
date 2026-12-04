@@ -443,7 +443,7 @@ def check_drake_nif(errors: list[str]) -> None:
         profile, = json.loads(path.read_text(encoding="utf-8"))["projectiles"]
         tracks = profile["nodeAnimations"]
         joints = {track["node"] for track in tracks}
-        if profile["wingAnimation"]["enabled"] or joints != {generator.BODY_NODE, *generator.WING_NODES, *generator.TAIL_NODES}:
+        if profile.get("wingAnimation", {}).get("enabled", False) or joints != {generator.BODY_NODE, *generator.WING_NODES, *generator.TAIL_NODES}:
             errors.append("Ember Drake needs dedicated clip tracks for its body, wings and tail")
         if any(len(track["samplesDeg"]) != 8 for track in tracks):
             errors.append("Incomplete Ember Drake flight cycle")
