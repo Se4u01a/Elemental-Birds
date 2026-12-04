@@ -527,8 +527,13 @@ namespace
       Check((*parsed)[2].projectile.localFormId == 0x870u &&
               (*parsed)[2].fireTrail.spell.has_value() && (*parsed)[2].fireTrail.spell->localFormId == 0x880u,
         "profile 2 is LightningBird (0x870 -> shock trail 0x880)");
+      const auto& fire = (*parsed)[0].ghostTrail.gradient;
+      Check(fire.startColor.r > fire.startColor.g && fire.startColor.g > fire.startColor.b &&
+              fire.endColor.g < fire.startColor.g && fire.endColor.a == 0.0f &&
+              fire.startIntensity >= (*parsed)[2].ghostTrail.gradient.startIntensity,
+        "Firebird echoes start bright amber and cool to transparent embers");
       for (const auto& prof : *parsed) {
-        Check(prof.ghostTrail.mode == Firebird::Coverage::GhostTrailMode::SmoothPhantom &&
+        Check(prof.ghostTrail.enabled && prof.ghostTrail.mode == Firebird::Coverage::GhostTrailMode::SmoothPhantom &&
                 prof.ghostTrail.phantomCount == 3u,
           "all 3 elemental birds default to SmoothPhantom (3 echoes)");
         Check(Near(prof.flight.launchPitchOffsetDeg, 0.0f) && Near(prof.flight.launchDelay, 0.22f) &&

@@ -33,7 +33,7 @@
 
 ### Контент-пак (`tools/BuildEsp.py`, `tools/BuildHawkNif.py`, `tools/BuildDrakeNif.py` -> `content/`)
 - **Три стихийных SSE-ястреба (`tools/BuildHawkNif.py` -> `content/meshes/Firebird/`):** все построены из ванильного `fchawknonest.nif` (`user=12/user2=100`, 5 жёстких `BSTriShape`: `BirdOPreyBody01`, `bopWingR05/R06`, `bopWingL05/L06`, масштаб `0.55`, без `NiPathInterpolator`/`EditorMarker`/Havok):
-  - `FirebirdHawk.nif` — огненный ястреб (`BSXFlags = 0x02`).
+  - `FirebirdHawk.nif` — золотисто-оранжевый ястреб (`emissive = (1.00, 0.50, 0.08) × 3.80`) с искрами `AddOnNode05` (`MPSFireBallSparkTrail`, `BSXFlags = 0x11`). Шлейф Firebird переходит от яркого янтаря к красным углям.
   - `FrostBirdHawk.nif` — ледяной ястреб с голубовато-белым свечением (`emissive = (0.32, 0.85, 1.00) * 2.80`) и двумя ванильными `BSValueNode` (`AddOnNode15` `MPSFrostMistTrail01` + `AddOnNode18` `MPSFrostMAGIceSpray`, `BSXFlags = 0x11`).
   - `LightningBirdHawk.nif` — грозовой ястреб с электрическим сине-фиолетовым свечением (`emissive = (0.48, 0.72, 1.00) * 3.20`) и двумя ванильными `BSValueNode` (`AddOnNode33` `MPSShockImpacts01` + `AddOnNode72` `MPSShockImpacts02`, `BSXFlags = 0x11`).
 - **Ember Drake (`EmberDrake.nif`):** оригинальная геометрия из восьми жёстких `BSTriShape`. Четыре сустава крыльев и крен корпуса используют `wingAnimation`. Поворот двух сегментов хвоста задаёт `nodeAnimations`. `AddOnNode05` подключает ванильный `MPSFireBallSparkTrail`.

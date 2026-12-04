@@ -37,6 +37,7 @@ REQUIRED_NODES = ("FirebirdHawk",) + BASE_REQUIRED_NODES
 IDENTITY_ROT = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
 ADDON15_ROT = (1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0)
 ADDON18_ROT = (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0)
+SHADER_FLAG_OWN_EMIT = 1 << 22
 
 
 @dataclass(frozen=True)
@@ -53,10 +54,10 @@ class HawkVariant:
     filename: str
     root_name: str
     bsx_flags: int
-    emissive_color: tuple[float, float, float] | None
-    emissive_mult: float | None
-    specular_color: tuple[float, float, float] | None
-    specular_strength: float | None
+    emissive_color: tuple[float, float, float]
+    emissive_mult: float
+    specular_color: tuple[float, float, float]
+    specular_strength: float
     addons: tuple[AddonSpec, ...]
 
 
@@ -65,12 +66,13 @@ HAWK_VARIANTS: tuple[HawkVariant, ...] = (
         key="fire",
         filename="FirebirdHawk.nif",
         root_name="FirebirdHawk",
-        bsx_flags=0x00000002,  # Animated
-        emissive_color=None,
-        emissive_mult=None,
-        specular_color=None,
-        specular_strength=None,
-        addons=(),
+        bsx_flags=0x00000011,  # Animated | AddOn
+        emissive_color=(1.00, 0.50, 0.08),
+        emissive_mult=3.80,
+        specular_color=(1.00, 0.73, 0.28),
+        specular_strength=1.55,
+        # FireballProjectile01.nif uses AddOnNode05 for MPSFireBallSparkTrail.
+        addons=(AddonSpec("AddOnNode05", 5, (0.0, -18.0, 0.0), IDENTITY_ROT),),
     ),
     HawkVariant(
         key="frost",
@@ -436,14 +438,10 @@ def build_hawk_variant_nif(
             # Elemental self-illumination / specular tint (exact 100-byte SSE BSLightingShaderProperty layout):
             #   44..56: emissiveColor (3f), 56..60: emissiveMult (f)
             #   76..88: specularColor (3f), 88..92: specularStrength (f)
-            if variant.emissive_color is not None:
-                struct.pack_into("<3f", out, 44, *variant.emissive_color)
-            if variant.emissive_mult is not None:
-                struct.pack_into("<f", out, 56, variant.emissive_mult)
-            if variant.specular_color is not None:
-                struct.pack_into("<3f", out, 76, *variant.specular_color)
-            if variant.specular_strength is not None:
-                struct.pack_into("<f", out, 88, variant.specular_strength)
+            (flags1,) = struct.unpack_from("<I", out, 16)
+            struct.pack_into("<I", out, 16, flags1 | SHADER_FLAG_OWN_EMIT)
+            struct.pack_into("<4f", out, 44, *variant.emissive_color, variant.emissive_mult)
+            struct.pack_into("<4f", out, 76, *variant.specular_color, variant.specular_strength)
             new_blocks.append((btype, bytes(out)))
         elif btype == "NiAlphaProperty":
             out = bytearray(bdata)
@@ -529,6 +527,22 @@ def verify_nif_blob(blob: bytes, variant: HawkVariant | None = None) -> list[str
             errors.append(f"{v.filename}: forbidden block type present: {forbidden}")
     if types.count("BSTriShape") != 5:
         errors.append(f"{v.filename}: expected 5 BSTriShape blocks, found {types.count('BSTriShape')}")
+    shaders = [data for kind, data in parsed["blocks"] if kind == "BSLightingShaderProperty"]
+    if len(shaders) != 5:
+        errors.append(f"{v.filename}: expected an elemental material on each of the 5 mesh parts")
+    expected_emission = struct.pack("<4f", *v.emissive_color, v.emissive_mult)
+    expected_specular = struct.pack("<4f", *v.specular_color, v.specular_strength)
+    for index, shader in enumerate(shaders):
+        if (
+            len(shader) != 100
+            or not (struct.unpack_from("<I", shader, 16)[0] & SHADER_FLAG_OWN_EMIT)
+            or shader[44:60] != expected_emission
+            or shader[76:92] != expected_specular
+        ):
+            errors.append(f"{v.filename}: invalid elemental material on shader {index}")
+    bsx = [data for kind, data in parsed["blocks"] if kind == "BSXFlags"]
+    if len(bsx) != 1 or bsx[0][4:] != struct.pack("<I", v.bsx_flags):
+        errors.append(f"{v.filename}: invalid BSX flags")
     if types.count("BSValueNode") != len(v.addons):
         errors.append(f"{v.filename}: expected {len(v.addons)} BSValueNode blocks, found {types.count('BSValueNode')}")
     strings = set(parsed["strings"])
