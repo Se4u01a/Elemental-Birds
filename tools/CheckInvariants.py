@@ -60,6 +60,7 @@ FORBIDDEN_DOMAIN_PATTERNS = [
 
 VALID_INI_KEYS = {
     "MaxActiveBirds": (1, 256),
+    "MaxPlayerPatrols": (1, 256),
     "SlotsPerProjectile": (1, 256),
     "TotalSlots": (1, 2048),
     "ClonesPerFrame": (1, 32),

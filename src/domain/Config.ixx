@@ -112,6 +112,7 @@ export namespace Firebird::Config
   struct GlobalLimits
   {
     std::uint32_t maxActiveBirds{ 16 };
+    std::uint32_t maxPlayerPatrols{ 6 };
     std::uint32_t slotsPerProjectile{ 16 };
     std::uint32_t totalSlots{ 64 };
     std::uint32_t clonesPerFrame{ 1 };
@@ -1333,6 +1334,8 @@ export namespace Firebird::Config
 
       if (key == "MaxActiveBirds" && number >= 1 && number <= Flight::kMaxActiveBirds) {
         result.limits.maxActiveBirds = number;
+      } else if (key == "MaxPlayerPatrols" && number >= 1 && number <= Flight::kMaxActiveBirds) {
+        result.limits.maxPlayerPatrols = number;
       } else if (key == "SlotsPerProjectile" && number >= 1 && number <= 256) {
         result.limits.slotsPerProjectile = number;
       } else if (key == "TotalSlots" && number >= 1 && number <= 2048) {
@@ -1375,6 +1378,7 @@ export namespace Firebird::Config
     out.reserve(256);
     out += "[General]\r\n";
     out += "MaxActiveBirds = " + detail::FormatUint(clampUint(limits.maxActiveBirds, 1u, Flight::kMaxActiveBirds)) + "\r\n";
+    out += "MaxPlayerPatrols = " + detail::FormatUint(clampUint(limits.maxPlayerPatrols, 1u, Flight::kMaxActiveBirds)) + "\r\n";
     out += "SlotsPerProjectile = " + detail::FormatUint(clampUint(limits.slotsPerProjectile, 1u, 256u)) + "\r\n";
     out += "TotalSlots = " + detail::FormatUint(clampUint(limits.totalSlots, 1u, 2048u)) + "\r\n";
     out += "ClonesPerFrame = " + detail::FormatUint(clampUint(limits.clonesPerFrame, 1u, 32u)) + "\r\n";

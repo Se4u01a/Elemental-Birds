@@ -113,8 +113,9 @@ export namespace Firebird
       }
 #endif
       logger::info(
-        "Firebird: limits loaded (MaxActiveBirds={}, SlotsPerProjectile={}, TotalSlots={}, ClonesPerFrame={}, CloneBudgetMs={:.0f}, IdlePoolSeconds={:.0f})",
+        "Firebird: limits loaded (MaxActiveBirds={}, MaxPlayerPatrols={}, SlotsPerProjectile={}, TotalSlots={}, ClonesPerFrame={}, CloneBudgetMs={:.0f}, IdlePoolSeconds={:.0f})",
         loaded.maxActiveBirds,
+        loaded.maxPlayerPatrols,
         loaded.slotsPerProjectile,
         loaded.totalSlots,
         loaded.clonesPerFrame,

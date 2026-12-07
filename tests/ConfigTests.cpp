@@ -345,6 +345,7 @@ namespace
 
     Cfg::GlobalLimits lim{};
     lim.maxActiveBirds = 20u;
+    lim.maxPlayerPatrols = 4u;
     lim.slotsPerProjectile = 14u;
     lim.totalSlots = 80u;
     lim.clonesPerFrame = 3u;
@@ -356,7 +357,8 @@ namespace
     Check(ini.find("\r\n") != std::string::npos, "serialized INI uses CRLF line endings");
     const auto parsedIni = Cfg::ParseGlobalIni(ini);
     Check(parsedIni.warnings.empty(), "serialized INI parses with zero warnings");
-    Check(parsedIni.limits.maxActiveBirds == 20u && parsedIni.limits.slotsPerProjectile == 14u &&
+    Check(parsedIni.limits.maxActiveBirds == 20u && parsedIni.limits.maxPlayerPatrols == 4u &&
+            parsedIni.limits.slotsPerProjectile == 14u &&
             parsedIni.limits.totalSlots == 80u && parsedIni.limits.clonesPerFrame == 3u &&
             Near(parsedIni.limits.cloneBudgetMs, 6.0f) && Near(parsedIni.limits.idlePoolSeconds, 25.0f) &&
             parsedIni.limits.verboseLog,
@@ -496,6 +498,7 @@ namespace
       "[General]\n"
       "; comment line\n"
       "MaxActiveBirds = 24\n"
+      "MaxPlayerPatrols = 5\n"
       "SlotsPerProjectile = 12\n"
       "TotalSlots = 48\n"
       "ClonesPerFrame = 2\n"
@@ -506,6 +509,7 @@ namespace
 
     const auto parsed = Cfg::ParseGlobalIni(kIni);
     Check(parsed.limits.maxActiveBirds == 24u, "MaxActiveBirds parsed");
+    Check(parsed.limits.maxPlayerPatrols == 5u, "MaxPlayerPatrols parsed");
     Check(parsed.limits.slotsPerProjectile == 12u, "SlotsPerProjectile parsed");
     Check(parsed.limits.totalSlots == 48u, "TotalSlots parsed");
     Check(parsed.limits.clonesPerFrame == 2u, "ClonesPerFrame parsed");
@@ -513,6 +517,10 @@ namespace
     Check(Near(parsed.limits.idlePoolSeconds, 20.0f), "IdlePoolSeconds parsed");
     Check(parsed.limits.verboseLog, "VerboseLog parsed");
     Check(parsed.warnings.size() == 1, "unknown key produces exactly one warning");
+    const auto legacy = Cfg::ParseGlobalIni("[General]\nMaxActiveBirds = 16\n");
+    Check(legacy.limits.maxPlayerPatrols == 6u && legacy.warnings.empty(), "legacy INI uses the default patrol cap");
+    const auto invalid = Cfg::ParseGlobalIni("[General]\nMaxPlayerPatrols = 0\n");
+    Check(invalid.limits.maxPlayerPatrols == 6u && invalid.warnings.size() == 1, "zero patrol cap is out of range");
   }
 
   std::filesystem::path FindBundledProfile(std::string_view filename)

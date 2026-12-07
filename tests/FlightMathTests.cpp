@@ -305,6 +305,29 @@ namespace
     Check(patrolActive.keepFlying && patrolActive.huntHostiles, "patrol mode switches to hunting when combat starts");
   }
 
+  void TestPlayerPatrolSlots()
+  {
+    F::PlayerPatrolSlots slots;
+    for (std::uint32_t key = 1u; key <= 5u; ++key) {
+      slots.Observe(key, static_cast<float>(key), true);
+    }
+    Check(slots.HasRoom(6u, 5u, 16u), "sixth player patrol fits");
+    slots.Observe(6u, 20.0f, false);
+    Check(!slots.HasRoom(6u, 6u, 16u) && slots.KeyToRetire() == 5u,
+      "seventh player patrol replaces the oldest waiting one before an older attacker");
+    Check(!slots.HasRoom(7u, 16u, 16u), "overall projectile limit also applies to patrol admission");
+
+    F::PlayerPatrolSlots attacking;
+    attacking.Observe(8u, 15.0f, false);
+    attacking.Observe(7u, 15.0f, false);
+    attacking.Observe(9u, 2.0f, false);
+    Check(attacking.KeyToRetire() == 7u, "oldest attacker is chosen deterministically when none are waiting");
+
+    const F::PlayerPatrolSlots empty;
+    Check(!empty.HasRoom(6u, 16u, 16u) && !empty.KeyToRetire(),
+      "other projectiles filling every slot cannot be retired to admit a patrol");
+  }
+
   void TestPlayerPatrolThenAttack()
   {
     // Given a moving player out of combat, an outward cast returns and circles in the area.
@@ -320,9 +343,11 @@ namespace
 
     float maxHoldingDistance = 0.0f;
     float minHoldingDistance = std::numeric_limits<float>::infinity();
+    float minHoldingHeight = std::numeric_limits<float>::infinity();
+    float maxHoldingHeight = 0.0f;
     for (int frame = 0; frame < 20 * 60; ++frame) {
       const F::Vec3 player{ 60.0f * static_cast<float>(frame) * dt, 0.0f, 0.0f };
-      const auto patrolPoint = F::ComputePlayerPatrolPoint(position, player);
+      const auto patrolPoint = F::ComputePlayerPatrolPoint(position, player, true);
       const auto step = controller.Step(dt, position, velocity, patrolPoint, params,
         std::nullopt, false, false, false, peaceful.keepFlying);
       velocity = step.velocity;
@@ -331,11 +356,19 @@ namespace
         const float distance = F::Distance(position, player);
         maxHoldingDistance = std::max(maxHoldingDistance, distance);
         minHoldingDistance = std::min(minHoldingDistance, distance);
+        const float height = position.z - player.z;
+        minHoldingHeight = std::min(minHoldingHeight, height);
+        maxHoldingHeight = std::max(maxHoldingHeight, height);
       }
     }
 
     Check(maxHoldingDistance < 1600.0f && minHoldingDistance > 400.0f,
       "peaceful patrol holds an orbit around the moving player");
+    Check(minHoldingHeight > 500.0f && maxHoldingHeight < 620.0f,
+      "outdoor patrol climbs and holds close to 560 units above the player");
+    const F::Vec3 indoorPlayer{ 1200.0f, 0.0f, 300.0f };
+    Check(Near(F::ComputePlayerPatrolPoint(position, indoorPlayer, false).z, indoorPlayer.z + 160.0f),
+      "indoor patrol stays at the lower height relative to the player");
     Check(controller.Phase() == F::FlightPhase::Homing && controller.TimeWithoutTarget() > params.maxFlightTime,
       "peaceful patrol survives both timeouts without treating the player as a target");
 
@@ -350,7 +383,7 @@ namespace
       "a distant combat target interrupts a long patrol and starts the attack turn");
 
     // Once combat and targeting end, the same projectile can return to patrol.
-    const auto point = F::ComputePlayerPatrolPoint(position, { 1200.0f, 0.0f, 0.0f });
+    const auto point = F::ComputePlayerPatrolPoint(position, { 1200.0f, 0.0f, 0.0f }, true);
     const auto resumed = controller.Step(dt, position, attack.velocity, point, params,
       std::nullopt, false, false, false, peaceful.keepFlying);
     Check(!resumed.Finished() && controller.TimeWithoutTarget() > 0.0f,
@@ -828,6 +861,7 @@ int main()
   TestPlayerCombatFlightTimeouts();
   TestExtendedFlightRange();
   TestPlayerFlightModes();
+  TestPlayerPatrolSlots();
   TestPlayerPatrolThenAttack();
   TestMeleeManeuveringAndEarlyBreakout();
   TestFireTrailDistanceCadence();

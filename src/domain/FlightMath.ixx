@@ -144,15 +144,18 @@ export namespace Firebird::Flight
     return samplePosition;
   }
 
-  inline Vec3 ComputePlayerPatrolPoint(const Vec3& projectilePosition, const Vec3& playerPosition) noexcept
+  inline Vec3 ComputePlayerPatrolPoint(
+    const Vec3& projectilePosition, const Vec3& playerPosition, bool outdoors) noexcept
   {
     constexpr float kOrbitRadius = 1000.0f;
-    constexpr float kSearchHeight = 160.0f;
+    constexpr float kOutdoorHeight = 560.0f;
+    constexpr float kIndoorHeight = 160.0f;
     const Vec3 fromPlayer{ projectilePosition.x - playerPosition.x, projectilePosition.y - playerPosition.y, 0.0f };
     const auto radial = fromPlayer.Normalized().value_or(Vec3{ 0.0f, 1.0f, 0.0f });
     // Lead the current bearing by 45 degrees so the projectile keeps circling.
     constexpr float diagonal = kOrbitRadius * std::numbers::sqrt2_v<float> / 2.0f;
-    return playerPosition + Vec3{ (radial.x - radial.y) * diagonal, (radial.x + radial.y) * diagonal, kSearchHeight };
+    const float height = outdoors ? kOutdoorHeight : kIndoorHeight;
+    return playerPosition + Vec3{ (radial.x - radial.y) * diagonal, (radial.x + radial.y) * diagonal, height };
   }
 
   // Rotates unit vector `current` toward unit vector `desired` by at most `maxTurnRad`.
@@ -226,6 +229,54 @@ export namespace Firebird::Flight
     const bool hunt = inCombat && mode != PlayerFlightMode::Timed;
     return { mode == PlayerFlightMode::Patrol || hunt, hunt };
   }
+
+  class PlayerPatrolSlots
+  {
+  public:
+    void Observe(std::uint32_t key, float age, bool waiting) noexcept
+    {
+      ++count_;
+      const Patrol candidate{ key, age, waiting };
+      if (!nextToRetire_ || RetiresBefore(candidate, *nextToRetire_)) {
+        nextToRetire_ = candidate;
+      }
+    }
+
+    [[nodiscard]] bool HasRoom(std::size_t maxPatrols, std::size_t total, std::size_t maxTotal) const noexcept
+    {
+      return count_ < maxPatrols && total < maxTotal;
+    }
+
+    [[nodiscard]] std::optional<std::uint32_t> KeyToRetire() const noexcept
+    {
+      if (nextToRetire_) {
+        return nextToRetire_->key;
+      }
+      return std::nullopt;
+    }
+
+  private:
+    struct Patrol
+    {
+      std::uint32_t key{};
+      float         age{};
+      bool          waiting{};
+    };
+
+    static bool RetiresBefore(const Patrol& candidate, const Patrol& current) noexcept
+    {
+      if (candidate.waiting != current.waiting) {
+        return candidate.waiting;
+      }
+      if (candidate.age != current.age) {
+        return candidate.age > current.age;
+      }
+      return candidate.key < current.key;
+    }
+
+    std::size_t           count_{};
+    std::optional<Patrol> nextToRetire_{};
+  };
 
   struct FlightParams
   {

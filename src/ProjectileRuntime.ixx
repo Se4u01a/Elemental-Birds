@@ -36,17 +36,13 @@ export namespace Firebird
     void Reset()
     {
       for (auto& [_, bird] : birds_) {
-        if (bird.extendedRange.HasExtension()) {
-          const auto ref = bird.projectileHandle.get();
-          if (auto* projectile = ref ? ref->AsProjectile() : nullptr) {
-            bird.extendedRange.Restore(projectile->GetProjectileRuntimeData().range);
-          }
-        }
+        RestoreProjectileRange(bird);
       }
       birds_.clear();
       pendingDrops_.clear();
       pendingKills_.clear();
       frameProjectiles_.clear();
+      reportedPatrolCapacity_ = false;
     }
 
     void UpdateFrame(float delta, double gameTime, Silhouettes::SilhouettePoolManager& silhouettes,
@@ -146,6 +142,15 @@ export namespace Firebird
       const auto& flightCfg = profile->config.flight;
       const auto shooterRef = bird.shooterHandle.get();
       auto* caster = shooterRef ? shooterRef->As<RE::Actor>() : nullptr;
+      const bool wantsPatrolSlot = IsPlayerPatrol(caster, flightCfg.playerFlightMode);
+      if (wantsPatrolSlot && !bird.hasPlayerPatrolSlot && !MakeRoomForPlayerPatrol(bird.shooterHandle, true)) {
+        bird.extendedRange.Restore(runtime.range);
+        pendingKills_.push_back(bird.projectileHandle);
+        birds_.erase(it);
+        return;
+      }
+      bird.hasPlayerPatrolSlot = wantsPatrolSlot;
+
       const auto playerFlight = GetPlayerFlightBehavior(*projectile, caster, flightCfg.playerFlightMode);
       if (playerFlight.keepFlying) {
         bird.extendedRange.Maintain(runtime.range, runtime.distanceMoved);
@@ -200,7 +205,8 @@ export namespace Firebird
       }
       if (patrolling) {
         const auto playerPos = caster->GetPosition();
-        bird.patrolPoint = Flight::ComputePlayerPatrolPoint(currentPos, { playerPos.x, playerPos.y, playerPos.z });
+        bird.patrolPoint = Flight::ComputePlayerPatrolPoint(
+          currentPos, { playerPos.x, playerPos.y, playerPos.z }, IsOutdoors(*caster));
       } else {
         bird.patrolPoint.reset();
       }
@@ -359,7 +365,7 @@ export namespace Firebird
           continue;
         }
 #ifdef FIREBIRD_DIAGNOSTICS
-        logger::debug("Firebird: cleanly killing expired projectile {:08X}", handle.native_handle());
+        logger::debug("Firebird: finishing queued projectile {:08X}", handle.native_handle());
 #endif
         proj->Kill();
       }
@@ -436,11 +442,12 @@ export namespace Firebird
             bird.navTargetFormId = 0;
             bird.navState.Reset();
           }
+          const bool highPatrol = bird.patrolPoint && shooter && IsOutdoors(*shooter);
           const auto nav = bird.patrolPoint
             ? ObstacleAvoidance::UpdateBirdNavigation(
                 proj, shooter, nullptr, birdPos, birdDir, speed, profile->config.flight.turnRateDegPerSec,
                 *bird.patrolPoint, *bird.patrolPoint, avoidCfg, bird.navState, delta,
-                false, &bird.groundSkimLatched)
+                false, highPatrol ? nullptr : &bird.groundSkimLatched)
             : ObstacleAvoidance::UpdateGroundClearanceOnly(
                 proj, shooter, birdPos, birdDir, speed, avoidCfg, bird.navState, delta,
                 bird.skyCast, &bird.groundSkimLatched);
@@ -666,11 +673,67 @@ export namespace Firebird
       bool                        groundSkimLatched{ false };
       bool                        skyCast{ false };
       bool                        huntingForPlayer{ false };
+      bool                        hasPlayerPatrolSlot{ false };
     };
 
     static bool IsProjectileFinished(const RE::Projectile::PROJECTILE_RUNTIME_DATA& runtime) noexcept
     {
       return runtime.flags.any(RE::Projectile::Flags::kProcessedImpacts, RE::Projectile::Flags::kDestroyed);
+    }
+
+    static bool IsPlayerPatrol(const RE::Actor* caster, Flight::PlayerFlightMode mode) noexcept
+    {
+      return mode == Flight::PlayerFlightMode::Patrol && caster && caster->IsPlayerRef();
+    }
+
+    static bool IsOutdoors(const RE::TESObjectREFR& ref)
+    {
+      const auto* cell = ref.GetParentCell();
+      return cell && cell->IsExteriorCell();
+    }
+
+    static void RestoreProjectileRange(ActiveBird& bird)
+    {
+      if (bird.extendedRange.HasExtension()) {
+        const auto ref = bird.projectileHandle.get();
+        if (auto* projectile = ref ? ref->AsProjectile() : nullptr) {
+          bird.extendedRange.Restore(projectile->GetProjectileRuntimeData().range);
+        }
+      }
+    }
+
+    bool MakeRoomForPlayerPatrol(const RE::ObjectRefHandle& shooter, bool alreadyTracked = false)
+    {
+      const auto& limits = settings_.Limits();
+      while (true) {
+        Flight::PlayerPatrolSlots slots;
+        for (const auto& [key, tracked] : birds_) {
+          if (tracked.hasPlayerPatrolSlot && tracked.shooterHandle == shooter) {
+            slots.Observe(key, tracked.controller.Elapsed(), tracked.patrolPoint.has_value());
+          }
+        }
+
+        const auto otherProjectiles = birds_.size() - (alreadyTracked ? 1u : 0u);
+        if (slots.HasRoom(limits.maxPlayerPatrols, otherProjectiles, limits.maxActiveBirds)) {
+          return true;
+        }
+        if (!reportedPatrolCapacity_) {
+          logger::info(
+            "Firebird: player patrol admission reached capacity (MaxPlayerPatrols={}, MaxActiveBirds={})",
+            limits.maxPlayerPatrols,
+            limits.maxActiveBirds);
+          reportedPatrolCapacity_ = true;
+        }
+        const auto retireKey = slots.KeyToRetire();
+        if (!retireKey) {
+          return false;
+        }
+
+        const auto patrol = birds_.find(*retireKey);
+        RestoreProjectileRange(patrol->second);
+        pendingKills_.push_back(patrol->second.projectileHandle);
+        birds_.erase(patrol);
+      }
     }
 
     static Flight::PlayerFlightBehavior GetPlayerFlightBehavior(
@@ -783,10 +846,6 @@ export namespace Firebird
       RE::ObjectRefHandle            handle,
       std::optional<RE::ActorHandle>& playerCombatTarget)
     {
-      if (birds_.size() >= settings_.Limits().maxActiveBirds) {
-        return;
-      }
-
       const auto* base = projectile->GetProjectileBase();
       if (!base) {
         return;
@@ -798,13 +857,18 @@ export namespace Firebird
       }
 
       const auto& runtime = projectile->GetProjectileRuntimeData();
-      if (IsProjectileFinished(runtime)) {
+      if (IsProjectileFinished(runtime) || std::ranges::find(pendingKills_, handle) != pendingKills_.end()) {
         return;
       }
 
       const auto shooterRef = runtime.shooter.get();
       auto* caster = shooterRef ? shooterRef->As<RE::Actor>() : nullptr;
       if (!Targeting::CasterMatchesFilter(caster, profile->config.casterFilter)) {
+        return;
+      }
+
+      const bool wantsPatrolSlot = IsPlayerPatrol(caster, profile->config.flight.playerFlightMode);
+      if (!wantsPatrolSlot && birds_.size() >= settings_.Limits().maxActiveBirds) {
         return;
       }
 
@@ -844,6 +908,11 @@ export namespace Firebird
       if (init.Finished()) {
         return;
       }
+      if (wantsPatrolSlot && !MakeRoomForPlayerPatrol(bird.shooterHandle)) {
+        pendingKills_.push_back(handle);
+        return;
+      }
+      bird.hasPlayerPatrolSlot = wantsPatrolSlot;
 
       bird.lastPitch = init.angles.pitch;
       bird.lastYaw = init.angles.yaw;
@@ -927,5 +996,6 @@ export namespace Firebird
     std::vector<RE::ProjectileHandle>             frameProjectiles_;
     std::array<Flight::ProjectileMode, Flight::kMaxActiveBirds> projectileModes_{};
     bool                                          operational_{ false };
+    bool                                          reportedPatrolCapacity_{ false };
   };
 }
