@@ -237,6 +237,16 @@ export namespace Firebird::SettingsMenu
         "%.0f",
         changed);
 
+      if (g_menu.api.Checkbox(
+            Loc(ru, "Продолжать полет в бою##continueInPlayerCombat", "Keep Flying in Player Combat##continueInPlayerCombat"),
+            &cfg.flight.continueInPlayerCombat)) {
+        changed = true;
+      }
+      Tooltip(
+        ru,
+        "Пока игрок в бою, таймеры полета приостановлены. Если рядом со снарядом цели нет, он ищет ближайшего врага в том же радиусе от игрока.",
+        "Flight timeouts are suspended during player combat. If no target is near the projectile, it searches the same radius around the player for the nearest hostile.");
+
       DrawSliderFloat(
         ru,
         "Исчезновение без цели (с)##noTargetTimeout",

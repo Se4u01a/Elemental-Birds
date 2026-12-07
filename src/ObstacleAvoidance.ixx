@@ -600,7 +600,7 @@ export namespace Firebird::ObstacleAvoidance
     return { std::nullopt, false, false };
   }
 
-  // Evaluates two-layer obstacle avoidance + configured cruise altitude for a homing Firebird projectile.
+  // A combat search point can use local obstacle avoidance without an actor or a terminal dive.
   // Must run strictly on the main thread from FrameUpdate (outside Havok physics step).
   inline NavigationResult UpdateBirdNavigation(
     RE::Projectile*                    projectile,
@@ -618,7 +618,7 @@ export namespace Firebird::ObstacleAvoidance
     bool                               skyCast = false,
     bool*                              ioGroundSkimLatched = nullptr)
   {
-    if (!params.enabled || !projectile || !target) {
+    if (!params.enabled || !projectile) {
       return {};
     }
 
@@ -684,12 +684,12 @@ export namespace Firebird::ObstacleAvoidance
     if (hasDirectLos) {
       state.ClearPath();
       activeWaypoint.reset();
-      if (distToTarget <= params.diveDistance) {
+      if (target && distToTarget <= params.diveDistance) {
         state.activelyAvoiding = false;
         state.hasCachedSteer = false;
         return { std::nullopt, false };
       }
-    } else if (params.navmeshEnabled && state.repathCooldown <= 0.0f) {
+    } else if (target && params.navmeshEnabled && state.repathCooldown <= 0.0f) {
       // 2. Target is behind a wall/corner: compute/refresh Clairvoyance BSNavmesh A* + Funnel corridor path.
       state.repathCooldown = params.navmeshRepathInterval;
       auto* targetCell = target->GetParentCell();
@@ -814,8 +814,8 @@ export namespace Firebird::ObstacleAvoidance
       state,
       params.probeInterval,
       groundAltitude,
-      distToTarget,
-      hasDirectLos,
+      target ? distToTarget : std::numeric_limits<float>::infinity(),
+      target && hasDirectLos,
       birdSpeed,
       turnRateDegPerSec,
       vaultProbe,

@@ -144,6 +144,17 @@ export namespace Firebird::Flight
     return samplePosition;
   }
 
+  inline Vec3 ComputeCombatSearchPoint(const Vec3& projectilePosition, const Vec3& playerPosition) noexcept
+  {
+    constexpr float kOrbitRadius = 1000.0f;
+    constexpr float kSearchHeight = 160.0f;
+    const Vec3 fromPlayer{ projectilePosition.x - playerPosition.x, projectilePosition.y - playerPosition.y, 0.0f };
+    const auto radial = fromPlayer.Normalized().value_or(Vec3{ 0.0f, 1.0f, 0.0f });
+    // Lead the current bearing by 45 degrees so the projectile keeps circling.
+    constexpr float diagonal = kOrbitRadius * std::numbers::sqrt2_v<float> / 2.0f;
+    return playerPosition + Vec3{ (radial.x - radial.y) * diagonal, (radial.x + radial.y) * diagonal, kSearchHeight };
+  }
+
   // Rotates unit vector `current` toward unit vector `desired` by at most `maxTurnRad`.
   inline Vec3 RotateDirectionTowards(const Vec3& current, const Vec3& desired, float maxTurnRad) noexcept
   {
@@ -211,6 +222,7 @@ export namespace Firebird::Flight
     float meleeEngageDistance{ 260.0f };
     float meleeTurnMultiplier{ 1.60f };
     float meleeMinSpeed{ 620.0f };
+    bool  continueInPlayerCombat{ false };
   };
 
   struct FlightStepResult
@@ -292,7 +304,8 @@ export namespace Firebird::Flight
       std::optional<float>       trueTargetDistance = std::nullopt,
       std::optional<bool>        hasLockedTargetOverride = std::nullopt,
       bool                       allowSteerInLaunch = false,
-      bool                       urgentAvoidance = false) noexcept
+      bool                       urgentAvoidance = false,
+      bool                       suspendTimeouts = false) noexcept
     {
       if (phase_ == FlightPhase::Finished) {
         return FlightStepResult{
@@ -332,7 +345,7 @@ export namespace Firebird::Flight
       }
 
       elapsed_ += deltaSeconds;
-      if (params.maxFlightTime > 0.0f && elapsed_ >= params.maxFlightTime) {
+      if (!suspendTimeouts && params.maxFlightTime > 0.0f && elapsed_ >= params.maxFlightTime) {
         phase_ = FlightPhase::Finished;
         const auto angles = AnglesFromDirection(*currentDir, lastYaw_);
         return FlightStepResult{
@@ -354,7 +367,7 @@ export namespace Firebird::Flight
         timeWithoutTarget_ = 0.0f;
       } else {
         timeWithoutTarget_ += deltaSeconds;
-        if (params.noTargetTimeout > 0.0f && timeWithoutTarget_ >= params.noTargetTimeout) {
+        if (!suspendTimeouts && params.noTargetTimeout > 0.0f && timeWithoutTarget_ >= params.noTargetTimeout) {
           phase_ = FlightPhase::Finished;
           const auto angles = AnglesFromDirection(*currentDir, lastYaw_);
           return FlightStepResult{
@@ -523,6 +536,40 @@ export namespace Firebird::Flight
     float       timeWithoutTarget_{};
     float       lastYaw_{};
     bool        launchedWithDelay_{ false };
+  };
+
+  class CombatFlightRange
+  {
+  public:
+    void Maintain(float& range, float distanceMoved) noexcept
+    {
+      constexpr float kRefreshMargin = 4096.0f;
+      constexpr float kRangeReserve = 12000.0f;
+      if (!(range > 0.0f) || !std::isfinite(range) || !std::isfinite(distanceMoved) ||
+          range - distanceMoved >= kRefreshMargin) {
+        return;
+      }
+
+      if (!originalRange_ || range != extendedRange_) {
+        originalRange_ = range;
+      }
+      extendedRange_ = distanceMoved + kRangeReserve;
+      range = extendedRange_;
+    }
+
+    void Restore(float& range) noexcept
+    {
+      if (originalRange_ && range == extendedRange_) {
+        range = *originalRange_;
+      }
+      originalRange_.reset();
+    }
+
+    [[nodiscard]] bool HasExtension() const noexcept { return originalRange_.has_value(); }
+
+  private:
+    std::optional<float> originalRange_{};
+    float                extendedRange_{};
   };
 
   enum class RotationAxis : std::uint8_t

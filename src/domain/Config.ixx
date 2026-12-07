@@ -822,6 +822,8 @@ export namespace Firebird::Config
         if (!maxFlight) return std::unexpected(maxFlight.error());
         auto noTargetTimeout = detail::ReadFloat(*flightObj, "noTargetTimeout", profile.flight.noTargetTimeout, 0.0f, 60.0f);
         if (!noTargetTimeout) return std::unexpected(noTargetTimeout.error());
+        auto continueInPlayerCombat = detail::ReadBool(*flightObj, "continueInPlayerCombat", profile.flight.continueInPlayerCombat);
+        if (!continueInPlayerCombat) return std::unexpected(continueInPlayerCombat.error());
         auto searchRadius = detail::ReadFloat(*flightObj, "searchRadius", profile.flight.searchRadius, 50.0f, 20000.0f);
         if (!searchRadius) return std::unexpected(searchRadius.error());
         auto turnRate = detail::ReadFloat(*flightObj, "turnRateDegPerSec", profile.flight.turnRateDegPerSec, 0.0f, 1440.0f);
@@ -854,6 +856,7 @@ export namespace Firebird::Config
         profile.flight.launchPitchOffsetDeg = *launchPitch;
         profile.flight.maxFlightTime = *maxFlight;
         profile.flight.noTargetTimeout = *noTargetTimeout;
+        profile.flight.continueInPlayerCombat = *continueInPlayerCombat;
         profile.flight.searchRadius = *searchRadius;
         profile.flight.turnRateDegPerSec = *turnRate;
         profile.flight.accelerateToSpeed = *accelSpeed;
@@ -1144,6 +1147,7 @@ export namespace Firebird::Config
       out += "        \"launchPitchOffsetDeg\": " + detail::FormatFloat(p.flight.launchPitchOffsetDeg) + ",\n";
       out += "        \"maxFlightTime\": " + detail::FormatFloat(p.flight.maxFlightTime) + ",\n";
       out += "        \"noTargetTimeout\": " + detail::FormatFloat(p.flight.noTargetTimeout) + ",\n";
+      out += std::string("        \"continueInPlayerCombat\": ") + (p.flight.continueInPlayerCombat ? "true" : "false") + ",\n";
       out += "        \"targetMode\": " + detail::EscapeJsonString(detail::TargetModeToString(p.targetMode)) + ",\n";
       out += "        \"searchRadius\": " + detail::FormatFloat(p.flight.searchRadius) + ",\n";
       out += "        \"turnRateDegPerSec\": " + detail::FormatFloat(p.flight.turnRateDegPerSec) + ",\n";

@@ -235,6 +235,95 @@ namespace
     Check(!s2.Finished(), "survives past 3.0s total flight time after target lock reset");
   }
 
+  void TestPlayerCombatFlightTimeouts()
+  {
+    F::FlightParams params{};
+    params.launchDelay = 0.0f;
+    constexpr F::Vec3 position{};
+    constexpr F::Vec3 velocity{ 0.0f, 1400.0f, 0.0f };
+    F::FlightController controller;
+    controller.Initialize(velocity, params);
+
+    // The local and player-centered searches can both be empty past both flight limits.
+    const auto waiting = controller.Step(4.0f, position, velocity, std::nullopt, params,
+      std::nullopt, false, false, false, true);
+    Check(!waiting.Finished() && controller.TimeWithoutTarget() > params.noTargetTimeout,
+      "player combat keeps an untargeted projectile past the no-target timeout");
+    const auto extended = controller.Step(5.0f, position, velocity, std::nullopt, params,
+      std::nullopt, false, false, false, true);
+    Check(!extended.Finished() && controller.Elapsed() > params.maxFlightTime,
+      "player combat keeps an untargeted projectile past the flight time limit");
+
+    // A fallback enemy farther than searchRadius from the bird is still a real homing target.
+    const F::Vec3 remoteTarget{ params.searchRadius + 500.0f, 0.0f, 0.0f };
+    const auto attacking = controller.Step(0.1f, position, velocity, remoteTarget, params,
+      remoteTarget.Length(), true, false, false, true);
+    Check(!attacking.Finished() && attacking.direction.x > 0.0f && Near(controller.TimeWithoutTarget(), 0.0f),
+      "late player-centered lock turns the projectile and clears time without a target");
+    const auto ended = controller.Step(0.1f, position, attacking.velocity, remoteTarget, params);
+    Check(ended.Finished() && ended.finishReason == F::FinishReason::Expired,
+      "elapsed flight time applies once player combat ends");
+
+    controller.Initialize(velocity, params);
+    controller.Step(4.0f, position, velocity, std::nullopt, params, std::nullopt, false, false, false, true);
+    const auto lost = controller.Step(0.1f, position, velocity, std::nullopt, params);
+    Check(lost.Finished() && lost.finishReason == F::FinishReason::NoTargetTimeout,
+      "time without a target applies once player combat ends before the flight limit");
+  }
+
+  void TestCombatFlightRange()
+  {
+    F::CombatFlightRange range;
+    float nativeRange = 12000.0f;
+    range.Maintain(nativeRange, 1000.0f);
+    Check(Near(nativeRange, 12000.0f) && !range.HasExtension(), "combat flight keeps sufficient native range");
+    range.Maintain(nativeRange, 9000.0f);
+    Check(nativeRange > 12000.0f && range.HasExtension(), "combat flight extends range before engine expiration");
+    const float firstExtension = nativeRange;
+    range.Maintain(nativeRange, 19000.0f);
+    Check(nativeRange > firstExtension, "combat flight refreshes the range during a long pursuit");
+    range.Restore(nativeRange);
+    Check(Near(nativeRange, 12000.0f) && !range.HasExtension(), "end of combat or session restores the original range");
+
+    range.Maintain(nativeRange, 9000.0f);
+    nativeRange = 28000.0f;
+    range.Restore(nativeRange);
+    Check(Near(nativeRange, 28000.0f) && !range.HasExtension(), "range restore preserves a newer external value");
+  }
+
+  void TestCombatSearchFlight()
+  {
+    // With no hostile actors, an outward cast comes back to the vicinity of the moving player.
+    constexpr float dt = 1.0f / 60.0f;
+    F::FlightParams params{};
+    params.launchDelay = 0.0f;
+    F::FlightController controller;
+    F::Vec3 position{ 4000.0f, 0.0f, 160.0f };
+    F::Vec3 velocity{ 1400.0f, 0.0f, 0.0f };
+    controller.Initialize(velocity, params);
+
+    float maxHoldingDistance = 0.0f;
+    float minHoldingDistance = std::numeric_limits<float>::infinity();
+    for (int frame = 0; frame < 20 * 60; ++frame) {
+      const F::Vec3 player{ 60.0f * static_cast<float>(frame) * dt, 0.0f, 0.0f };
+      const auto searchPoint = F::ComputeCombatSearchPoint(position, player);
+      const auto step = controller.Step(dt, position, velocity, searchPoint, params,
+        std::nullopt, false, false, false, true);
+      velocity = step.velocity;
+      position = position + velocity * dt;
+      if (frame >= 10 * 60) {
+        const float distance = F::Distance(position, player);
+        maxHoldingDistance = std::max(maxHoldingDistance, distance);
+        minHoldingDistance = std::min(minHoldingDistance, distance);
+      }
+    }
+
+    Check(maxHoldingDistance < 1600.0f && minHoldingDistance > 400.0f,
+      "targetless combat flight holds a safe orbit around the moving player");
+    Check(controller.Phase() == F::FlightPhase::Homing && controller.TimeWithoutTarget() > params.maxFlightTime,
+      "a search point keeps the flight active without marking the player as a locked target");
+  }
+
   void TestMeleeManeuveringAndEarlyBreakout()
   {
     // Given a melee target 120 units away at 90 degrees off-axis
@@ -690,6 +779,9 @@ int main()
   TestTurnRateClampingAndOppositeTarget();
   TestAccelerationAndTermination();
   TestNoTargetTimeout();
+  TestPlayerCombatFlightTimeouts();
+  TestCombatFlightRange();
+  TestCombatSearchFlight();
   TestMeleeManeuveringAndEarlyBreakout();
   TestFireTrailDistanceCadence();
   TestFireTrailPlacementAlongTurn();

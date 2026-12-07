@@ -269,6 +269,7 @@ namespace
     orig.casterFilter = Cfg::CasterFilter::Player;
     orig.targetMode = Cfg::TargetMode::Nearest;
     orig.flight.noTargetTimeout = 2.75f;
+    orig.flight.continueInPlayerCombat = true;
     orig.flight.meleeEngageDistance = 400.0f;
     orig.flight.meleeTurnMultiplier = 3.1f;
     orig.flight.meleeMinSpeed = 580.0f;
@@ -316,6 +317,8 @@ namespace
       Check(Near(p.flight.noTargetTimeout, 2.75f) && Near(p.flight.meleeEngageDistance, 400.0f) &&
               Near(p.flight.meleeTurnMultiplier, 3.1f) && Near(p.flight.meleeMinSpeed, 580.0f),
         "round-trip preserves flight tuning");
+      Check(p.flight.continueInPlayerCombat && !(*reparsed)[1].flight.continueInPlayerCombat,
+        "round-trip preserves each profile's player combat flight setting");
       Check(p.fireTrail.enabled && p.fireTrail.spell == orig.fireTrail.spell && p.fireTrail.maxDrops == 0u,
         "round-trip preserves unlimited fireTrail (maxDrops=0)");
       Check(p.ghostTrail.enabled &&
@@ -367,6 +370,8 @@ namespace
     // Out-of-range searchRadius
     Check(!Cfg::ParseProfilesJson(R"({"projectiles":[{"projectile":"A.esp|0x800","flight":{"searchRadius":1.0}}]})").has_value(),
       "rejects out-of-range searchRadius");
+    Check(!Cfg::ParseProfilesJson(R"({"projectiles":[{"projectile":"A.esp|0x800","flight":{"continueInPlayerCombat":"true"}}]})").has_value(),
+      "rejects a non-boolean player combat flight setting");
 
     // Out-of-range noTargetTimeout and meleeTurnMultiplier
     Check(!Cfg::ParseProfilesJson(R"({"projectiles":[{"projectile":"A.esp|0x800","flight":{"noTargetTimeout":-1.0}}]})").has_value(),
@@ -533,6 +538,7 @@ namespace
               fire.startIntensity >= (*parsed)[2].ghostTrail.gradient.startIntensity,
         "Firebird echoes start bright amber and cool to transparent embers");
       for (const auto& prof : *parsed) {
+        Check(prof.flight.continueInPlayerCombat, "all 3 elemental birds keep flying during player combat");
         Check(prof.ghostTrail.enabled && prof.ghostTrail.mode == Firebird::Coverage::GhostTrailMode::SmoothPhantom &&
                 prof.ghostTrail.phantomCount == 3u,
           "all 3 elemental birds default to SmoothPhantom (3 echoes)");
@@ -575,6 +581,7 @@ namespace
     Check(drake.projectile == Cfg::FormSpec{ "FirebirdSpell.esp", 0x890u } &&
             drake.targetMode == Cfg::TargetMode::NearestHostile && drake.avoidance.enabled,
       "Ember Drake uses its own homing missile and obstacle avoidance");
+    Check(!drake.flight.continueInPlayerCombat, "legacy profiles default to ordinary flight timeouts");
     Check(drake.fireTrail.enabled && drake.fireTrail.spell == Cfg::FormSpec{ "FirebirdSpell.esp", 0x810u } &&
             drake.ghostTrail.enabled,
       "Ember Drake uses the existing Firebird flame trail and silhouette trail");

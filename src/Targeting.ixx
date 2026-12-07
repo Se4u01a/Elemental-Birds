@@ -46,11 +46,9 @@ export namespace Firebird::Targeting
   }
 
   inline bool IsValidTarget(
-    RE::Actor*          candidate,
-    RE::Actor*          caster,
-    Config::TargetMode  mode,
-    const RE::NiPoint3& origin,
-    float               searchRadiusSq)
+    RE::Actor*         candidate,
+    RE::Actor*         caster,
+    Config::TargetMode mode)
   {
     if (!candidate || candidate->IsDisabled() || candidate->IsDeleted() || candidate->IsDead()) {
       return false;
@@ -61,13 +59,35 @@ export namespace Firebird::Targeting
     if (!candidate->Get3D(false)) {
       return false;
     }
-    if (origin.GetSquaredDistance(candidate->GetPosition()) > searchRadiusSq) {
-      return false;
-    }
     if (mode == Config::TargetMode::NearestHostile) {
       return IsHostileRelation(candidate, caster);
     }
     return true;
+  }
+
+  inline bool IsValidTarget(
+    RE::Actor*          candidate,
+    RE::Actor*          caster,
+    Config::TargetMode  mode,
+    const RE::NiPoint3& origin,
+    float               searchRadiusSq)
+  {
+    return candidate && origin.GetSquaredDistance(candidate->GetPosition()) <= searchRadiusSq &&
+      IsValidTarget(candidate, caster, mode);
+  }
+
+  inline bool SharesLoadedArea(const RE::TESObjectREFR& first, const RE::TESObjectREFR& second)
+  {
+    const auto* firstCell = first.GetParentCell();
+    const auto* secondCell = second.GetParentCell();
+    if (!firstCell || !secondCell) {
+      return false;
+    }
+    if (firstCell == secondCell) {
+      return true;
+    }
+    const auto* world = first.GetWorldspace();
+    return world && world == second.GetWorldspace();
   }
 
   inline Flight::Vec3 ComputeAimPoint(RE::Actor* target)
@@ -168,5 +188,40 @@ export namespace Firebird::Targeting
     });
 
     return bestTarget ? bestTarget->GetHandle() : RE::ActorHandle{};
+  }
+
+  inline RE::ActorHandle FindNearestHostileNearPlayer(
+    const RE::Projectile& projectile,
+    RE::Actor&           player,
+    float                searchRadius)
+  {
+    auto* tes = RE::TES::GetSingleton();
+    if (!tes || searchRadius <= 0.0f) {
+      return {};
+    }
+
+    const auto origin = player.GetPosition();
+    auto closestDistanceSq = searchRadius * searchRadius;
+    RE::Actor* closest = nullptr;
+    tes->ForEachReferenceInRange(&player, searchRadius, [&](RE::TESObjectREFR* ref) {
+      if (!ref || ref->GetFormType() != RE::FormType::ActorCharacter) {
+        return RE::BSContainer::ForEachResult::kContinue;
+      }
+
+      auto* actor = ref->As<RE::Actor>();
+      if (!actor) {
+        return RE::BSContainer::ForEachResult::kContinue;
+      }
+      const float distanceSq = origin.GetSquaredDistance(actor->GetPosition());
+      if (distanceSq <= closestDistanceSq &&
+          IsValidTarget(actor, &player, Config::TargetMode::NearestHostile) &&
+          SharesLoadedArea(projectile, *actor)) {
+        closest = actor;
+        closestDistanceSq = distanceSq;
+      }
+      return RE::BSContainer::ForEachResult::kContinue;
+    });
+
+    return closest ? closest->GetHandle() : RE::ActorHandle{};
   }
 }
