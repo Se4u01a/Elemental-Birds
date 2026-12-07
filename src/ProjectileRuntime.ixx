@@ -36,10 +36,10 @@ export namespace Firebird
     void Reset()
     {
       for (auto& [_, bird] : birds_) {
-        if (bird.combatRange.HasExtension()) {
+        if (bird.extendedRange.HasExtension()) {
           const auto ref = bird.projectileHandle.get();
           if (auto* projectile = ref ? ref->AsProjectile() : nullptr) {
-            bird.combatRange.Restore(projectile->GetProjectileRuntimeData().range);
+            bird.extendedRange.Restore(projectile->GetProjectileRuntimeData().range);
           }
         }
       }
@@ -93,10 +93,11 @@ export namespace Firebird
       const auto duplicates = std::ranges::unique(frameProjectiles_);
       frameProjectiles_.erase(duplicates.begin(), duplicates.end());
 
+      std::optional<RE::ActorHandle> playerCombatTarget;
       for (const auto& handle : frameProjectiles_) {
         const auto projectile = handle.get();
         if (projectile && projectile->IsMissileProjectile()) {
-          StepProjectile(projectile.get(), handle, delta);
+          StepProjectile(projectile.get(), handle, delta, playerCombatTarget);
         }
       }
     }
@@ -114,21 +115,25 @@ export namespace Firebird
     }
 
   private:
-    void StepProjectile(RE::Projectile* projectile, RE::ObjectRefHandle handle, float delta)
+    void StepProjectile(
+      RE::Projectile*                projectile,
+      RE::ObjectRefHandle            handle,
+      float                          delta,
+      std::optional<RE::ActorHandle>& playerCombatTarget)
     {
       const auto key = handle.native_handle();
       auto& runtime = projectile->GetProjectileRuntimeData();
 
       auto it = birds_.find(key);
       if (it == birds_.end()) {
-        TryTrack(projectile, handle);
+        TryTrack(projectile, handle, playerCombatTarget);
         return;
       }
 
       auto& bird = it->second;
       const auto* profile = settings_.FindProfile(bird.projectileBaseId);
       if (!profile || IsProjectileFinished(runtime)) {
-        bird.combatRange.Restore(runtime.range);
+        bird.extendedRange.Restore(runtime.range);
         birds_.erase(it);
         return;
       }
@@ -141,12 +146,16 @@ export namespace Firebird
       const auto& flightCfg = profile->config.flight;
       const auto shooterRef = bird.shooterHandle.get();
       auto* caster = shooterRef ? shooterRef->As<RE::Actor>() : nullptr;
-      const bool combatFlight = flightCfg.continueInPlayerCombat && caster && caster->IsPlayerRef() &&
-        !caster->IsDead() && caster->IsInCombat() && Targeting::SharesLoadedArea(*projectile, *caster);
-      if (combatFlight) {
-        bird.combatRange.Maintain(runtime.range, runtime.distanceMoved);
+      const auto playerFlight = GetPlayerFlightBehavior(*projectile, caster, flightCfg.playerFlightMode);
+      if (playerFlight.keepFlying) {
+        bird.extendedRange.Maintain(runtime.range, runtime.distanceMoved);
       } else {
-        bird.combatRange.Restore(runtime.range);
+        bird.extendedRange.Restore(runtime.range);
+      }
+
+      if (bird.huntingForPlayer != playerFlight.huntHostiles) {
+        bird.huntingForPlayer = playerFlight.huntHostiles;
+        ClearTarget(bird);
       }
 
       if (bird.targetRescanCooldown > 0.0f && delta > 0.0f) {
@@ -165,15 +174,15 @@ export namespace Firebird
       const bool checkMeleeBreakout =
         bird.controller.Phase() == Flight::FlightPhase::Launch && flightCfg.meleeEngageDistance > 0.0f;
       const bool needsTarget =
-        checkMeleeBreakout ||
+        playerFlight.huntHostiles || checkMeleeBreakout ||
         bird.controller.Phase() == Flight::FlightPhase::Homing ||
         (bird.controller.Phase() == Flight::FlightPhase::Launch &&
          bird.controller.Elapsed() + std::max(0.0f, delta) >= flightCfg.launchDelay);
 
       if (needsTarget) {
-        aimPoint = ResolveOrAcquireAimPoint(projectile, caster, bird, *profile, combatFlight);
-        if (checkMeleeBreakout && aimPoint &&
-            Flight::Distance(currentPos, *aimPoint) <= flightCfg.meleeEngageDistance) {
+        aimPoint = ResolveOrAcquireAimPoint(projectile, caster, bird, *profile, playerCombatTarget);
+        if (aimPoint && (playerFlight.huntHostiles ||
+            (checkMeleeBreakout && Flight::Distance(currentPos, *aimPoint) <= flightCfg.meleeEngageDistance))) {
           bird.controller.EngageHomingEarly();
         }
       }
@@ -182,21 +191,21 @@ export namespace Firebird
       const std::optional<float> trueTargetDist =
         aimPoint ? std::optional<float>(Flight::Distance(currentPos, *aimPoint)) : std::nullopt;
 
-      const bool searchingNearPlayer = combatFlight && needsTarget && !hasLockedTarget;
-      if (searchingNearPlayer != bird.combatSearchPoint.has_value()) {
+      const bool patrolling = playerFlight.keepFlying && needsTarget && !hasLockedTarget;
+      if (patrolling != bird.patrolPoint.has_value()) {
         bird.navState.Reset();
         bird.steeringDir.reset();
         bird.avoidingObstacle = false;
         bird.urgentGroundPullUp = false;
       }
-      if (searchingNearPlayer) {
+      if (patrolling) {
         const auto playerPos = caster->GetPosition();
-        bird.combatSearchPoint = Flight::ComputeCombatSearchPoint(currentPos, { playerPos.x, playerPos.y, playerPos.z });
+        bird.patrolPoint = Flight::ComputePlayerPatrolPoint(currentPos, { playerPos.x, playerPos.y, playerPos.z });
       } else {
-        bird.combatSearchPoint.reset();
+        bird.patrolPoint.reset();
       }
 
-      std::optional<Flight::Vec3> steerAimPoint = aimPoint ? aimPoint : bird.combatSearchPoint;
+      std::optional<Flight::Vec3> steerAimPoint = aimPoint ? aimPoint : bird.patrolPoint;
       bool allowSteerInLaunch = false;
       if (profile->config.avoidance.enabled && bird.steeringDir) {
         if (bird.controller.Phase() == Flight::FlightPhase::Homing) {
@@ -239,9 +248,9 @@ export namespace Firebird
         hasLockedTarget,
         allowSteerInLaunch,
         urgentAvoidance,
-        combatFlight);
+        playerFlight.keepFlying);
       if (step.Finished()) {
-        bird.combatRange.Restore(runtime.range);
+        bird.extendedRange.Restore(runtime.range);
         if (step.finishReason == Flight::FinishReason::NoTargetTimeout ||
             step.finishReason == Flight::FinishReason::Expired) {
           pendingKills_.push_back(bird.projectileHandle);
@@ -267,7 +276,11 @@ export namespace Firebird
       bird.lastPitch = step.angles.pitch;
 
       ApplyMotion(projectile, step.velocity, step.direction, step.angles);
-      QueueFireTrailDrops(bird, *profile, currentPos, step.angles.yaw);
+      if (patrolling && !playerFlight.huntHostiles) {
+        bird.fireTrail.SkipTo(currentPos);
+      } else {
+        QueueFireTrailDrops(bird, *profile, currentPos, step.angles.yaw);
+      }
     }
 
   public:
@@ -423,10 +436,10 @@ export namespace Firebird
             bird.navTargetFormId = 0;
             bird.navState.Reset();
           }
-          const auto nav = bird.combatSearchPoint
+          const auto nav = bird.patrolPoint
             ? ObstacleAvoidance::UpdateBirdNavigation(
                 proj, shooter, nullptr, birdPos, birdDir, speed, profile->config.flight.turnRateDegPerSec,
-                *bird.combatSearchPoint, *bird.combatSearchPoint, avoidCfg, bird.navState, delta,
+                *bird.patrolPoint, *bird.patrolPoint, avoidCfg, bird.navState, delta,
                 false, &bird.groundSkimLatched)
             : ObstacleAvoidance::UpdateGroundClearanceOnly(
                 proj, shooter, birdPos, birdDir, speed, avoidCfg, bird.navState, delta,
@@ -637,13 +650,13 @@ export namespace Firebird
       RE::FormID                  projectileBaseId{};
       RE::FormID                  navTargetFormId{};
       Flight::FlightController    controller{};
-      Flight::CombatFlightRange   combatRange{};
+      Flight::ExtendedFlightRange extendedRange{};
       ProjectileAnimator          animator{};
       Flight::FireTrailTracker    fireTrail{};
       Coverage::GhostCadence      ghostCadence{};
       Navigation::AvoidanceState  navState{};
       std::optional<Flight::Vec3> steeringDir{};
-      std::optional<Flight::Vec3> combatSearchPoint{};
+      std::optional<Flight::Vec3> patrolPoint{};
       float                       targetRescanCooldown{};
       float                       lastPitch{};
       float                       lastYaw{};
@@ -652,12 +665,44 @@ export namespace Firebird
       bool                        urgentGroundPullUp{ false };
       bool                        groundSkimLatched{ false };
       bool                        skyCast{ false };
-      bool                        targetFromPlayer{ false };
+      bool                        huntingForPlayer{ false };
     };
 
     static bool IsProjectileFinished(const RE::Projectile::PROJECTILE_RUNTIME_DATA& runtime) noexcept
     {
       return runtime.flags.any(RE::Projectile::Flags::kProcessedImpacts, RE::Projectile::Flags::kDestroyed);
+    }
+
+    static Flight::PlayerFlightBehavior GetPlayerFlightBehavior(
+      const RE::Projectile& projectile,
+      const RE::Actor*      caster,
+      Flight::PlayerFlightMode mode)
+    {
+      if (mode == Flight::PlayerFlightMode::Timed || !caster || !caster->IsPlayerRef() ||
+          caster->IsDead() || !Targeting::SharesLoadedArea(projectile, *caster)) {
+        return {};
+      }
+      return Flight::EvaluatePlayerFlight(mode, caster->IsInCombat());
+    }
+
+    static RE::ActorHandle GetPlayerCombatTarget(RE::Actor& player, std::optional<RE::ActorHandle>& frameTarget)
+    {
+      // All player casts in this update share the same search over loaded references.
+      if (!frameTarget) {
+        frameTarget = Targeting::FindNearestPlayerCombatTarget(player);
+      }
+      return *frameTarget;
+    }
+
+    static void ClearTarget(ActiveBird& bird)
+    {
+      bird.targetHandle = {};
+      bird.targetRescanCooldown = 0.0f;
+      bird.navTargetFormId = 0;
+      bird.navState.Reset();
+      bird.steeringDir.reset();
+      bird.avoidingObstacle = false;
+      bird.urgentGroundPullUp = false;
     }
 
     static void ApplyMotion(
@@ -733,7 +778,10 @@ export namespace Firebird
       }
     }
 
-    void TryTrack(RE::Projectile* projectile, RE::ObjectRefHandle handle)
+    void TryTrack(
+      RE::Projectile*                projectile,
+      RE::ObjectRefHandle            handle,
+      std::optional<RE::ActorHandle>& playerCombatTarget)
     {
       if (birds_.size() >= settings_.Limits().maxActiveBirds) {
         return;
@@ -778,18 +826,18 @@ export namespace Firebird
         initialVel.Normalized().value_or(Flight::DirectionFromAngles(projectile->data.angle.z, projectile->data.angle.x));
       bird.skyCast = Navigation::IsSkywardCast(launchFwd);
 
-      // Check for an immediate melee enemy at launch: if present, skip launch delay/pitch
-      // offset and engage Homing right away so close-range casts never fly over the enemy's head.
       Flight::FlightParams initParams = profile->config.flight;
-      if (initParams.meleeEngageDistance > 0.0f) {
+      bird.huntingForPlayer = GetPlayerFlightBehavior(*projectile, caster, initParams.playerFlightMode).huntHostiles;
+      if (bird.huntingForPlayer) {
+        bird.targetHandle = GetPlayerCombatTarget(*caster, playerCombatTarget);
+      } else if (initParams.meleeEngageDistance > 0.0f) {
         const float probeRadius = std::min(initParams.searchRadius, initParams.meleeEngageDistance);
-        const auto meleeHandle =
+        bird.targetHandle =
           Targeting::FindTarget(projectile, caster, profile->config.targetMode, probeRadius, launchFwd);
-        if (const auto meleeTarget = meleeHandle.get()) {
-          bird.targetHandle = meleeHandle;
-          initParams.launchDelay = 0.0f;
-          initParams.launchPitchOffsetDeg = 0.0f;
-        }
+      }
+      if (bird.targetHandle) {
+        initParams.launchDelay = 0.0f;
+        initParams.launchPitchOffsetDeg = 0.0f;
       }
 
       const auto init = bird.controller.Initialize(initialVel, initParams);
@@ -810,7 +858,7 @@ export namespace Firebird
       birds_.emplace(handle.native_handle(), std::move(bird));
 #ifdef FIREBIRD_DIAGNOSTICS
       logger::debug(
-        "Firebird: tracking projectile {:08X} (base {:08X}, active={}/{}, meleeLaunch={}, skyCast={})",
+        "Firebird: tracking projectile {:08X} (base {:08X}, active={}/{}, immediateHoming={}, skyCast={})",
         handle.native_handle(),
         base->GetFormID(),
         birds_.size(),
@@ -821,11 +869,11 @@ export namespace Firebird
     }
 
     std::optional<Flight::Vec3> ResolveOrAcquireAimPoint(
-      RE::Projectile*        projectile,
-      RE::Actor*             caster,
-      ActiveBird&            bird,
-      const ResolvedProfile& profile,
-      bool                  combatFlight)
+      RE::Projectile*                projectile,
+      RE::Actor*                     caster,
+      ActiveBird&                    bird,
+      const ResolvedProfile&         profile,
+      std::optional<RE::ActorHandle>& playerCombatTarget)
     {
       const auto origin = projectile->GetPosition();
       const float radius = profile.config.flight.searchRadius;
@@ -834,9 +882,7 @@ export namespace Firebird
 
       if (bird.targetHandle) {
         if (const auto cached = bird.targetHandle.get()) {
-          const bool playerLock = bird.targetFromPlayer && profile.config.flight.continueInPlayerCombat &&
-            caster && caster->IsPlayerRef();
-          const bool valid = playerLock
+          const bool valid = bird.huntingForPlayer
             ? Targeting::IsValidTarget(cached.get(), caster, Config::TargetMode::NearestHostile) &&
                 Targeting::SharesLoadedArea(*projectile, *cached)
             : Targeting::IsValidTarget(cached.get(), caster, mode, origin, radiusSq);
@@ -844,12 +890,7 @@ export namespace Firebird
             return Targeting::ComputeAimPoint(cached.get());
           }
         }
-        bird.targetHandle = {};
-        bird.targetFromPlayer = false;
-        bird.targetRescanCooldown = 0.0f;
-        bird.steeringDir.reset();
-        bird.avoidingObstacle = false;
-        bird.urgentGroundPullUp = false;
+        ClearTarget(bird);
       }
 
       if (bird.targetRescanCooldown > 0.0f) {
@@ -857,18 +898,13 @@ export namespace Firebird
       }
 
       bird.targetRescanCooldown = kTargetRescanIntervalSeconds;
-      const auto& runtime = projectile->GetProjectileRuntimeData();
-      const Flight::Vec3 curVel{
-        runtime.linearVelocity.x,
-        runtime.linearVelocity.y,
-        runtime.linearVelocity.z
-      };
-      const Flight::Vec3 curFwd =
-        curVel.Normalized().value_or(Flight::DirectionFromAngles(bird.lastYaw, bird.lastPitch));
-      bird.targetHandle = Targeting::FindTarget(projectile, caster, mode, radius, curFwd);
-      if (!bird.targetHandle && combatFlight) {
-        bird.targetHandle = Targeting::FindNearestHostileNearPlayer(*projectile, *caster, radius);
-        bird.targetFromPlayer = static_cast<bool>(bird.targetHandle);
+      if (bird.huntingForPlayer) {
+        bird.targetHandle = GetPlayerCombatTarget(*caster, playerCombatTarget);
+      } else {
+        const auto& velocity = projectile->GetProjectileRuntimeData().linearVelocity;
+        const Flight::Vec3 curVel{ velocity.x, velocity.y, velocity.z };
+        const auto curFwd = curVel.Normalized().value_or(Flight::DirectionFromAngles(bird.lastYaw, bird.lastPitch));
+        bird.targetHandle = Targeting::FindTarget(projectile, caster, mode, radius, curFwd);
       }
       if (const auto acquired = bird.targetHandle.get()) {
 #ifdef FIREBIRD_DIAGNOSTICS
@@ -877,7 +913,7 @@ export namespace Firebird
           bird.projectileHandle.native_handle(),
           acquired->GetFormID(),
           acquired->GetName() ? acquired->GetName() : "<unnamed>",
-          bird.targetFromPlayer ? "player-centered" : "projectile-centered");
+          bird.huntingForPlayer ? "player combat" : "projectile-centered");
 #endif
         return Targeting::ComputeAimPoint(acquired.get());
       }

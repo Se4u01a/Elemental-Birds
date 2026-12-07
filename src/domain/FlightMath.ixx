@@ -144,7 +144,7 @@ export namespace Firebird::Flight
     return samplePosition;
   }
 
-  inline Vec3 ComputeCombatSearchPoint(const Vec3& projectilePosition, const Vec3& playerPosition) noexcept
+  inline Vec3 ComputePlayerPatrolPoint(const Vec3& projectilePosition, const Vec3& playerPosition) noexcept
   {
     constexpr float kOrbitRadius = 1000.0f;
     constexpr float kSearchHeight = 160.0f;
@@ -207,6 +207,26 @@ export namespace Firebird::Flight
     InvalidState
   };
 
+  enum class PlayerFlightMode : std::uint8_t
+  {
+    Timed = 0,
+    Combat,
+    Patrol
+  };
+
+  struct PlayerFlightBehavior
+  {
+    bool keepFlying{};
+    bool huntHostiles{};
+  };
+
+  [[nodiscard]] inline constexpr PlayerFlightBehavior EvaluatePlayerFlight(
+    PlayerFlightMode mode, bool inCombat) noexcept
+  {
+    const bool hunt = inCombat && mode != PlayerFlightMode::Timed;
+    return { mode == PlayerFlightMode::Patrol || hunt, hunt };
+  }
+
   struct FlightParams
   {
     float gravityScale{ 0.0f };
@@ -222,7 +242,7 @@ export namespace Firebird::Flight
     float meleeEngageDistance{ 260.0f };
     float meleeTurnMultiplier{ 1.60f };
     float meleeMinSpeed{ 620.0f };
-    bool  continueInPlayerCombat{ false };
+    PlayerFlightMode playerFlightMode{ PlayerFlightMode::Timed };
   };
 
   struct FlightStepResult
@@ -538,7 +558,7 @@ export namespace Firebird::Flight
     bool        launchedWithDelay_{ false };
   };
 
-  class CombatFlightRange
+  class ExtendedFlightRange
   {
   public:
     void Maintain(float& range, float distanceMoved) noexcept
@@ -758,9 +778,14 @@ export namespace Firebird::Flight
   public:
     void Reset(const Vec3& startPosition) noexcept
     {
-      lastPosition_ = startPosition;
-      accumulatedDistance_ = 0.0f;
       dropsEmitted_ = 0;
+      SkipTo(startPosition);
+    }
+
+    void SkipTo(const Vec3& position) noexcept
+    {
+      lastPosition_ = position;
+      accumulatedDistance_ = 0.0f;
       initialized_ = true;
     }
 

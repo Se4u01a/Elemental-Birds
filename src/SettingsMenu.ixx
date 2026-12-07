@@ -229,23 +229,33 @@ export namespace Firebird::SettingsMenu
         ru,
         "Радиус поиска цели (u)##searchRadius",
         "Target Search Radius (u)##searchRadius",
-        "Максимальная дистанция захвата цели в единицах Skyrim (70 u ~= 1 м).",
-        "Maximum target acquisition range in Skyrim units (70 u ~= 1 m).",
+        "Дальность обычного поиска от снаряда в единицах Skyrim (70 u ~= 1 м).",
+        "Range for ordinary projectile-centered searches in Skyrim units (70 u ~= 1 m).",
         cfg.flight.searchRadius,
         50.0f,
         20000.0f,
         "%.0f",
         changed);
 
-      if (g_menu.api.Checkbox(
-            Loc(ru, "Продолжать полет в бою##continueInPlayerCombat", "Keep Flying in Player Combat##continueInPlayerCombat"),
-            &cfg.flight.continueInPlayerCombat)) {
-        changed = true;
+      {
+        const char* modeItemsRu[] = { "По таймеру", "Продолжать в бою", "Патруль возле игрока" };
+        const char* modeItemsEn[] = { "Timed", "Continue in Combat", "Patrol Around Player" };
+        int modeIdx = static_cast<int>(cfg.flight.playerFlightMode);
+        g_menu.api.SetNextItemWidth(280.0f);
+        if (g_menu.api.Combo(
+              Loc(ru, "Полет снаряда игрока##playerFlightMode", "Player Projectile Flight##playerFlightMode"),
+              &modeIdx,
+              ru ? modeItemsRu : modeItemsEn,
+              3,
+              -1)) {
+          cfg.flight.playerFlightMode = static_cast<Flight::PlayerFlightMode>(std::clamp(modeIdx, 0, 2));
+          changed = true;
+        }
+        Tooltip(
+          ru,
+          "Патруль позволяет ждать возле игрока вне боя. В обоих режимах длительного полета снаряд в бою атакует ближайшего к игроку врага в загруженной области.",
+          "Patrol allows the projectile to wait around the player outside combat. In both extended modes, it attacks the nearest hostile to the player in the loaded area during combat.");
       }
-      Tooltip(
-        ru,
-        "Пока игрок в бою, таймеры полета приостановлены. Если рядом со снарядом цели нет, он ищет ближайшего врага в том же радиусе от игрока.",
-        "Flight timeouts are suspended during player combat. If no target is near the projectile, it searches the same radius around the player for the nearest hostile.");
 
       DrawSliderFloat(
         ru,

@@ -600,7 +600,7 @@ export namespace Firebird::ObstacleAvoidance
     return { std::nullopt, false, false };
   }
 
-  // A combat search point can use local obstacle avoidance without an actor or a terminal dive.
+  // A patrol point can use local obstacle avoidance without an actor or a terminal dive.
   // Must run strictly on the main thread from FrameUpdate (outside Havok physics step).
   inline NavigationResult UpdateBirdNavigation(
     RE::Projectile*                    projectile,

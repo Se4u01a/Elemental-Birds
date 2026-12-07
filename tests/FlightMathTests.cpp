@@ -244,7 +244,7 @@ namespace
     F::FlightController controller;
     controller.Initialize(velocity, params);
 
-    // The local and player-centered searches can both be empty past both flight limits.
+    // A combat can last past both flight limits without an available hostile.
     const auto waiting = controller.Step(4.0f, position, velocity, std::nullopt, params,
       std::nullopt, false, false, false, true);
     Check(!waiting.Finished() && controller.TimeWithoutTarget() > params.noTargetTimeout,
@@ -254,7 +254,7 @@ namespace
     Check(!extended.Finished() && controller.Elapsed() > params.maxFlightTime,
       "player combat keeps an untargeted projectile past the flight time limit");
 
-    // A fallback enemy farther than searchRadius from the bird is still a real homing target.
+    // A combat target farther than searchRadius from the bird is still a real homing target.
     const F::Vec3 remoteTarget{ params.searchRadius + 500.0f, 0.0f, 0.0f };
     const auto attacking = controller.Step(0.1f, position, velocity, remoteTarget, params,
       remoteTarget.Length(), true, false, false, true);
@@ -271,9 +271,9 @@ namespace
       "time without a target applies once player combat ends before the flight limit");
   }
 
-  void TestCombatFlightRange()
+  void TestExtendedFlightRange()
   {
-    F::CombatFlightRange range;
+    F::ExtendedFlightRange range;
     float nativeRange = 12000.0f;
     range.Maintain(nativeRange, 1000.0f);
     Check(Near(nativeRange, 12000.0f) && !range.HasExtension(), "combat flight keeps sufficient native range");
@@ -291,12 +291,28 @@ namespace
     Check(Near(nativeRange, 28000.0f) && !range.HasExtension(), "range restore preserves a newer external value");
   }
 
-  void TestCombatSearchFlight()
+  void TestPlayerFlightModes()
   {
-    // With no hostile actors, an outward cast comes back to the vicinity of the moving player.
+    const auto timed = F::EvaluatePlayerFlight(F::PlayerFlightMode::Timed, true);
+    Check(!timed.keepFlying && !timed.huntHostiles, "timed mode preserves ordinary flight even in player combat");
+    const auto combatIdle = F::EvaluatePlayerFlight(F::PlayerFlightMode::Combat, false);
+    Check(!combatIdle.keepFlying && !combatIdle.huntHostiles, "combat mode uses ordinary flight outside combat");
+    const auto combatActive = F::EvaluatePlayerFlight(F::PlayerFlightMode::Combat, true);
+    Check(combatActive.keepFlying && combatActive.huntHostiles, "combat mode hunts and keeps flying during combat");
+    const auto patrolIdle = F::EvaluatePlayerFlight(F::PlayerFlightMode::Patrol, false);
+    Check(patrolIdle.keepFlying && !patrolIdle.huntHostiles, "patrol mode keeps flying outside combat with ordinary targeting");
+    const auto patrolActive = F::EvaluatePlayerFlight(F::PlayerFlightMode::Patrol, true);
+    Check(patrolActive.keepFlying && patrolActive.huntHostiles, "patrol mode switches to hunting when combat starts");
+  }
+
+  void TestPlayerPatrolThenAttack()
+  {
+    // Given a moving player out of combat, an outward cast returns and circles in the area.
     constexpr float dt = 1.0f / 60.0f;
     F::FlightParams params{};
     params.launchDelay = 0.0f;
+    params.playerFlightMode = F::PlayerFlightMode::Patrol;
+    const auto peaceful = F::EvaluatePlayerFlight(params.playerFlightMode, false);
     F::FlightController controller;
     F::Vec3 position{ 4000.0f, 0.0f, 160.0f };
     F::Vec3 velocity{ 1400.0f, 0.0f, 0.0f };
@@ -306,9 +322,9 @@ namespace
     float minHoldingDistance = std::numeric_limits<float>::infinity();
     for (int frame = 0; frame < 20 * 60; ++frame) {
       const F::Vec3 player{ 60.0f * static_cast<float>(frame) * dt, 0.0f, 0.0f };
-      const auto searchPoint = F::ComputeCombatSearchPoint(position, player);
-      const auto step = controller.Step(dt, position, velocity, searchPoint, params,
-        std::nullopt, false, false, false, true);
+      const auto patrolPoint = F::ComputePlayerPatrolPoint(position, player);
+      const auto step = controller.Step(dt, position, velocity, patrolPoint, params,
+        std::nullopt, false, false, false, peaceful.keepFlying);
       velocity = step.velocity;
       position = position + velocity * dt;
       if (frame >= 10 * 60) {
@@ -319,9 +335,26 @@ namespace
     }
 
     Check(maxHoldingDistance < 1600.0f && minHoldingDistance > 400.0f,
-      "targetless combat flight holds a safe orbit around the moving player");
+      "peaceful patrol holds an orbit around the moving player");
     Check(controller.Phase() == F::FlightPhase::Homing && controller.TimeWithoutTarget() > params.maxFlightTime,
-      "a search point keeps the flight active without marking the player as a locked target");
+      "peaceful patrol survives both timeouts without treating the player as a target");
+
+    // When combat supplies a distant enemy, heading starts turning toward it from the patrol.
+    const auto fighting = F::EvaluatePlayerFlight(params.playerFlightMode, true);
+    const auto towardEnemy = F::Vec3{ -velocity.y, velocity.x, 0.0f }.Normalized().value();
+    const auto enemy = position + towardEnemy * 15000.0f;
+    const auto attack = controller.Step(0.2f, position, velocity, enemy, params,
+      F::Distance(position, enemy), true, false, false, fighting.keepFlying);
+    Check(!attack.Finished() && attack.direction.Dot(towardEnemy) > 0.1f &&
+            Near(controller.TimeWithoutTarget(), 0.0f),
+      "a distant combat target interrupts a long patrol and starts the attack turn");
+
+    // Once combat and targeting end, the same projectile can return to patrol.
+    const auto point = F::ComputePlayerPatrolPoint(position, { 1200.0f, 0.0f, 0.0f });
+    const auto resumed = controller.Step(dt, position, attack.velocity, point, params,
+      std::nullopt, false, false, false, peaceful.keepFlying);
+    Check(!resumed.Finished() && controller.TimeWithoutTarget() > 0.0f,
+      "a completed combat search returns a live projectile to peaceful patrol");
   }
 
   void TestMeleeManeuveringAndEarlyBreakout()
@@ -397,6 +430,19 @@ namespace
     }
     Check(emitted == 35 && unlimited.DropsEmitted() == 35,
       "maxDrops=0 emits continuous trail past legacy 24-drop limit (5000 u / 140 u = 35 drops)");
+  }
+
+  void TestFireTrailSkipDuringPatrol()
+  {
+    F::FireTrailTracker tracker;
+    tracker.Reset({ 0.0f, 0.0f, 0.0f });
+    Check(tracker.Advance({ 150.0f, 0.0f, 0.0f }, 100.0f, 2).count == 1, "initial flight places a trail drop");
+    tracker.SkipTo({ 5000.0f, 0.0f, 0.0f });
+    Check(tracker.Advance({ 5050.0f, 0.0f, 0.0f }, 100.0f, 2).count == 0,
+      "leaving patrol starts a new trail interval without catching up on skipped distance");
+    const auto resumed = tracker.Advance({ 5150.0f, 0.0f, 0.0f }, 100.0f, 2);
+    Check(resumed.count == 1 && Near(resumed.positions[0].x, 5100.0f) && tracker.DropsEmitted() == 2,
+      "trail resumes on the attack path with the original drop budget");
   }
 
   void TestFireTrailPlacementAlongTurn()
@@ -780,10 +826,12 @@ int main()
   TestAccelerationAndTermination();
   TestNoTargetTimeout();
   TestPlayerCombatFlightTimeouts();
-  TestCombatFlightRange();
-  TestCombatSearchFlight();
+  TestExtendedFlightRange();
+  TestPlayerFlightModes();
+  TestPlayerPatrolThenAttack();
   TestMeleeManeuveringAndEarlyBreakout();
   TestFireTrailDistanceCadence();
+  TestFireTrailSkipDuringPatrol();
   TestFireTrailPlacementAlongTurn();
   TestFireTrailVariableSpeed();
   TestNodeRotation();

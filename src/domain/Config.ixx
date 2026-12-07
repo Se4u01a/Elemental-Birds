@@ -660,6 +660,33 @@ export namespace Firebird::Config
       }
     }
 
+    inline std::string_view PlayerFlightModeToString(Flight::PlayerFlightMode mode) noexcept
+    {
+      switch (mode) {
+        case Flight::PlayerFlightMode::Combat: return "Combat";
+        case Flight::PlayerFlightMode::Patrol: return "Patrol";
+        default: return "Timed";
+      }
+    }
+
+    inline std::expected<Flight::PlayerFlightMode, ConfigError> ReadPlayerFlightMode(const JsonObject& flight)
+    {
+      const auto it = flight.find("playerFlightMode");
+      if (it == flight.end()) {
+        const auto legacy = ReadBool(flight, "continueInPlayerCombat", false);
+        if (!legacy) return std::unexpected(legacy.error());
+        return *legacy ? Flight::PlayerFlightMode::Combat : Flight::PlayerFlightMode::Timed;
+      }
+      const auto* mode = it->second.AsString();
+      if (!mode) {
+        return std::unexpected(ConfigError{ "field 'playerFlightMode' must be a string" });
+      }
+      if (*mode == "Timed") return Flight::PlayerFlightMode::Timed;
+      if (*mode == "Combat") return Flight::PlayerFlightMode::Combat;
+      if (*mode == "Patrol") return Flight::PlayerFlightMode::Patrol;
+      return std::unexpected(ConfigError{ "unknown 'playerFlightMode' value: " + *mode });
+    }
+
     inline std::string_view GhostTrailModeToString(Coverage::GhostTrailMode mode) noexcept
     {
       switch (mode) {
@@ -822,8 +849,8 @@ export namespace Firebird::Config
         if (!maxFlight) return std::unexpected(maxFlight.error());
         auto noTargetTimeout = detail::ReadFloat(*flightObj, "noTargetTimeout", profile.flight.noTargetTimeout, 0.0f, 60.0f);
         if (!noTargetTimeout) return std::unexpected(noTargetTimeout.error());
-        auto continueInPlayerCombat = detail::ReadBool(*flightObj, "continueInPlayerCombat", profile.flight.continueInPlayerCombat);
-        if (!continueInPlayerCombat) return std::unexpected(continueInPlayerCombat.error());
+        auto playerFlightMode = detail::ReadPlayerFlightMode(*flightObj);
+        if (!playerFlightMode) return std::unexpected(playerFlightMode.error());
         auto searchRadius = detail::ReadFloat(*flightObj, "searchRadius", profile.flight.searchRadius, 50.0f, 20000.0f);
         if (!searchRadius) return std::unexpected(searchRadius.error());
         auto turnRate = detail::ReadFloat(*flightObj, "turnRateDegPerSec", profile.flight.turnRateDegPerSec, 0.0f, 1440.0f);
@@ -856,7 +883,7 @@ export namespace Firebird::Config
         profile.flight.launchPitchOffsetDeg = *launchPitch;
         profile.flight.maxFlightTime = *maxFlight;
         profile.flight.noTargetTimeout = *noTargetTimeout;
-        profile.flight.continueInPlayerCombat = *continueInPlayerCombat;
+        profile.flight.playerFlightMode = *playerFlightMode;
         profile.flight.searchRadius = *searchRadius;
         profile.flight.turnRateDegPerSec = *turnRate;
         profile.flight.accelerateToSpeed = *accelSpeed;
@@ -1147,7 +1174,7 @@ export namespace Firebird::Config
       out += "        \"launchPitchOffsetDeg\": " + detail::FormatFloat(p.flight.launchPitchOffsetDeg) + ",\n";
       out += "        \"maxFlightTime\": " + detail::FormatFloat(p.flight.maxFlightTime) + ",\n";
       out += "        \"noTargetTimeout\": " + detail::FormatFloat(p.flight.noTargetTimeout) + ",\n";
-      out += std::string("        \"continueInPlayerCombat\": ") + (p.flight.continueInPlayerCombat ? "true" : "false") + ",\n";
+      out += "        \"playerFlightMode\": " + detail::EscapeJsonString(detail::PlayerFlightModeToString(p.flight.playerFlightMode)) + ",\n";
       out += "        \"targetMode\": " + detail::EscapeJsonString(detail::TargetModeToString(p.targetMode)) + ",\n";
       out += "        \"searchRadius\": " + detail::FormatFloat(p.flight.searchRadius) + ",\n";
       out += "        \"turnRateDegPerSec\": " + detail::FormatFloat(p.flight.turnRateDegPerSec) + ",\n";

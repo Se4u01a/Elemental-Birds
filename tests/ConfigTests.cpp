@@ -269,7 +269,7 @@ namespace
     orig.casterFilter = Cfg::CasterFilter::Player;
     orig.targetMode = Cfg::TargetMode::Nearest;
     orig.flight.noTargetTimeout = 2.75f;
-    orig.flight.continueInPlayerCombat = true;
+    orig.flight.playerFlightMode = Firebird::Flight::PlayerFlightMode::Patrol;
     orig.flight.meleeEngageDistance = 400.0f;
     orig.flight.meleeTurnMultiplier = 3.1f;
     orig.flight.meleeMinSpeed = 580.0f;
@@ -317,8 +317,9 @@ namespace
       Check(Near(p.flight.noTargetTimeout, 2.75f) && Near(p.flight.meleeEngageDistance, 400.0f) &&
               Near(p.flight.meleeTurnMultiplier, 3.1f) && Near(p.flight.meleeMinSpeed, 580.0f),
         "round-trip preserves flight tuning");
-      Check(p.flight.continueInPlayerCombat && !(*reparsed)[1].flight.continueInPlayerCombat,
-        "round-trip preserves each profile's player combat flight setting");
+      Check(p.flight.playerFlightMode == Firebird::Flight::PlayerFlightMode::Patrol &&
+              (*reparsed)[1].flight.playerFlightMode == Firebird::Flight::PlayerFlightMode::Timed,
+        "round-trip preserves each profile's player flight mode");
       Check(p.fireTrail.enabled && p.fireTrail.spell == orig.fireTrail.spell && p.fireTrail.maxDrops == 0u,
         "round-trip preserves unlimited fireTrail (maxDrops=0)");
       Check(p.ghostTrail.enabled &&
@@ -362,6 +363,26 @@ namespace
       "serialized INI round-trips all global limits");
   }
 
+  void TestPlayerFlightModeMigration()
+  {
+    using Firebird::Flight::PlayerFlightMode;
+    const auto parsed = Cfg::ParseProfilesJson(R"({"projectiles":[
+      {"projectile":"A.esp|0x800","flight":{"continueInPlayerCombat":true}},
+      {"projectile":"A.esp|0x801","flight":{"continueInPlayerCombat":false}},
+      {"projectile":"A.esp|0x802","flight":{"continueInPlayerCombat":true,"playerFlightMode":"Patrol"}}
+    ]})");
+    Check(parsed && parsed->size() == 3, "profiles with the legacy combat flight flag parse");
+    if (parsed && parsed->size() == 3) {
+      Check((*parsed)[0].flight.playerFlightMode == PlayerFlightMode::Combat &&
+              (*parsed)[1].flight.playerFlightMode == PlayerFlightMode::Timed &&
+              (*parsed)[2].flight.playerFlightMode == PlayerFlightMode::Patrol,
+        "legacy booleans migrate and the explicit mode takes precedence");
+      const auto saved = Cfg::ParseProfilesJson(Cfg::SerializeProfilesJson(*parsed));
+      Check(saved && saved->size() == 3 && saved->front().flight.playerFlightMode == PlayerFlightMode::Combat,
+        "migrated combat mode survives saving the profile");
+    }
+  }
+
   void TestInvalidJsonRejected()
   {
     Check(!Cfg::ParseProfilesJson("{ bad json").has_value(), "rejects malformed JSON");
@@ -371,7 +392,10 @@ namespace
     Check(!Cfg::ParseProfilesJson(R"({"projectiles":[{"projectile":"A.esp|0x800","flight":{"searchRadius":1.0}}]})").has_value(),
       "rejects out-of-range searchRadius");
     Check(!Cfg::ParseProfilesJson(R"({"projectiles":[{"projectile":"A.esp|0x800","flight":{"continueInPlayerCombat":"true"}}]})").has_value(),
-      "rejects a non-boolean player combat flight setting");
+      "rejects a non-boolean legacy combat flight flag");
+    Check(!Cfg::ParseProfilesJson(R"({"projectiles":[{"projectile":"A.esp|0x800","flight":{"playerFlightMode":"Hover"}}]})").has_value() &&
+          !Cfg::ParseProfilesJson(R"({"projectiles":[{"projectile":"A.esp|0x800","flight":{"playerFlightMode":true}}]})").has_value(),
+      "rejects unknown and non-string player flight modes");
 
     // Out-of-range noTargetTimeout and meleeTurnMultiplier
     Check(!Cfg::ParseProfilesJson(R"({"projectiles":[{"projectile":"A.esp|0x800","flight":{"noTargetTimeout":-1.0}}]})").has_value(),
@@ -538,7 +562,8 @@ namespace
               fire.startIntensity >= (*parsed)[2].ghostTrail.gradient.startIntensity,
         "Firebird echoes start bright amber and cool to transparent embers");
       for (const auto& prof : *parsed) {
-        Check(prof.flight.continueInPlayerCombat, "all 3 elemental birds keep flying during player combat");
+        Check(prof.flight.playerFlightMode == Firebird::Flight::PlayerFlightMode::Patrol,
+          "all 3 elemental birds patrol around the player");
         Check(prof.ghostTrail.enabled && prof.ghostTrail.mode == Firebird::Coverage::GhostTrailMode::SmoothPhantom &&
                 prof.ghostTrail.phantomCount == 3u,
           "all 3 elemental birds default to SmoothPhantom (3 echoes)");
@@ -581,7 +606,8 @@ namespace
     Check(drake.projectile == Cfg::FormSpec{ "FirebirdSpell.esp", 0x890u } &&
             drake.targetMode == Cfg::TargetMode::NearestHostile && drake.avoidance.enabled,
       "Ember Drake uses its own homing missile and obstacle avoidance");
-    Check(!drake.flight.continueInPlayerCombat, "legacy profiles default to ordinary flight timeouts");
+    Check(drake.flight.playerFlightMode == Firebird::Flight::PlayerFlightMode::Timed,
+      "profiles without a player flight mode use ordinary flight timeouts");
     Check(drake.fireTrail.enabled && drake.fireTrail.spell == Cfg::FormSpec{ "FirebirdSpell.esp", 0x810u } &&
             drake.ghostTrail.enabled,
       "Ember Drake uses the existing Firebird flame trail and silhouette trail");
@@ -597,6 +623,7 @@ int main()
   TestFormSpecParsing();
   TestValidSpecJson();
   TestJsonAndIniRoundTripSerialization();
+  TestPlayerFlightModeMigration();
   TestInvalidJsonRejected();
   TestNodeAnimations();
   TestGlobalIniParsing();
