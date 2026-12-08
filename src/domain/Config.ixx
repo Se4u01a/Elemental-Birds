@@ -975,12 +975,18 @@ export namespace Firebird::Config
         if (!spawnRadius) return std::unexpected(spawnRadius.error());
         auto speedJitter = ReadFloat(*swarmObj, "speedJitter", s.speedJitter, 0.0f, 0.4f);
         if (!speedJitter) return std::unexpected(speedJitter.error());
+        auto flutterAmp = ReadFloat(*swarmObj, "flutterAmplitude", s.flutterAmplitude, 0.0f, 300.0f);
+        if (!flutterAmp) return std::unexpected(flutterAmp.error());
+        auto flutterFreq = ReadFloat(*swarmObj, "flutterFrequencyHz", s.flutterFrequencyHz, 0.2f, 6.0f);
+        if (!flutterFreq) return std::unexpected(flutterFreq.error());
 
         s.count = *count;
         s.spreadYawDeg = *spreadYaw;
         s.spreadPitchDeg = *spreadPitch;
         s.spawnOffsetRadius = *spawnRadius;
         s.speedJitter = *speedJitter;
+        s.flutterAmplitude = *flutterAmp;
+        s.flutterFrequencyHz = *flutterFreq;
       }
 
       if (const auto perchIt = entry.find("perch"); perchIt != entry.end()) {
@@ -1262,13 +1268,15 @@ export namespace Firebird::Config
         out += ind2 + "],\n";
       }
 
-      if (p.swarm.count > Swarm::kMinSwarmCount) {
+      if (p.swarm.count > Swarm::kMinSwarmCount || p.swarm.flutterAmplitude > 0.0f) {
         out += ind2 + "\"swarm\": {\n";
         out += ind4 + "\"count\": " + Json::FormatUint(p.swarm.count) + ",\n";
         out += ind4 + "\"spreadYawDeg\": " + Json::FormatFloat(p.swarm.spreadYawDeg) + ",\n";
         out += ind4 + "\"spreadPitchDeg\": " + Json::FormatFloat(p.swarm.spreadPitchDeg) + ",\n";
         out += ind4 + "\"spawnOffsetRadius\": " + Json::FormatFloat(p.swarm.spawnOffsetRadius) + ",\n";
-        out += ind4 + "\"speedJitter\": " + Json::FormatFloat(p.swarm.speedJitter) + "\n";
+        out += ind4 + "\"speedJitter\": " + Json::FormatFloat(p.swarm.speedJitter) + ",\n";
+        out += ind4 + "\"flutterAmplitude\": " + Json::FormatFloat(p.swarm.flutterAmplitude) + ",\n";
+        out += ind4 + "\"flutterFrequencyHz\": " + Json::FormatFloat(p.swarm.flutterFrequencyHz) + "\n";
         out += ind2 + "},\n";
       }
 

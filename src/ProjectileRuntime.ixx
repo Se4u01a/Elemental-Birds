@@ -75,6 +75,7 @@ export namespace Firebird
       pendingGuided_.clear();
       pendingSwarmBursts_.clear();
       pendingSwarmSiblings_.clear();
+      knownSwarmSiblings_.clear();
       perchGroups_.clear();
       pendingDetonations_.clear();
       pendingDrops_.clear();
@@ -452,6 +453,7 @@ export namespace Firebird
         runtime.linearVelocity.z
       };
 
+      const float effectiveLaunchDelay = std::min(10.0f, flightCfg.launchDelay + bird.launchDelayOffset);
       std::optional<Flight::Vec3> aimPoint;
       const bool checkMeleeBreakout =
         bird.controller.Phase() == Flight::FlightPhase::Launch && flightCfg.meleeEngageDistance > 0.0f;
@@ -459,7 +461,7 @@ export namespace Firebird
         guardian || playerFlight.huntHostiles || checkMeleeBreakout ||
         bird.controller.Phase() == Flight::FlightPhase::Homing ||
         (bird.controller.Phase() == Flight::FlightPhase::Launch &&
-         bird.controller.Elapsed() + std::max(0.0f, delta) >= flightCfg.launchDelay);
+         bird.controller.Elapsed() + std::max(0.0f, delta) >= effectiveLaunchDelay);
 
       if (needsTarget) {
         aimPoint = ResolveOrAcquireAimPoint(projectile, caster, bird, *profile, playerCombatTarget);
@@ -597,8 +599,11 @@ export namespace Firebird
         }
       }
 
+      const bool urgentAvoidance = bird.avoidingObstacle || bird.urgentGroundPullUp || bird.returningToPlayer;
+
       Flight::FlightParams stepFlightCfg = flightCfg;
       stepFlightCfg.playerFlightMode = effectiveFlightMode;
+      stepFlightCfg.launchDelay = effectiveLaunchDelay;
       if (bird.overrideTurnRateDegPerSec) {
         stepFlightCfg.turnRateDegPerSec = *bird.overrideTurnRateDegPerSec;
       }
@@ -620,7 +625,38 @@ export namespace Firebird
         stepFlightCfg.turnRateDegPerSec = std::max(stepFlightCfg.turnRateDegPerSec, 320.0f);
       }
 
-      const bool urgentAvoidance = bird.avoidingObstacle || bird.urgentGroundPullUp || bird.returningToPlayer;
+      if (profile->config.swarm.flutterAmplitude > 0.0f &&
+          bird.controller.Phase() == Flight::FlightPhase::Homing &&
+          !urgentAvoidance) {
+        const Flight::Vec3 currentDir =
+          currentVel.Normalized().value_or(Flight::DirectionFromAngles(bird.lastYaw, bird.lastPitch));
+        const Flight::Vec3 refDir = steerAimPoint
+          ? (*steerAimPoint - currentPos).Normalized().value_or(currentDir)
+          : currentDir;
+        const auto flutterOffset = Swarm::ComputeSwarmFlutterOffset(
+          bird.controller.Elapsed(),
+          bird.swarmSeed,
+          refDir,
+          trueTargetDist.value_or(-1.0f),
+          perchCfg.attachDistance,
+          profile->config.swarm);
+        if (flutterOffset.LengthSq() > 1.0e-4f) {
+          constexpr float kFlutterLookAhead = 280.0f;
+          if (steerAimPoint) {
+            const float steerDist = Flight::Distance(currentPos, *steerAimPoint);
+            const float carrotDist = std::min(steerDist, kFlutterLookAhead);
+            steerAimPoint = currentPos + refDir * carrotDist + flutterOffset;
+          } else {
+            steerAimPoint = currentPos + currentDir * kFlutterLookAhead + flutterOffset;
+          }
+        }
+        if (stepFlightCfg.accelerateToSpeed > 0.0f) {
+          stepFlightCfg.accelerateToSpeed *= Swarm::ComputeSwarmSpeedWave(
+            bird.controller.Elapsed(),
+            bird.swarmSeed,
+            profile->config.swarm);
+        }
+      }
       const auto step = bird.controller.Step(
         delta,
         currentPos,
@@ -697,6 +733,9 @@ export namespace Firebird
         }
 
         const auto totalCount = std::clamp(profile->config.swarm.count, Swarm::kMinSwarmCount, Swarm::kMaxSwarmCount);
+        const float baseSpeed = (std::isfinite(projBase->data.speed) && projBase->data.speed > 50.0f)
+          ? projBase->data.speed
+          : 620.0f;
         for (std::uint32_t i = 1u; i < totalCount; ++i) {
           if (birds_.size() + pendingGuardians_.size() + pendingSwarmSiblings_.size() >=
               settings_.Limits().maxActiveBirds) {
@@ -704,7 +743,7 @@ export namespace Firebird
           }
 
           const auto plan = Swarm::ComputeSiblingLaunch(
-            i, totalCount, burst.origin, burst.angles, profile->config.swarm);
+            i, totalCount, burst.origin, burst.angles, profile->config.swarm, burst.castSeed);
           const RE::NiPoint3 origin{ plan.origin.x, plan.origin.y, plan.origin.z };
           const RE::Projectile::ProjectileRot rot{ plan.angles.pitch, plan.angles.yaw };
 
@@ -721,10 +760,21 @@ export namespace Firebird
             continue;
           }
 
+          // Permanently tag this handle as a swarm sibling for its lifetime so it can never trigger another burst.
+          knownSwarmSiblings_.emplace(launched.native_handle(), launched);
+
+          const Flight::Vec3 fallbackVel =
+            Flight::DirectionFromAngles(plan.angles.yaw, plan.angles.pitch) * (baseSpeed * plan.speedMultiplier);
+
           pendingSwarmSiblings_.push_back(PendingSwarmSibling{
             .projectile = launched,
+            .shooter = burst.shooterHandle,
+            .fallbackVelocity = fallbackVel,
             .speedMultiplier = plan.speedMultiplier,
             .animationPhaseOffset = plan.animationPhaseOffset,
+            .animationSpeedScale = plan.animationSpeedScale,
+            .launchDelayOffset = plan.launchDelayOffset,
+            .swarmSeed = plan.flightSeed,
             .castPower = burst.castPower
           });
 
@@ -1222,7 +1272,8 @@ export namespace Firebird
         const AnimationState animState{
           .perched = bird.perched,
           .armed = bird.perchArmed,
-          .phaseOffset = bird.animationPhaseOffset
+          .phaseOffset = bird.animationPhaseOffset,
+          .speedScale = bird.animationSpeedScale
         };
         bird.animator.Update(*proj, *profile, bird.controller, frame, bird.lastPitch, bird.lastYawRate, animState);
       }
@@ -1321,6 +1372,23 @@ export namespace Firebird
           ++it;
         }
       }
+
+      for (auto it = knownSwarmSiblings_.begin(); it != knownSwarmSiblings_.end(); ) {
+        const bool stillTracked = birds_.contains(it->first) ||
+          std::ranges::any_of(pendingSwarmSiblings_, [key = it->first](const PendingSwarmSibling& s) {
+            return s.projectile.native_handle() == key;
+          });
+        if (stillTracked) {
+          ++it;
+          continue;
+        }
+        const auto proj = it->second.get();
+        if (!proj || IsProjectileFinished(proj->GetProjectileRuntimeData())) {
+          it = knownSwarmSiblings_.erase(it);
+        } else {
+          ++it;
+        }
+      }
     }
 
     [[nodiscard]] std::size_t ActiveCount() const noexcept
@@ -1365,13 +1433,19 @@ export namespace Firebird
       RE::MagicSystem::CastingSource castingSource{ RE::MagicSystem::CastingSource::kInstant };
       float                      castPower{ 1.0f };
       float                      castScale{ 1.0f };
+      std::uint32_t              castSeed{ 0u };
     };
 
     struct PendingSwarmSibling
     {
       RE::ProjectileHandle projectile{};
+      RE::ObjectRefHandle  shooter{};
+      Flight::Vec3         fallbackVelocity{};
       float                speedMultiplier{ 1.0f };
       float                animationPhaseOffset{ 0.0f };
+      float                animationSpeedScale{ 1.0f };
+      float                launchDelayOffset{ 0.0f };
+      std::uint32_t        swarmSeed{ 0u };
       float                castPower{ 1.0f };
     };
 
@@ -1441,6 +1515,9 @@ export namespace Firebird
       float                                   castPower{ 1.0f };
       float                                   speedMultiplier{ 1.0f };
       float                                   animationPhaseOffset{ 0.0f };
+      float                                   animationSpeedScale{ 1.0f };
+      float                                   launchDelayOffset{ 0.0f };
+      std::uint32_t                           swarmSeed{ 0u };
       float                                   perchElapsed{ 0.0f };
       std::uint32_t                           perchSlot{ 0u };
       bool                                    avoidingObstacle{ false };
@@ -1889,6 +1966,9 @@ export namespace Firebird
       RE::ObjectRefHandle             handle,
       std::optional<RE::ActorHandle>& playerCombatTarget)
     {
+      if (birds_.contains(handle.native_handle())) {
+        return;
+      }
       const auto* base = projectile->GetProjectileBase();
       if (!base) {
         return;
@@ -1931,11 +2011,14 @@ export namespace Firebird
       auto siblingIt = std::ranges::find(pendingSwarmSiblings_, handle.native_handle(), [](const PendingSwarmSibling& item) {
         return item.projectile.native_handle();
       });
-      const bool isSwarmSibling = !guardian && siblingIt != pendingSwarmSiblings_.end();
+      const bool hasPendingSibling = !guardian && siblingIt != pendingSwarmSiblings_.end();
+      const bool isSwarmSibling = !guardian && (hasPendingSibling || knownSwarmSiblings_.contains(handle.native_handle()));
 
       const auto shooter = guardian
         ? RE::ObjectRefHandle{ pending->caster }
-        : (hasGuidedLaunch ? RE::ObjectRefHandle{ guidedIt->caster } : runtime.shooter);
+        : (hasGuidedLaunch
+             ? RE::ObjectRefHandle{ guidedIt->caster }
+             : (hasPendingSibling && siblingIt->shooter ? siblingIt->shooter : runtime.shooter));
       const auto shooterRef = shooter.get();
       auto* caster = shooterRef ? shooterRef->As<RE::Actor>() : nullptr;
       if (!profile || (!hasGuidedLaunch && !Targeting::CasterMatchesFilter(caster, profile->config.casterFilter))) {
@@ -1946,7 +2029,7 @@ export namespace Firebird
         if (hasGuidedLaunch) {
           pendingGuided_.erase(guidedIt);
         }
-        if (isSwarmSibling) {
+        if (hasPendingSibling) {
           pendingSwarmSiblings_.erase(siblingIt);
         }
         return;
@@ -1971,7 +2054,7 @@ export namespace Firebird
         if (hasGuidedLaunch) {
           pendingGuided_.erase(guidedIt);
         }
-        if (isSwarmSibling) {
+        if (hasPendingSibling) {
           pendingSwarmSiblings_.erase(siblingIt);
         }
         return;
@@ -1985,10 +2068,20 @@ export namespace Firebird
       bird.guardianEffect = guardian ? pending->effect : 0;
       bird.guardianEnemyRadius = guardian ? pending->enemyRadius : Guardian::kEnemyRadius;
       bird.castPower = (std::isfinite(runtime.power) && runtime.power > 0.0f) ? runtime.power : 1.0f;
-      if (isSwarmSibling) {
+      if (hasPendingSibling) {
         bird.speedMultiplier = siblingIt->speedMultiplier;
         bird.animationPhaseOffset = siblingIt->animationPhaseOffset;
+        bird.animationSpeedScale = siblingIt->animationSpeedScale;
+        bird.launchDelayOffset = siblingIt->launchDelayOffset;
+        bird.swarmSeed = siblingIt->swarmSeed;
         bird.castPower = siblingIt->castPower;
+      } else if (!guardian && (profile->config.swarm.count > Swarm::kMinSwarmCount ||
+                               profile->config.swarm.flutterAmplitude > 0.0f)) {
+        const std::uint32_t seed =
+          Swarm::HashMix((++swarmBurstCounter_ * 2654435761u) ^ handle.native_handle()) | 1u;
+        bird.swarmSeed = seed;
+        bird.animationPhaseOffset = Swarm::HashUnitFloat(seed, 7u);
+        bird.animationSpeedScale = 0.86f + 0.30f * Swarm::HashUnitFloat(seed, 8u);
       }
       if (guardian) {
         bird.guardianOrbitRadius = pending->orbitRadius;
@@ -2008,11 +2101,16 @@ export namespace Firebird
       const auto pos = projectile->GetPosition();
       const Flight::Vec3 spawnPos{ pos.x, pos.y, pos.z };
 
-      const Flight::Vec3 initialVel{
+      const Flight::Vec3 rawInitialVel{
         runtime.linearVelocity.x,
         runtime.linearVelocity.y,
         runtime.linearVelocity.z
       };
+      const Flight::Vec3 initialVel =
+        (hasPendingSibling && rawInitialVel.Length() < initParams.minSpeedThreshold &&
+         siblingIt->fallbackVelocity.Length() >= initParams.minSpeedThreshold)
+          ? siblingIt->fallbackVelocity
+          : rawInitialVel;
       const Flight::Vec3 launchFwd =
         initialVel.Normalized().value_or(Flight::DirectionFromAngles(projectile->data.angle.z, projectile->data.angle.x));
       bird.skyCast = Navigation::IsSkywardCast(launchFwd);
@@ -2041,17 +2139,14 @@ export namespace Firebird
         }
       }
 
+      initParams.launchDelay = std::min(10.0f, initParams.launchDelay + bird.launchDelayOffset);
+
       const float guardianWaitSpeed = bird.guardianWaitingSpeed.value_or(Guardian::kWaitingSpeed);
       const auto initialMotion = guardian && initialVel.Length() > guardianWaitSpeed
         ? launchFwd * guardianWaitSpeed : initialVel;
       const auto init = bird.controller.Initialize(initialMotion, initParams);
       if (init.Finished()) {
-        if (hasGuidedLaunch) {
-          pendingGuided_.erase(guidedIt);
-        }
-        if (isSwarmSibling) {
-          pendingSwarmSiblings_.erase(siblingIt);
-        }
+        // Keep pendingGuided_ / pendingSwarmSiblings_ intact so the next frame retries once the engine sets velocity.
         return;
       }
       if (wantsPatrolSlot && !MakeRoomForPlayerPatrol()) {
@@ -2059,7 +2154,7 @@ export namespace Firebird
         if (hasGuidedLaunch) {
           pendingGuided_.erase(guidedIt);
         }
-        if (isSwarmSibling) {
+        if (hasPendingSibling) {
           pendingSwarmSiblings_.erase(siblingIt);
         }
         return;
@@ -2085,7 +2180,8 @@ export namespace Firebird
       ApplyMotion(projectile, init.velocity, init.direction, init.angles);
 
       // Queue swarm siblings for primary casts (never recursively for siblings or guardians).
-      if (!guardian && !isSwarmSibling && profile->config.swarm.count > Swarm::kMinSwarmCount && caster) {
+      if (!guardian && !isSwarmSibling && !knownSwarmSiblings_.contains(handle.native_handle()) &&
+          profile->config.swarm.count > Swarm::kMinSwarmCount && caster) {
         if (auto* spell = runtime.spell ? runtime.spell->As<RE::SpellItem>() : nullptr) {
           const float scale = (std::isfinite(runtime.scale) && runtime.scale > 0.0f) ? runtime.scale : 1.0f;
           pendingSwarmBursts_.push_back(PendingSwarmBurst{
@@ -2096,7 +2192,8 @@ export namespace Firebird
             .angles = init.angles,
             .castingSource = runtime.castingSource,
             .castPower = bird.castPower,
-            .castScale = scale
+            .castScale = scale,
+            .castSeed = bird.swarmSeed
           });
         }
       }
@@ -2109,7 +2206,7 @@ export namespace Firebird
       if (hasGuidedLaunch) {
         pendingGuided_.erase(guidedIt);
       }
-      if (isSwarmSibling) {
+      if (hasPendingSibling) {
         pendingSwarmSiblings_.erase(siblingIt);
       }
       EmitBirdEvent(insertedIt->second, projectile, FirebirdEventType_Tracked, FirebirdFinishReason_None);
@@ -2186,7 +2283,9 @@ export namespace Firebird
     std::vector<PendingGuidedLaunch>                  pendingGuided_;
     std::vector<PendingSwarmBurst>                    pendingSwarmBursts_;
     std::vector<PendingSwarmSibling>                  pendingSwarmSiblings_;
+    std::unordered_map<std::uint32_t, RE::ProjectileHandle> knownSwarmSiblings_;
     std::unordered_map<std::uint64_t, Swarm::PerchGroupState> perchGroups_;
+    std::uint32_t                                     swarmBurstCounter_{ 0u };
     std::vector<PendingDetonation>                    pendingDetonations_;
     std::vector<PendingFireDrop>                      pendingDrops_;
     std::vector<RE::ObjectRefHandle>                  pendingKills_;

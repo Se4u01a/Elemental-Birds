@@ -123,13 +123,17 @@ namespace Firebird::SDK
       float         spreadYawDeg = 38.0f,
       float         spreadPitchDeg = 14.0f,
       float         spawnOffsetRadius = 18.0f,
-      float         speedJitter = 0.10f)
+      float         speedJitter = 0.10f,
+      float         flutterAmplitude = 0.0f,
+      float         flutterFrequencyHz = 1.35f)
     {
       swarmCount_ = count;
       swarmSpreadYawDeg_ = spreadYawDeg;
       swarmSpreadPitchDeg_ = spreadPitchDeg;
       swarmSpawnOffsetRadius_ = spawnOffsetRadius;
       swarmSpeedJitter_ = speedJitter;
+      swarmFlutterAmplitude_ = flutterAmplitude;
+      swarmFlutterFrequencyHz_ = flutterFrequencyHz;
       return *this;
     }
 
@@ -369,6 +373,8 @@ namespace Firebird::SDK
         if (swarmSpreadPitchDeg_) detail::AppendField(sw, swFirst, "spreadPitchDeg", detail::FormatNum(*swarmSpreadPitchDeg_));
         if (swarmSpawnOffsetRadius_) detail::AppendField(sw, swFirst, "spawnOffsetRadius", detail::FormatNum(*swarmSpawnOffsetRadius_));
         if (swarmSpeedJitter_) detail::AppendField(sw, swFirst, "speedJitter", detail::FormatNum(*swarmSpeedJitter_));
+        if (swarmFlutterAmplitude_) detail::AppendField(sw, swFirst, "flutterAmplitude", detail::FormatNum(*swarmFlutterAmplitude_));
+        if (swarmFlutterFrequencyHz_) detail::AppendField(sw, swFirst, "flutterFrequencyHz", detail::FormatNum(*swarmFlutterFrequencyHz_));
         sw += "}";
         detail::AppendField(out, rootFirst, "swarm", sw);
       }
@@ -461,6 +467,8 @@ namespace Firebird::SDK
     std::optional<float>                swarmSpreadPitchDeg_;
     std::optional<float>                swarmSpawnOffsetRadius_;
     std::optional<float>                swarmSpeedJitter_;
+    std::optional<float>                swarmFlutterAmplitude_;
+    std::optional<float>                swarmFlutterFrequencyHz_;
     std::optional<bool>                 perchEnabled_;
     std::optional<float>                perchAttachDistance_;
     std::optional<std::uint32_t>        perchDetonateCount_;

@@ -501,6 +501,32 @@ export namespace Firebird::SettingsMenu
         changed);
       g_menu.api.EndDisabled();
 
+      DrawSliderFloat(
+        ru,
+        "Амплитуда хаотичного порхания (u)##swarmFlutterAmp",
+        "Chaotic Flutter Amplitude (u)##swarmFlutterAmp",
+        "Боковое и вертикальное виляние бабочек в полете (плавно затихает перед самой посадкой на цель; 0 = выкл.).",
+        "3D lateral and vertical butterfly weave during flight (tapers smoothly to zero right before perching; 0 = off).",
+        cfg.swarm.flutterAmplitude,
+        0.0f,
+        300.0f,
+        "%.0f u",
+        changed);
+
+      g_menu.api.BeginDisabled(cfg.swarm.flutterAmplitude <= 0.01f);
+      DrawSliderFloat(
+        ru,
+        "Частота порхания (Гц)##swarmFlutterHz",
+        "Chaotic Flutter Frequency (Hz)##swarmFlutterHz",
+        "Как быстро бабочки меняют направление виляния в полете.",
+        "How rapidly butterflies weave and bob during approach.",
+        cfg.swarm.flutterFrequencyHz,
+        0.2f,
+        6.0f,
+        "%.2f Hz",
+        changed);
+      g_menu.api.EndDisabled();
+
       g_menu.api.Spacing();
       g_menu.api.SeparatorText(Loc(ru, "Посадка на врага и детонация", "Perch on Enemy & Detonation"));
 

@@ -1063,6 +1063,69 @@ namespace
     Check(!canceled.armed && !canceled.detonateNow && !fireGroup.armed,
       "zero perched butterflies resets an armed group cleanly");
   }
+
+  void TestChaoticSwarmScatterAndFlutter()
+  {
+    // Given a seeded swarm with chaotic flutter (amplitude=105, freq=1.45)
+    // When computing sibling launch plans with non-zero cast seeds
+    // Then siblings break mirror symmetry, stagger launchDelayOffset and wing speedScale, and differ between casts
+    Sw::SwarmParams sp{};
+    sp.count = 5u;
+    sp.spreadYawDeg = 75.0f;
+    sp.spreadPitchDeg = 32.0f;
+    sp.spawnOffsetRadius = 28.0f;
+    sp.speedJitter = 0.22f;
+    sp.flutterAmplitude = 105.0f;
+    sp.flutterFrequencyHz = 1.45f;
+
+    const F::Vec3 origin{ 100.0f, 200.0f, 120.0f };
+    const F::EulerAngles baseAngles{ 0.0f, 0.0f };
+    const auto a1 = Sw::ComputeSiblingLaunch(1, 5, origin, baseAngles, sp, 0x13579BDFu);
+    const auto a2 = Sw::ComputeSiblingLaunch(2, 5, origin, baseAngles, sp, 0x13579BDFu);
+    const auto b1 = Sw::ComputeSiblingLaunch(1, 5, origin, baseAngles, sp, 0x2468ACE1u);
+
+    Check(!Near(a1.angles.yaw, -a2.angles.yaw, 1.0e-3f),
+      "seeded swarm siblings break rigid mirror symmetry");
+    Check(a1.flightSeed != 0u && a2.flightSeed != 0u && a1.flightSeed != a2.flightSeed,
+      "seeded siblings receive distinct flight seeds");
+    Check(!Near(a1.angles.yaw, b1.angles.yaw, 1.0e-3f) || !Near(a1.angles.pitch, b1.angles.pitch, 1.0e-3f),
+      "distinct cast seeds produce distinct sibling scatter patterns");
+    Check(a1.launchDelayOffset >= 0.04f && a1.launchDelayOffset <= 0.33f &&
+            a2.launchDelayOffset >= 0.04f && a2.launchDelayOffset <= 0.33f &&
+            !Near(a1.launchDelayOffset, a2.launchDelayOffset, 1.0e-4f),
+      "seeded siblings receive distinct staggered launchDelayOffset values");
+    Check(a1.animationSpeedScale >= 0.85f && a1.animationSpeedScale <= 1.17f &&
+            !Near(a1.animationSpeedScale, a2.animationSpeedScale, 1.0e-4f),
+      "seeded siblings flap wings at slightly desynchronized speeds");
+
+    // 3D flutter weave: strong at range, differs across seeds, zero when disabled, tapers smoothly to 0 near attachDistance
+    const F::Vec3 fwd{ 0.0f, 1.0f, 0.0f };
+    const auto far1 = Sw::ComputeSwarmFlutterOffset(0.75f, a1.flightSeed, fwd, 600.0f, 64.0f, sp);
+    const auto far2 = Sw::ComputeSwarmFlutterOffset(0.75f, a2.flightSeed, fwd, 600.0f, 64.0f, sp);
+    Check(far1.Length() > 10.0f && far2.Length() > 10.0f && F::Distance(far1, far2) > 10.0f,
+      "ComputeSwarmFlutterOffset produces distinct 3D chaotic weave per butterfly at range");
+
+    const auto mid = Sw::ComputeSwarmFlutterOffset(0.75f, a1.flightSeed, fwd, 180.0f, 64.0f, sp);
+    const auto close = Sw::ComputeSwarmFlutterOffset(0.75f, a1.flightSeed, fwd, 80.0f, 64.0f, sp);
+    Check(mid.Length() < far1.Length() && Near(close.Length(), 0.0f, 1.0e-4f),
+      "ComputeSwarmFlutterOffset tapers smoothly to zero as butterfly approaches attachDistance");
+
+    const auto freeFlight = Sw::ComputeSwarmFlutterOffset(0.75f, a1.flightSeed, fwd, -1.0f, 64.0f, sp);
+    Check(Near(freeFlight.x, far1.x, 1.0e-3f) && Near(freeFlight.z, far1.z, 1.0e-3f),
+      "ComputeSwarmFlutterOffset stays active at full amplitude during free flight (targetDistance < 0)");
+
+    Sw::SwarmParams noFlutter = sp;
+    noFlutter.flutterAmplitude = 0.0f;
+    Check(Near(Sw::ComputeSwarmFlutterOffset(0.75f, a1.flightSeed, fwd, 600.0f, 64.0f, noFlutter).Length(), 0.0f),
+      "flutterAmplitude == 0 disables chaotic flutter completely");
+    Check(Near(Sw::ComputeSwarmSpeedWave(0.75f, a1.flightSeed, noFlutter), 1.0f),
+      "flutterAmplitude == 0 disables speed surge modulation");
+
+    const float wave1 = Sw::ComputeSwarmSpeedWave(0.75f, a1.flightSeed, sp);
+    const float wave2 = Sw::ComputeSwarmSpeedWave(0.75f, a2.flightSeed, sp);
+    Check(wave1 >= 0.83f && wave1 <= 1.17f && wave2 >= 0.83f && wave2 <= 1.17f && !Near(wave1, wave2, 1.0e-4f),
+      "ComputeSwarmSpeedWave produces bounded asynchronous speed surges per butterfly");
+  }
 }
 
 int main()
@@ -1094,6 +1157,7 @@ int main()
   TestConfigurablePatrolOrbitAndCollisionSuppression();
   TestBakedTranslationAndClockOnly();
   TestSwarmFanAndPerchDetonation();
+  TestChaoticSwarmScatterAndFlutter();
 
   if (failures != 0) {
     std::fprintf(stderr, "FlightMathTests: %d failure(s)\n", failures);

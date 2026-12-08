@@ -947,10 +947,12 @@ namespace
       "projectile": "FirebirdSpell.esp|0x0008B0",
       "swarm": {
         "count": 5,
-        "spreadYawDeg": 42.0,
-        "spreadPitchDeg": 14.0,
-        "spawnOffsetRadius": 18.0,
-        "speedJitter": 0.12
+        "spreadYawDeg": 75.0,
+        "spreadPitchDeg": 32.0,
+        "spawnOffsetRadius": 28.0,
+        "speedJitter": 0.22,
+        "flutterAmplitude": 105.0,
+        "flutterFrequencyHz": 1.45
       },
       "perch": {
         "enabled": true,
@@ -983,8 +985,9 @@ namespace
     Check(reparsed.has_value() && reparsed->size() == 1, "round-trip serialization of swarm/perch/translate tracks parses");
     if (reparsed && reparsed->size() == 1) {
       const auto& p = reparsed->front();
-      Check(p.swarm.count == 5u && Near(p.swarm.spreadYawDeg, 42.0f) && Near(p.swarm.speedJitter, 0.12f),
-        "swarm parameters survive round-trip");
+      Check(p.swarm.count == 5u && Near(p.swarm.spreadYawDeg, 75.0f) && Near(p.swarm.speedJitter, 0.22f) &&
+              Near(p.swarm.flutterAmplitude, 105.0f) && Near(p.swarm.flutterFrequencyHz, 1.45f),
+        "swarm and chaotic flutter parameters survive round-trip");
       Check(p.perch.params.enabled && p.perch.params.detonateCount == 5u &&
               Near(p.perch.params.detonateDelay, 1.0f) && Near(p.perch.params.detonateRadius, 320.0f) &&
               p.perch.detonateSpell == Cfg::FormSpec{ "FirebirdSpell.esp", 0x8B4u } &&
@@ -1002,6 +1005,8 @@ namespace
     // Invalid swarm/perch/translate configs rejected
     Check(!Cfg::ParseSingleProfileJson(R"({"swarm":{"count":0}})").has_value(), "rejects swarm.count == 0");
     Check(!Cfg::ParseSingleProfileJson(R"({"swarm":{"count":99}})").has_value(), "rejects swarm.count > 16");
+    Check(!Cfg::ParseSingleProfileJson(R"({"swarm":{"flutterAmplitude":-5.0}})").has_value(), "rejects negative flutterAmplitude");
+    Check(!Cfg::ParseSingleProfileJson(R"({"swarm":{"flutterFrequencyHz":9.0}})").has_value(), "rejects flutterFrequencyHz > 6.0");
     Check(!Cfg::ParseSingleProfileJson(R"({"perch":{"detonateCount":0}})").has_value(), "rejects perch.detonateCount == 0");
     Check(!Cfg::ParseSingleProfileJson(R"({"nodeAnimations":[{"node":"B","channel":"translate","samples":[1,2],"amplitude":3}]})").has_value(),
       "rejects translate nodeAnimation specifying multiple value sources");
@@ -1032,7 +1037,8 @@ namespace
         const auto& prof = (*parsed)[i];
         Check(prof.projectile == Cfg::FormSpec{ "FirebirdSpell.esp", expectedProj[i] },
           "butterfly profile projectile FormID matches BuildEsp.py");
-        Check(prof.swarm.count == 5u, "butterfly profile spawns 5 butterflies per cast");
+        Check(prof.swarm.count == 5u && prof.swarm.flutterAmplitude >= 80.0f && prof.swarm.flutterFrequencyHz >= 1.0f,
+          "butterfly profile spawns 5 butterflies per cast with chaotic flutter enabled");
         Check(prof.perch.params.enabled && prof.perch.params.detonateCount == 5u &&
                 Near(prof.perch.params.detonateDelay, 1.0f),
           "butterfly profile perches and detonates after 1.0s at 5 stacks");

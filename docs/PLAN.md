@@ -71,7 +71,16 @@
 - **Критерии приёмки:**
   - Полный `.\tools\Dev.ps1 check` проходит с кодом 0 (инварианты по 146 файлам, 5 наборов C++ unit-тестов, `Firebird.ValidateProfile`, `SpellFactoryTests.py`, `Firebird.dll` с `/W4 /WX`, `compile_commands.json`).
   - `python tools/BuildButterflyNif.py --check` и `python tools/BuildEsp.py --check` проходят с кодом 0.
-  - Игровая проверка 3 заклинаний бабочек, веера из 5 штук, посадки на врага, 1-секундного отсчёта и стихийной детонации зафиксирована в `TEST-40`.
+  - Игровая проверка 3 заклинаний бабочек, роя ровно из 5 штук, хаотичного полёта, посадки на врага, 1-секундного отсчёта и стихийной детонации зафиксирована в `TEST-40`.
+
+### 9.5b. Исправление рекурсивного спавна роя (~40 -> ровно 5) и хаотичный 3D-полёт бабочек
+
+- **Статус:** реализация, регрессионные автотесты, деплой в MO2 и документация `DONE`. Игровая проверка отслеживается в `TEST-40`.
+- **Цель:** устранить экспоненциальный рекурсивный спавн сиблингов роя (~40–48 бабочек вместо 5 за каст) и сделать полёт бабочек живым, асимметричным и рассинхронизированным.
+- **Изменения:**
+  - Исправление рекурсии (`src/ProjectileRuntime.ixx`): добавлена постоянная таблица живых сиблингов `knownSwarmSiblings_` (очищается в `Reset()` и при смерти снаряда в `PruneInvalid()`), передача `shooter` и `fallbackVelocity` в `PendingSwarmSibling` (чтобы `TryTrack()` на кадре 0 сразу инициализировал сиблинга до первого `Projectile::UpdateImpl` движка), и запрет удаления `pendingSwarmSiblings_`/`pendingGuided_` при раннем возврате `init.Finished()`.
+  - Хаотичный полёт и анимация (`src/domain/Swarm.ixx`, `Config.ixx`, `ProjectileRuntime.ixx`, `ProjectileAnimation.ixx`, `SettingsMenu.ixx`, `include/Firebird/FirebirdBuilder.hpp`, `config/Firebird/Butterflies.json`): добавлены параметры `swarm.flutterAmplitude` (`[0..300]`, по умолчанию `105` у бабочек) и `swarm.flutterFrequencyHz` (`[0.2..6.0]`, по умолчанию `1.45`); по-кастовый детерминированный `castSeed` ломает зеркальную симметрию веера (`spreadYawDeg = 75`, `spreadPitchDeg = 32`, `spawnOffsetRadius = 28`, `speedJitter = 0.22`), разводит по времени выход в наведение (`launchDelayOffset` `0.04..0.32` с) и скорости взмахов крыльев (`animationSpeedScale` `0.86..1.16`); во время `Homing` добавлено 3D-порхание `ComputeSwarmFlutterOffset` (гладко затухающее к 0 при подлёте к `attachDistance`) и асинхронные пульсации скорости `ComputeSwarmSpeedWave`.
+  - Тесты: `TestChaoticSwarmScatterAndFlutter` (`FlightMathTests`), round-trip и валидация `flutterAmplitude`/`flutterFrequencyHz` (`ConfigTests`), `ProfileBuilder::Swarm` (`ApiHeaderTests`).
 
 ---
 

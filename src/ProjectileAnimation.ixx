@@ -14,6 +14,7 @@ export namespace Firebird
     bool  perched{ false };
     bool  armed{ false };
     float phaseOffset{ 0.0f };
+    float speedScale{ 1.0f };
   };
 
   class ProjectileAnimator
@@ -79,11 +80,14 @@ export namespace Firebird
         }
       };
 
+      const float speedScale =
+        (std::isfinite(animState.speedScale) && animState.speedScale > 0.1f) ? animState.speedScale : 1.0f;
+
       for (const auto& animation : nodes_) {
         if (!stateMatches(animation.state)) {
           continue;
         }
-        const float freq = animation.frequencyHz > 0.0f ? animation.frequencyHz : 1.0f;
+        const float freq = (animation.frequencyHz > 0.0f ? animation.frequencyHz : 1.0f) * speedScale;
         const float effectiveElapsed = flight.Elapsed() + (animState.phaseOffset / freq);
 
         if (animation.channel == Config::NodeAnimationChannel::Translate) {
