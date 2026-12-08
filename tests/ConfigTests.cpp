@@ -12,6 +12,7 @@
 
 import Firebird.Config;
 import Firebird.FlightMath;
+import Firebird.Json;
 import Firebird.Navigation;
 import Firebird.SpellMenu;
 import Firebird.SpellPatch;
@@ -1113,6 +1114,141 @@ namespace
       }
     }
   }
+
+  void TestUpdateProfilePreservesV2Bundle()
+  {
+    constexpr std::string_view kV2Bundle = R"json({
+  "schemaVersion": 2,
+  "_customMeta": "keep-root",
+  "presets": {
+    "baseSwarm": {
+      "flight": {
+        "turnRateDegPerSec": 150.0,
+        "searchRadius": 2400.0,
+        "playerFlightMode": "Patrol"
+      },
+      "perch": {
+        "enabled": true,
+        "detonateCount": 3,
+        "detonateDelay": 1.0,
+        "detonateSpell": "MyMod.esp|0x810"
+      }
+    }
+  },
+  "guardians": [
+    {
+      "enhancementEffect": "MyMod.esp|0x900",
+      "attackSpell": "MyMod.esp|0x901",
+      "spawnInterval": 2.0,
+      "enemyRadius": 1500.0
+    }
+  ],
+  "projectiles": [
+    {
+      "extends": "baseSwarm",
+      "projectile": "MyMod.esp|0x800",
+      "_note": "first-entry",
+      "flight": {
+        "turnRateDegPerSec": 180.0
+      }
+    },
+    {
+      "extends": "baseSwarm",
+      "projectile": "MyMod.esp|0x801",
+      "flight": {
+        "turnRateDegPerSec": 210.0
+      }
+    }
+  ]
+})json";
+
+    const auto parsed = Cfg::ParseProfileBundleJson(kV2Bundle);
+    Check(parsed.has_value() && parsed->projectiles.size() == 2 && parsed->guardians.size() == 1,
+      "parses v2 bundle before UpdateProfileJson");
+    if (!parsed || parsed->projectiles.size() != 2) {
+      return;
+    }
+
+    auto edited = parsed->projectiles[0];
+    edited.flight.turnRateDegPerSec = 260.0f;
+    edited.perch.params.enabled = false;
+    edited.perch.detonateSpell.reset();
+
+    const auto savedText = Cfg::UpdateProfileJson(kV2Bundle, edited);
+    Check(savedText.has_value(), "UpdateProfileJson succeeds on v2 bundle");
+    if (!savedText) {
+      std::fprintf(stderr, "  UpdateProfileJson error: %s\n", savedText.error().message.c_str());
+      return;
+    }
+
+    const auto rawAst = Firebird::Json::Parse(*savedText);
+    Check(rawAst && rawAst->IsObject(), "updated v2 bundle parses as valid JSON AST");
+    if (rawAst && rawAst->IsObject()) {
+      const auto* root = rawAst->AsObject();
+      Check(root->contains("schemaVersion") && root->at("schemaVersion").AsNumber() == 2.0,
+        "UpdateProfileJson preserves schemaVersion 2");
+      Check(root->contains("_customMeta") && root->contains("presets") && root->contains("guardians"),
+        "UpdateProfileJson preserves presets, guardians, and custom top-level keys");
+      const auto* projs = root->at("projectiles").AsArray();
+      Check(projs && projs->size() == 2 &&
+              (*projs)[0].AsObject()->contains("extends") &&
+              (*projs)[0].AsObject()->contains("_note"),
+        "UpdateProfileJson preserves entry extends and custom entry keys");
+    }
+
+    const auto reloaded = Cfg::ParseProfileBundleJson(*savedText);
+    Check(reloaded.has_value() && reloaded->projectiles.size() == 2 && reloaded->guardians.size() == 1,
+      "updated v2 bundle reloads with all projectiles and guardians intact");
+    if (reloaded && reloaded->projectiles.size() == 2) {
+      Check(Near(reloaded->projectiles[0].flight.turnRateDegPerSec, 260.0f) &&
+              Near(reloaded->projectiles[0].flight.searchRadius, 2400.0f) &&
+              !reloaded->projectiles[0].perch.params.enabled &&
+              !reloaded->projectiles[0].perch.detonateSpell.has_value(),
+        "updated v2 entry keeps edited values, inherited preset fields, and explicit preset-section disable");
+      Check(Near(reloaded->projectiles[1].flight.turnRateDegPerSec, 210.0f) &&
+              reloaded->projectiles[1].perch.params.enabled,
+        "neighboring v2 entry remains untouched");
+    }
+  }
+
+  void TestJsonUtf16Surrogates()
+  {
+    // Valid surrogate pair: U+1F525 FIRE emoji -> UTF-8 F0 9F 94 A5
+    const auto parsed = Firebird::Json::Parse(R"({"emoji":"\uD83D\uDD25"})");
+    Check(static_cast<bool>(parsed) && parsed->IsObject(), "parses valid UTF-16 surrogate pair");
+    if (parsed && parsed->IsObject()) {
+      const auto* s = parsed->AsObject()->at("emoji").AsString();
+      const std::string expected{
+        static_cast<char>(0xF0), static_cast<char>(0x9F), static_cast<char>(0x94), static_cast<char>(0xA5)
+      };
+      Check(s != nullptr && *s == expected, "decodes UTF-16 surrogate pair to 4-byte UTF-8");
+    }
+    Check(!Firebird::Json::Parse(R"({"bad":"\uD83D"})"), "rejects unpaired high surrogate at end of string");
+    Check(!Firebird::Json::Parse(R"({"bad":"\uD83Dx"})"), "rejects unpaired high surrogate followed by ASCII");
+    Check(!Firebird::Json::Parse(R"({"bad":"\uDC00"})"), "rejects unpaired low surrogate");
+  }
+
+  void TestSpellEditorBuilderPatchJsonRoundTrip()
+  {
+    const std::string json = Firebird::SDK::SpellEditorBuilder(0x0001C789u)
+      .Cost(42)
+      .ChargeTime(0.25f)
+      .IgnoreResistance(true)
+      .ModifyEffect(0, 85.0f, 20u, std::nullopt)
+      .AddEffect(0x000153D3u, 0.5f, 0u, 3u)
+      .RemoveEffect(2)
+      .BuildPatchJson();
+    const auto parsed = Patch::ParsePatchDocumentJson(json);
+    Check(static_cast<bool>(parsed) && parsed.document && parsed.document->spells.size() == 1,
+      "SpellEditorBuilder::BuildPatchJson parses cleanly via ParsePatchDocumentJson");
+    if (parsed && parsed.document && parsed.document->spells.size() == 1) {
+      const auto& s = parsed.document->spells.front();
+      Check(s.target.formId == 0x0001C789u && s.costOverride == 42 &&
+              s.chargeTime && Near(*s.chargeTime, 0.25f) &&
+              s.ignoreResistance == true && s.effects.size() == 3,
+        "SpellEditorBuilder::BuildPatchJson preserves all spell fields and 3 effect ops");
+    }
+  }
 }
 
 int main()
@@ -1136,6 +1272,9 @@ int main()
   TestOrbitAndCollisionConfigRoundTrip();
   TestSwarmPerchAndTranslateNodeAnimations();
   TestProductionButterfliesJson();
+  TestUpdateProfilePreservesV2Bundle();
+  TestJsonUtf16Surrogates();
+  TestSpellEditorBuilderPatchJsonRoundTrip();
 
   if (failures != 0) {
     std::fprintf(stderr, "ConfigTests: %d failure(s)\n", failures);

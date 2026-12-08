@@ -1,11 +1,14 @@
 #include "Firebird/FirebirdAPI.h"
 #include "Firebird/FirebirdBuilder.hpp"
 
+#include <clocale>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
+
+extern "C" int FirebirdCheckC11Abi(void);
 
 namespace
 {
@@ -29,6 +32,8 @@ namespace
     std::uint32_t             lastProjId{};
     std::string               lastProfileJson{};
     std::string               lastPatchJson{};
+    std::string               lastSpellPatchDocJson{};
+    std::uint32_t             applyPatchJsonCalls{};
     FirebirdGuardianDesc      lastGuardian{};
     FirebirdSpellEdit         lastSpellEdit{};
     std::vector<std::string>  effectCalls{};
@@ -57,6 +62,16 @@ namespace
     g_mock.lastPatchJson = json ? json : "";
     if (g_mock.nextResult != FirebirdResult_Ok && errBuf && errBufSize > 0) {
       std::snprintf(errBuf, errBufSize, "mock patch error");
+    }
+    return g_mock.nextResult;
+  }
+
+  FirebirdResult MockApplyPatchJson(const char* json, char* errBuf, std::size_t errBufSize)
+  {
+    ++g_mock.applyPatchJsonCalls;
+    g_mock.lastSpellPatchDocJson = json ? json : "";
+    if (g_mock.nextResult != FirebirdResult_Ok && errBuf && errBufSize > 0) {
+      std::snprintf(errBuf, errBufSize, "mock atomic patch error");
     }
     return g_mock.nextResult;
   }
@@ -157,6 +172,7 @@ namespace
     Check(std::strcmp(FIREBIRD_PLUGIN_NAME, "Firebird") == 0, "FIREBIRD_PLUGIN_NAME is Firebird");
     Check(std::strcmp(FIREBIRD_EXPORT_GET_API, "Firebird_GetApiV1") == 0, "FIREBIRD_EXPORT_GET_API matches");
     Check(sizeof(FirebirdApiV1) > 0 && sizeof(FirebirdApiRequest) > 0, "API structs have valid sizes");
+    Check(FirebirdCheckC11Abi() == 1, "C11 ABI layout and offset assertions compile and pass");
   }
 
   void TestProfileBuilder()
@@ -230,8 +246,9 @@ namespace
 
   void TestSpellEditorBuilder()
   {
+    // Legacy sequential fallback when ApplyPatchJson is null
     g_mock = {};
-    const auto api = MakeMockApi();
+    const auto legacyApi = MakeMockApi();
 
     const auto res = Firebird::SDK::SpellEditorBuilder(0x0001C789u)
       .Cost(42)
@@ -240,9 +257,9 @@ namespace
       .ModifyEffect(0, 85.0f, 20u, std::nullopt)
       .AddEffect(0x000153D3u, 0.5f, 0u, 3u)
       .RemoveEffect(2)
-      .Apply(&api);
+      .Apply(&legacyApi);
 
-    Check(res == FirebirdResult_Ok, "SpellEditorBuilder::Apply succeeds");
+    Check(res == FirebirdResult_Ok, "SpellEditorBuilder::Apply succeeds via legacy fallback");
     Check(g_mock.lastSpellEdit.spellFormId == 0x0001C789u, "SpellEditorBuilder forwards spellFormId");
     Check((g_mock.lastSpellEdit.flags & FirebirdSpellEdit_CostOverride) != 0 && g_mock.lastSpellEdit.costOverride == 42,
       "SpellEditorBuilder sets CostOverride");
@@ -258,6 +275,65 @@ namespace
     }
     Check(Firebird::SDK::SpellEditorBuilder(0x1u).Apply(nullptr) == FirebirdResult_NotReady,
       "SpellEditorBuilder rejects null API");
+
+    // Atomic path via ApplyPatchJson when available
+    g_mock = {};
+    auto atomicApi = MakeMockApi();
+    atomicApi.ApplyPatchJson = &MockApplyPatchJson;
+
+    const auto atomicRes = Firebird::SDK::SpellEditorBuilder(0x0001C789u)
+      .Cost(42)
+      .ChargeTime(0.25f)
+      .IgnoreResistance(true)
+      .ModifyEffect(0, 85.0f, 20u, std::nullopt)
+      .AddEffect(0x000153D3u, 0.5f, 0u, 3u)
+      .RemoveEffect(2)
+      .Apply(&atomicApi);
+
+    Check(atomicRes == FirebirdResult_Ok, "SpellEditorBuilder::Apply succeeds atomically via ApplyPatchJson");
+    Check(g_mock.applyPatchJsonCalls == 1u && g_mock.effectCalls.empty(),
+      "SpellEditorBuilder sends one atomic ApplyPatchJson document instead of partial calls");
+    Check(g_mock.lastSpellPatchDocJson.find("\"target\": 116617") != std::string::npos &&
+            g_mock.lastSpellPatchDocJson.find("\"costOverride\": 42") != std::string::npos &&
+            g_mock.lastSpellPatchDocJson.find("\"chargeTime\": 0.25") != std::string::npos &&
+            g_mock.lastSpellPatchDocJson.find("\"op\": \"modify\"") != std::string::npos &&
+            g_mock.lastSpellPatchDocJson.find("\"op\": \"add\"") != std::string::npos &&
+            g_mock.lastSpellPatchDocJson.find("\"op\": \"remove\"") != std::string::npos,
+      "SpellEditorBuilder::BuildPatchJson serializes spell fields and effect operations");
+  }
+
+  void TestLocaleIndependentJsonFormatting()
+  {
+    const char* prev = std::setlocale(LC_NUMERIC, nullptr);
+    const std::string savedLocale = prev ? prev : "C";
+    const char* commaLocales[] = { "de-DE", "German_Germany.1252", "fr-FR", "ru-RU" };
+    bool switched = false;
+    for (const char* loc : commaLocales) {
+      if (std::setlocale(LC_NUMERIC, loc) != nullptr) {
+        switched = true;
+        break;
+      }
+    }
+
+    const std::string profJson = Firebird::SDK::ProfileBuilder()
+      .TurnRate(125.5f)
+      .LaunchDelay(0.25f)
+      .GhostColors({ 0.75f, 0.5f, 0.25f, 0.9f }, { 0.1f, 0.2f, 0.3f, 0.0f }, 3.5f, 0.8f, 2.2f)
+      .BuildJson();
+    const std::string patchJson = Firebird::SDK::SpellEditorBuilder(0x1C789u)
+      .ChargeTime(0.35f)
+      .ModifyEffect(0, 12.75f)
+      .BuildPatchJson();
+
+    std::setlocale(LC_NUMERIC, savedLocale.c_str());
+
+    Check(profJson.find("125.5") != std::string::npos && profJson.find("0.25") != std::string::npos &&
+            profJson.find("0.75") != std::string::npos && profJson.find("125,5") == std::string::npos,
+      "ProfileBuilder uses '.' decimal separator regardless of C locale");
+    Check(patchJson.find("0.35") != std::string::npos && patchJson.find("12.75") != std::string::npos &&
+            patchJson.find("12,75") == std::string::npos,
+      "SpellEditorBuilder uses '.' decimal separator regardless of C locale");
+    (void)switched;
   }
 
   void TestGuardianAndLaunchBuilders()
@@ -327,6 +403,7 @@ int main()
   TestAbiConstants();
   TestProfileBuilder();
   TestSpellEditorBuilder();
+  TestLocaleIndependentJsonFormatting();
   TestGuardianAndLaunchBuilders();
   TestMessagingHandshake();
 

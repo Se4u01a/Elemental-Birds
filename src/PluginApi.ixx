@@ -6,6 +6,7 @@ module;
 #include <atomic>
 #include <cstring>
 #include <functional>
+#include <shared_mutex>
 
 export module Firebird.PluginApi;
 import Firebird.FlightMath;
@@ -18,12 +19,14 @@ namespace Firebird::PluginApi::detail
 {
     struct Host
     {
-      SettingsStore*        settings{};
-      SpellEditor*          spellEditor{};
-      ProjectileRuntime*    projectiles{};
-      std::function<void()> reloadAll{};
-      std::atomic<DWORD>    mainThreadId{ 0 };
-      std::atomic<bool>     ready{ false };
+      mutable std::shared_mutex  hostMutex{};
+      SettingsStore*             settings{};
+      SpellEditor*               spellEditor{};
+      ProjectileRuntime*         projectiles{};
+      std::function<void()>      reloadAll{};
+      std::atomic<DWORD>         mainThreadId{ 0 };
+      std::atomic<bool>          ready{ false };
+      std::atomic<std::uint64_t> sessionGeneration{ 1u };
     };
 
     Host g_host{};
@@ -87,6 +90,7 @@ namespace Firebird::PluginApi::detail
         WriteError(errBuf, errBufSize, res.error);
         return res.formNotFound ? FirebirdResult_FormNotFound : FirebirdResult_ValidationFailed;
       }
+      g_host.projectiles->SyncInitialSuppressRules();
       return FirebirdResult_Ok;
     }
 
@@ -105,6 +109,7 @@ namespace Firebird::PluginApi::detail
         WriteError(errBuf, errBufSize, res.error);
         return res.formNotFound ? FirebirdResult_NotFound : FirebirdResult_ValidationFailed;
       }
+      g_host.projectiles->SyncInitialSuppressRules();
       return FirebirdResult_Ok;
     }
 
@@ -116,12 +121,20 @@ namespace Firebird::PluginApi::detail
       if (projFormId == 0) {
         return FirebirdResult_InvalidArgument;
       }
-      return g_host.settings->UnregisterRuntimeProfile(projFormId) ? FirebirdResult_Ok : FirebirdResult_NotFound;
+      if (!g_host.settings->UnregisterRuntimeProfile(projFormId)) {
+        return FirebirdResult_NotFound;
+      }
+      g_host.projectiles->SyncInitialSuppressRules();
+      return FirebirdResult_Ok;
     }
 
     std::int32_t HasProfile(std::uint32_t projFormId)
     {
-      if (!g_host.ready.load(std::memory_order_acquire) || !g_host.settings || projFormId == 0) {
+      if (projFormId == 0) {
+        return 0;
+      }
+      std::shared_lock lock{ g_host.hostMutex };
+      if (!g_host.ready.load(std::memory_order_acquire) || !g_host.settings) {
         return 0;
       }
       return g_host.settings->HasProfile(projFormId) ? 1 : 0;
@@ -130,6 +143,7 @@ namespace Firebird::PluginApi::detail
     FirebirdResult ExportProfileJson(
       std::uint32_t projFormId, char* outBuf, std::size_t outBufSize, std::size_t* outWritten)
     {
+      std::shared_lock lock{ g_host.hostMutex };
       if (!g_host.ready.load(std::memory_order_acquire) || !g_host.settings) {
         return FirebirdResult_NotReady;
       }
@@ -172,6 +186,7 @@ namespace Firebird::PluginApi::detail
       if (!res.ok) {
         return res.formNotFound ? FirebirdResult_FormNotFound : FirebirdResult_ValidationFailed;
       }
+      g_host.projectiles->SyncInitialSuppressRules();
       return FirebirdResult_Ok;
     }
 
@@ -183,9 +198,11 @@ namespace Firebird::PluginApi::detail
       if (enhancementEffectId == 0) {
         return FirebirdResult_InvalidArgument;
       }
-      return g_host.settings->UnregisterRuntimeGuardian(enhancementEffectId)
-        ? FirebirdResult_Ok
-        : FirebirdResult_NotFound;
+      if (!g_host.settings->UnregisterRuntimeGuardian(enhancementEffectId)) {
+        return FirebirdResult_NotFound;
+      }
+      g_host.projectiles->SyncInitialSuppressRules();
+      return FirebirdResult_Ok;
     }
 
     FirebirdResult ApplyPatchJson(const char* patchJsonUtf8, char* errBuf, std::size_t errBufSize)
@@ -447,7 +464,11 @@ namespace Firebird::PluginApi::detail
 
     std::uint64_t SubscribeEvents(FirebirdEventCallback callback, void* userData)
     {
-      if (!g_host.projectiles || !callback) {
+      if (!callback) {
+        return 0;
+      }
+      std::shared_lock lock{ g_host.hostMutex };
+      if (!g_host.projectiles) {
         return 0;
       }
       return g_host.projectiles->SubscribeEvents(callback, userData);
@@ -455,6 +476,7 @@ namespace Firebird::PluginApi::detail
 
     FirebirdResult UnsubscribeEvents(std::uint64_t token)
     {
+      std::shared_lock lock{ g_host.hostMutex };
       if (!g_host.projectiles) {
         return FirebirdResult_NotReady;
       }
@@ -463,6 +485,7 @@ namespace Firebird::PluginApi::detail
 
     std::uint32_t GetActiveBirdCount()
     {
+      std::shared_lock lock{ g_host.hostMutex };
       if (!g_host.ready.load(std::memory_order_acquire) || !g_host.projectiles) {
         return 0;
       }
@@ -471,10 +494,11 @@ namespace Firebird::PluginApi::detail
 
     std::uint32_t GetBirdLimit()
     {
+      std::shared_lock lock{ g_host.hostMutex };
       if (!g_host.ready.load(std::memory_order_acquire) || !g_host.settings) {
         return 0;
       }
-      return g_host.settings->BirdLimit();
+      return g_host.settings->CachedBirdLimit();
     }
 
     FirebirdResult ReloadAll()
@@ -528,6 +552,7 @@ export namespace Firebird::PluginApi
     ProjectileRuntime&    projectiles,
     std::function<void()> reloadAll)
   {
+    std::unique_lock lock{ detail::g_host.hostMutex };
     detail::g_host.settings = &settings;
     detail::g_host.spellEditor = &spellEditor;
     detail::g_host.projectiles = &projectiles;
@@ -541,16 +566,32 @@ export namespace Firebird::PluginApi
     detail::g_host.ready.store(true, std::memory_order_release);
   }
 
+  [[nodiscard]] std::uint64_t SessionGeneration() noexcept
+  {
+    return detail::g_host.sessionGeneration.load(std::memory_order_acquire);
+  }
+
+  void AdvanceSessionGeneration() noexcept
+  {
+    detail::g_host.sessionGeneration.fetch_add(1u, std::memory_order_acq_rel);
+  }
+
   void Unbind() noexcept
   {
     detail::g_host.ready.store(false, std::memory_order_release);
-    if (detail::g_host.projectiles) {
-      detail::g_host.projectiles->ClearEventSubscribers();
+    detail::g_host.sessionGeneration.fetch_add(1u, std::memory_order_acq_rel);
+    ProjectileRuntime* projectiles = nullptr;
+    {
+      std::unique_lock lock{ detail::g_host.hostMutex };
+      projectiles = detail::g_host.projectiles;
+      detail::g_host.settings = nullptr;
+      detail::g_host.spellEditor = nullptr;
+      detail::g_host.projectiles = nullptr;
+      detail::g_host.reloadAll = {};
     }
-    detail::g_host.settings = nullptr;
-    detail::g_host.spellEditor = nullptr;
-    detail::g_host.projectiles = nullptr;
-    detail::g_host.reloadAll = {};
+    if (projectiles) {
+      projectiles->ClearEventSubscribers();
+    }
   }
 
   [[nodiscard]] const FirebirdApiV1* GetTable() noexcept

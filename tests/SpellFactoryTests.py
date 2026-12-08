@@ -63,6 +63,48 @@ def main():
             result = subprocess.run([sys.executable, ROOT / "tools/BuildSpell.py", manifest, output,
                                      "--validator", validator], capture_output=True)
             assert result.returncode == 1 and output.read_bytes() == data, key
+
+        # P2-10: Reject NIFs with truncated footer, trailing garbage, or out-of-range root indices.
+        valid_nif = source.with_suffix(".nif").read_bytes()
+        for label, bad_nif in (
+            ("truncated_footer", valid_nif[:-2]),
+            ("trailing_garbage", valid_nif + b"\x00\x00"),
+            ("bad_root_index", valid_nif[:-4] + struct.pack("<i", 999)),
+        ):
+            bad_model = Path(work) / f"{label}.nif"
+            bad_model.write_bytes(bad_nif)
+            spec = json.loads(source.read_text())
+            spec["model"] = str(bad_model)
+            manifest.write_text(json.dumps(spec))
+            result = subprocess.run([sys.executable, ROOT / "tools/BuildSpell.py", manifest, output,
+                                     "--validator", validator], capture_output=True)
+            assert result.returncode == 1 and output.read_bytes() == data, label
+
+        # P3-04: ValidateProfile accepts full runtime bundles (presets + guardians) by default and INI via --ini.
+        bundle_path = Path(work) / "Bundle.json"
+        bundle_path.write_text(json.dumps({
+            "schemaVersion": 1,
+            "presets": {
+                "base_bird": {
+                    "flight": {"turnRateDegPerSec": 180.0, "accelerateToSpeed": 900.0}
+                }
+            },
+            "projectiles": [
+                {"projectile": "ArcRing.esp|0x000800", "extends": "base_bird"}
+            ],
+            "guardians": [
+                {
+                    "enhancementEffect": "ArcRing.esp|0x000801",
+                    "attackSpell": "ArcRing.esp|0x000802",
+                    "spawnIntervalSec": 2.0,
+                    "enemyRadius": 1200.0
+                }
+            ]
+        }), encoding="utf-8")
+        res_bundle = subprocess.run([validator, bundle_path], capture_output=True, text=True)
+        assert res_bundle.returncode == 0, res_bundle.stderr
+        res_ini = subprocess.run([validator, "--ini", ROOT / "config/Firebird.ini"], capture_output=True, text=True)
+        assert res_ini.returncode == 0, res_ini.stderr
     print("SpellFactoryTests: all contracts passed")
 
 

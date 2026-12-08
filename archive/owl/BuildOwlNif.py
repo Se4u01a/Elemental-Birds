@@ -25,9 +25,14 @@ import struct
 import sys
 from pathlib import Path
 
+ARCHIVE_DIR = Path(__file__).resolve().parent
+ROOT = ARCHIVE_DIR.parent.parent
+TOOLS_DIR = ROOT / "tools"
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
 from BuildHawkNif import pack_node_block, parse_nif
 
-ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SRC_DIR = (
     ROOT
     / "barn owls (se-ae)-161267-1-1760188473"
@@ -38,9 +43,9 @@ DEFAULT_SRC_NIF = DEFAULT_SRC_DIR / "Meshes" / "Mihail Monsters and Animals" / "
 DEFAULT_SRC_DIFFUSE = DEFAULT_SRC_DIR / "Textures" / "Mihail Monsters and Animals" / "Chicken" / "owl" / "owl.dds"
 DEFAULT_SRC_NORMAL = DEFAULT_SRC_DIR / "Textures" / "Mihail Monsters and Animals" / "Chicken" / "owl" / "owl_n.dds"
 
-DEFAULT_OUT_NIF = ROOT / "content" / "meshes" / "Firebird" / "FrostOwl.nif"
-DEFAULT_OUT_DIFFUSE = ROOT / "content" / "textures" / "Firebird" / "FrostOwl.dds"
-DEFAULT_OUT_NORMAL = ROOT / "content" / "textures" / "Firebird" / "FrostOwl_n.dds"
+DEFAULT_OUT_NIF = ARCHIVE_DIR / "FrostOwl.nif"
+DEFAULT_OUT_DIFFUSE = ARCHIVE_DIR / "FrostOwl.dds"
+DEFAULT_OUT_NORMAL = ARCHIVE_DIR / "FrostOwl_n.dds"
 
 TEX_DIFFUSE_PATH = "textures\\Firebird\\FrostOwl.dds"
 TEX_NORMAL_PATH = "textures\\Firebird\\FrostOwl_n.dds"

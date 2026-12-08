@@ -3,11 +3,11 @@ module;
 #include "PCH.h"
 #include "Firebird/FirebirdAPI.h"
 #include <atomic>
-#include <mutex>
 
 export module Firebird.ProjectileRuntime;
 import Firebird.Config;
 import Firebird.Coverage;
+import Firebird.EventBus;
 import Firebird.FlightMath;
 import Firebird.Guardian;
 import Firebird.Navigation;
@@ -55,9 +55,74 @@ export namespace Firebird
       operational_ = operational;
     }
 
+    void SyncInitialSuppressRules(bool force = false) noexcept
+    {
+      const auto rev = settings_.Revision();
+      if (!force && publishedInitialSuppressRev_ == rev) {
+        return;
+      }
+
+      std::size_t count = 0;
+      const auto mapCaster = [](Config::CasterFilter filter) noexcept {
+        switch (filter) {
+          case Config::CasterFilter::Player:
+            return Flight::InitialSuppressCaster::Player;
+          case Config::CasterFilter::NPC:
+            return Flight::InitialSuppressCaster::NPC;
+          default:
+            return Flight::InitialSuppressCaster::Both;
+        }
+      };
+      const auto addRule = [&](RE::FormID baseId, Flight::InitialSuppressCaster caster) noexcept {
+        if (baseId == 0) {
+          return;
+        }
+        for (std::size_t i = 0; i < count; ++i) {
+          if (initialSuppressRules_[i].baseFormId == baseId) {
+            if (initialSuppressRules_[i].casterFilter != caster) {
+              initialSuppressRules_[i].casterFilter = Flight::InitialSuppressCaster::Both;
+            }
+            initialSuppressRules_[i].ignoreCollisions = true;
+            return;
+          }
+        }
+        if (count < initialSuppressRules_.size()) {
+          initialSuppressRules_[count++] = Flight::InitialSuppressRule{ baseId, caster, true };
+        }
+      };
+
+      for (const auto& [baseId, prof] : settings_.Profiles()) {
+        if (prof.config.flight.ignoreCollisionUntilImpact || prof.config.perch.params.enabled) {
+          addRule(baseId, mapCaster(prof.config.casterFilter));
+        }
+      }
+      for (const auto& guardian : settings_.Guardians()) {
+        if (!guardian.projectile || !guardian.attack) {
+          continue;
+        }
+        const auto* attackEffect = guardian.attack->GetAVEffect();
+        const auto* attackBase = attackEffect ? attackEffect->data.projectileBase : nullptr;
+        const auto* prof = attackBase ? settings_.FindProfile(attackBase->GetFormID()) : nullptr;
+        if (prof && (prof->config.flight.ignoreCollisionUntilImpact || prof->config.perch.params.enabled)) {
+          addRule(guardian.projectile->GetFormID(), mapCaster(prof->config.casterFilter));
+        }
+      }
+
+      ProjectileHooks::PublishInitialSuppress(
+        std::span<const Flight::InitialSuppressRule>(initialSuppressRules_.data(), count));
+      publishedInitialSuppressRev_ = rev;
+    }
+
+    void ClearInitialSuppressRules() noexcept
+    {
+      publishedInitialSuppressRev_ = 0u;
+      ProjectileHooks::PublishInitialSuppress({});
+    }
+
     void Reset()
     {
       for (auto& [_, bird] : birds_) {
+        RestoreBaseMeshVisibility(bird);
         RestoreProjectileRange(bird);
         EmitBirdEvent(bird, nullptr, FirebirdEventType_Finished, FirebirdFinishReason_SessionReset);
         if (bird.guardianEffect != 0 || bird.perchManaged) {
@@ -73,6 +138,7 @@ export namespace Firebird
       QueueUntrackedPerchProjectilesForCleanup();
       FlushExpiredKills();
       birds_.clear();
+      SyncActiveCount();
       pendingGuardians_.clear();
       pendingGuided_.clear();
       pendingSwarmBursts_.clear();
@@ -84,43 +150,29 @@ export namespace Firebird
       pendingDrops_.clear();
       frameProjectiles_.clear();
       reportedPatrolCapacity_ = false;
+      eventBus_.Flush();
     }
 
     std::uint64_t SubscribeEvents(FirebirdEventCallback callback, void* userData)
     {
-      if (!callback) {
-        return 0;
-      }
-      std::scoped_lock lock{ eventMutex_ };
-      const std::uint64_t token = ++nextEventToken_;
-      subscribers_.push_back({ token, callback, userData });
-      hasSubscribers_.store(true, std::memory_order_release);
-      return token;
+      return eventBus_.Subscribe(callback, userData);
     }
 
     bool UnsubscribeEvents(std::uint64_t token)
     {
-      if (token == 0) {
-        return false;
-      }
-      std::scoped_lock lock{ eventMutex_ };
-      const auto erased = std::erase_if(subscribers_, [token](const EventSubscription& sub) {
-        return sub.token == token;
-      });
-      hasSubscribers_.store(!subscribers_.empty(), std::memory_order_release);
-      return erased > 0;
+      return eventBus_.Unsubscribe(token);
     }
 
     void ClearEventSubscribers()
     {
-      std::scoped_lock lock{ eventMutex_ };
-      subscribers_.clear();
-      hasSubscribers_.store(false, std::memory_order_release);
+      eventBus_.ClearSubscribers();
+      eventBus_.DiscardQueued();
     }
 
     void UpdateFrame(float delta, double gameTime, Silhouettes::SilhouettePoolManager& silhouettes,
       bool captureSilhouettes)
     {
+      SyncInitialSuppressRules();
       PruneInvalid();
       PrunePendingGuardians();
       PrunePendingGuided();
@@ -138,7 +190,13 @@ export namespace Firebird
       if (captureSilhouettes) {
         silhouettes.Tick(gameTime, settings_.Limits().idlePoolSeconds);
         EmitGhostTrails(silhouettes, gameTime);
+      } else {
+        for (auto& [_, bird] : birds_) {
+          RestoreBaseMeshVisibility(bird);
+        }
       }
+      SyncActiveCount();
+      eventBus_.Flush();
     }
 
     GuidedLaunchStatus LaunchGuided(
@@ -237,9 +295,12 @@ export namespace Firebird
         return;
       }
 
-      const auto slots = MeasureBirdSlots();
+      const RE::FormID quotaId = binding.quotaGlobal ? binding.quotaGlobal->GetFormID() : 0u;
+      const auto slots = MeasureBirdSlots(quotaId);
+      const std::size_t pendingForQuota = CountPendingGuardiansForQuota(quotaId);
+      const std::size_t otherPending = pendingGuardians_.size() - pendingForQuota;
       const auto limit = settings_.BirdLimitFor(binding.quotaGlobal);
-      if (!slots.HasRoom(limit, birds_.size(), settings_.Limits().maxActiveBirds, pendingGuardians_.size())) {
+      if (!slots.HasRoom(limit, birds_.size() + otherPending, settings_.Limits().maxActiveBirds, pendingForQuota)) {
         return;
       }
 
@@ -264,6 +325,7 @@ export namespace Firebird
           caster.GetHandle(),
           binding.effect->GetFormID(),
           base->GetFormID(),
+          quotaId,
           binding.enemyRadius,
           binding.orbitRadius,
           binding.waitingSpeed,
@@ -381,6 +443,7 @@ export namespace Firebird
       const auto* profile = settings_.FindProfile(bird.projectileBaseId);
       const bool projFinished = IsProjectileFinished(runtime);
       if (!profile || projFinished || (bird.perched && !profile->config.perch.params.enabled)) {
+        RestoreBaseMeshVisibility(bird);
         bird.extendedRange.Restore(runtime.range);
         if (!projFinished && (bird.guardianEffect != 0 || bird.perchManaged)) {
           pendingKills_.push_back(bird.projectileHandle);
@@ -391,6 +454,7 @@ export namespace Firebird
           FirebirdEventType_Finished,
           projFinished ? FirebirdFinishReason_ImpactOrDestroyed : FirebirdFinishReason_Stopped);
         birds_.erase(it);
+        SyncActiveCount();
         return;
       }
 
@@ -406,10 +470,12 @@ export namespace Firebird
       const bool managesPerch = !guardian && perchCfg.enabled;
       if (managesPerch && bird.shooterHandle &&
           (!IsSwarmCasterActive(caster) || !Targeting::SharesLoadedArea(*projectile, *caster))) {
+        RestoreBaseMeshVisibility(bird);
         bird.extendedRange.Restore(runtime.range);
         pendingKills_.push_back(bird.projectileHandle);
         EmitBirdEvent(bird, projectile, FirebirdEventType_Finished, FirebirdFinishReason_Stopped);
         birds_.erase(it);
+        SyncActiveCount();
         return;
       }
       bird.perchManaged |= managesPerch;
@@ -422,20 +488,24 @@ export namespace Firebird
         if (!target || target->IsDeleted() || target->IsDisabled() ||
             !Targeting::SharesLoadedArea(*projectile, *target) ||
             (target->IsDead() && !bird.perchArmed)) {
+          RestoreBaseMeshVisibility(bird);
           bird.extendedRange.Restore(runtime.range);
           pendingKills_.push_back(bird.projectileHandle);
           EmitBirdEvent(bird, projectile, FirebirdEventType_Finished, FirebirdFinishReason_Stopped);
           birds_.erase(it);
+          SyncActiveCount();
           return;
         }
 
         bird.perchElapsed += delta;
         bird.controller.AdvanceClockOnly(delta);
         if (!bird.perchArmed && bird.perchElapsed >= perchCfg.maxPerchTime) {
+          RestoreBaseMeshVisibility(bird);
           bird.extendedRange.Restore(runtime.range);
           pendingKills_.push_back(bird.projectileHandle);
           EmitBirdEvent(bird, projectile, FirebirdEventType_Finished, FirebirdFinishReason_Expired);
           birds_.erase(it);
+          SyncActiveCount();
           return;
         }
 
@@ -456,20 +526,24 @@ export namespace Firebird
       const auto effectiveFlightMode = bird.overrideFlightMode.value_or(flightCfg.playerFlightMode);
       if (guardian && (!GuardianEffectIsActive(caster, bird.guardianEffect) ||
                        !Targeting::SharesLoadedArea(*projectile, *caster))) {
+        RestoreBaseMeshVisibility(bird);
         bird.extendedRange.Restore(runtime.range);
         EmitBirdEvent(bird, projectile, FirebirdEventType_Finished, FirebirdFinishReason_GuardianEnded);
         pendingKills_.push_back(bird.projectileHandle);
         birds_.erase(it);
+        SyncActiveCount();
         return;
       }
 
       const bool isPerchSwarm = !guardian && IsPerchSwarmProfile(profile->config);
       const bool wantsBirdSlot = guardian || (!isPerchSwarm && IsPlayerPatrol(caster, effectiveFlightMode));
       if (wantsBirdSlot && !bird.hasBirdSlot && !MakeRoomForPlayerPatrol(true)) {
+        RestoreBaseMeshVisibility(bird);
         bird.extendedRange.Restore(runtime.range);
         EmitBirdEvent(bird, projectile, FirebirdEventType_Finished, FirebirdFinishReason_RetiredByQuota);
         pendingKills_.push_back(bird.projectileHandle);
         birds_.erase(it);
+        SyncActiveCount();
         return;
       }
       bird.hasBirdSlot = wantsBirdSlot;
@@ -533,39 +607,46 @@ export namespace Firebird
       const std::optional<float> trueTargetDist =
         aimPoint ? std::optional<float>(Flight::Distance(currentPos, *aimPoint)) : std::nullopt;
 
-      // Transition into perched state on the enemy once within attach distance.
+      // Transition into perched state on the enemy once within attach distance AND directly reachable (P2-03).
       if (perchCfg.enabled && hasLockedTarget && trueTargetDist) {
         if (const auto targetRef = bird.targetHandle.get()) {
           const float attachThreshold = perchCfg.attachDistance + EstimateActorRadius(*targetRef) * 0.5f;
           if (*trueTargetDist <= attachThreshold) {
-            bird.perched = true;
-            bird.perchArmed = false;
-            bird.perchElapsed = 0.0f;
-            bird.perchSlot = AllocatePerchSlot(targetRef->GetFormID());
-            bird.suppressCollisions = true;
-            bird.steeringDir.reset();
-            bird.avoidingObstacle = false;
-            bird.urgentGroundPullUp = false;
-            bird.navState.Reset();
-            bird.extendedRange.Maintain(runtime.range, runtime.distanceMoved);
+            const auto targetFeet = targetRef->GetPosition();
+            const Flight::Vec3 targetFeetVec{ targetFeet.x, targetFeet.y, targetFeet.z };
+            if (ObstacleAvoidance::CanReachDirectly(
+                  projectile, caster, targetRef.get(), currentPos, *aimPoint, targetFeetVec, profile->config.avoidance)) {
+              RestoreBaseMeshVisibility(bird);
+              bird.perched = true;
+              bird.perchArmed = false;
+              bird.perchElapsed = 0.0f;
+              bird.perchSlot = AllocatePerchSlot(targetRef->GetFormID());
+              bird.suppressCollisions = true;
+              bird.steeringDir.reset();
+              bird.avoidingObstacle = false;
+              bird.urgentGroundPullUp = false;
+              bird.navState.Reset(true);
+              bird.extendedRange.Maintain(runtime.range, runtime.distanceMoved);
 
-            const auto pose = ComputePerchPoseForActor(*targetRef, bird.perchSlot, perchCfg.surfaceOffset);
-            runtime.linearVelocity = { 0.0f, 0.0f, 0.0f };
-            projectile->data.angle.x = pose.angles.pitch;
-            projectile->data.angle.z = pose.angles.yaw;
-            projectile->SetPosition(RE::NiPoint3{ pose.position.x, pose.position.y, pose.position.z });
-            projectile->Update3DPosition(true);
-            bird.lastPitch = pose.angles.pitch;
-            bird.lastYaw = pose.angles.yaw;
-            bird.lastYawRate = 0.0f;
-            return;
+              const auto pose = ComputePerchPoseForActor(*targetRef, bird.perchSlot, perchCfg.surfaceOffset);
+              runtime.linearVelocity = { 0.0f, 0.0f, 0.0f };
+              projectile->data.angle.x = pose.angles.pitch;
+              projectile->data.angle.z = pose.angles.yaw;
+              projectile->SetPosition(RE::NiPoint3{ pose.position.x, pose.position.y, pose.position.z });
+              projectile->Update3DPosition(true);
+              bird.lastPitch = pose.angles.pitch;
+              bird.lastYaw = pose.angles.yaw;
+              bird.lastYawRate = 0.0f;
+              return;
+            }
           }
         }
       }
 
       const bool patrolling = playerFlight.keepFlying && needsTarget && !hasLockedTarget;
       if (patrolling != bird.patrolPoint.has_value()) {
-        bird.navState.Reset();
+        // P3-01: Preserve seeded swarm orbitDirection when entering/exiting patrol.
+        bird.navState.Reset(true);
         bird.steeringDir.reset();
         bird.avoidingObstacle = false;
         bird.urgentGroundPullUp = false;
@@ -739,6 +820,7 @@ export namespace Firebird
         urgentAvoidance,
         playerFlight.keepFlying);
       if (step.Finished()) {
+        RestoreBaseMeshVisibility(bird);
         bird.extendedRange.Restore(runtime.range);
         if (bird.perchManaged || step.finishReason == Flight::FinishReason::NoTargetTimeout ||
             step.finishReason == Flight::FinishReason::Expired) {
@@ -754,6 +836,7 @@ export namespace Firebird
           bird.controller.TimeWithoutTarget());
 #endif
         birds_.erase(it);
+        SyncActiveCount();
         return;
       }
 
@@ -891,14 +974,14 @@ export namespace Firebird
 
       struct GroupStats
       {
-        std::uint32_t       count{ 0u };
-        RE::ActorHandle     targetHandle{};
-        RE::ObjectRefHandle casterHandle{};
-        float               maxCastPower{ 1.0f };
+        std::uint32_t                                             count{ 0u };
+        RE::ActorHandle                                           targetHandle{};
+        std::vector<Swarm::PerchMemberAttribution>                members{};
+        std::unordered_map<std::uint32_t, RE::ObjectRefHandle>    casterHandles{};
       };
 
       std::unordered_map<std::uint64_t, GroupStats> activeCounts;
-      for (const auto& [_, bird] : birds_) {
+      for (const auto& [birdKey, bird] : birds_) {
         if (!bird.perched) {
           continue;
         }
@@ -912,10 +995,19 @@ export namespace Firebird
         if (!stats.targetHandle) {
           stats.targetHandle = bird.targetHandle;
         }
-        if (!stats.casterHandle && bird.shooterHandle) {
-          stats.casterHandle = bird.shooterHandle;
+        std::uint32_t casterId = 0u;
+        if (const auto shooter = bird.shooterHandle.get()) {
+          casterId = shooter->GetFormID();
+          if (casterId != 0u) {
+            stats.casterHandles.try_emplace(casterId, bird.shooterHandle);
+          }
         }
-        stats.maxCastPower = std::max(stats.maxCastPower, bird.castPower);
+        stats.members.push_back(Swarm::PerchMemberAttribution{
+          .casterFormId = casterId,
+          .handleKey = birdKey,
+          .castPower = bird.castPower,
+          .perchElapsed = bird.perchElapsed
+        });
       }
 
       // Drop stale groups that no longer have any perched projectiles.
@@ -944,13 +1036,21 @@ export namespace Firebird
           delta);
 
         if (step.detonateNow) {
+          const auto attribution = Swarm::SelectPerchDetonationAttribution(stats.members);
+          RE::ObjectRefHandle attributedCaster{};
+          if (attribution.casterFormId != 0u) {
+            if (const auto casterIt = stats.casterHandles.find(attribution.casterFormId);
+                casterIt != stats.casterHandles.end()) {
+              attributedCaster = casterIt->second;
+            }
+          }
           pendingDetonations_.push_back(PendingDetonation{
             .targetHandle = stats.targetHandle,
-            .casterHandle = stats.casterHandle,
+            .casterHandle = attributedCaster,
             .spellFormId = profile->perchDetonateSpellFormId,
             .explosionFormId = profile->perchDetonateExplosionFormId,
             .radius = perchCfg.detonateRadius,
-            .castPower = stats.maxCastPower
+            .castPower = attribution.castPower
           });
           detonatingGroups.push_back(groupKey);
           perchGroups_.erase(groupKey);
@@ -977,6 +1077,7 @@ export namespace Firebird
             }
           }
           if (eraseBird) {
+            RestoreBaseMeshVisibility(it->second);
             RestoreProjectileRange(it->second);
             const auto projRef = it->second.projectileHandle.get();
             EmitBirdEvent(
@@ -990,6 +1091,7 @@ export namespace Firebird
             ++it;
           }
         }
+        SyncActiveCount();
       }
     }
 
@@ -1205,7 +1307,7 @@ export namespace Firebird
         if (phase == Flight::FlightPhase::Launch) {
           if (bird.navTargetFormId != 0) {
             bird.navTargetFormId = 0;
-            bird.navState.Reset();
+            bird.navState.Reset(true);
           }
           const auto nav = ObstacleAvoidance::UpdateGroundClearanceOnly(
             proj,
@@ -1229,7 +1331,7 @@ export namespace Firebird
         if (!target) {
           if (bird.navTargetFormId != 0) {
             bird.navTargetFormId = 0;
-            bird.navState.Reset();
+            bird.navState.Reset(true);
           }
           if (bird.returningToPlayer) {
             bird.navState.ClearPath();
@@ -1308,7 +1410,7 @@ export namespace Firebird
 
         if (target->GetFormID() != bird.navTargetFormId) {
           bird.navTargetFormId = target->GetFormID();
-          bird.navState.Reset();
+          bird.navState.Reset(true);
           bird.steeringDir.reset();
           bird.avoidingObstacle = false;
           bird.urgentGroundPullUp = false;
@@ -1401,6 +1503,7 @@ export namespace Firebird
         const auto ref = bird.projectileHandle.get();
         auto* proj = ref ? ref->AsProjectile() : nullptr;
         if (!proj || IsProjectileFinished(proj->GetProjectileRuntimeData())) {
+          RestoreBaseMeshVisibility(bird);
           if (!ghostCfg.enabled) {
             silhouettes.DetachPhantomsForBird(birdKey);
           }
@@ -1409,12 +1512,8 @@ export namespace Firebird
 
         auto* root3d = proj->Get3D(false);
         auto* rootNode = root3d ? root3d->AsNode() : nullptr;
-        const bool hideBase = !bird.perched && ghostCfg.enabled && ghostCfg.hideBaseMesh;
-        if (rootNode) {
-          rootNode->GetFlags().set(hideBase, RE::NiAVObject::Flag::kHidden);
-        }
-
         if (bird.perched || !ghostCfg.enabled) {
+          RestoreBaseMeshVisibility(bird);
           silhouettes.DetachPhantomsForBird(birdKey);
           continue;
         }
@@ -1422,7 +1521,7 @@ export namespace Firebird
           continue;
         }
 
-        if (hideBase && !profile->config.wingAnimation.params.enabled) {
+        if (bird.baseMeshHiddenByFirebird && !profile->config.wingAnimation.params.enabled) {
           RE::NiUpdateData updateData{ 0.0f, RE::NiUpdateData::Flag::kNone };
           rootNode->Update(updateData);
         }
@@ -1441,25 +1540,33 @@ export namespace Firebird
             ghostCfg.gradient,
             limits.totalSlots,
             budget);
-          continue;
+        } else {
+          // Switching live from SmoothPhantom -> Stepped clears active smooth echoes immediately.
+          silhouettes.DetachPhantomsForBird(birdKey);
+
+          if (bird.ghostCadence.ConsumeDue(gameTime, ghostCfg.interval)) {
+            silhouettes.TryEmit(
+              bird.projectileBaseId,
+              rootNode,
+              gameTime,
+              ghostCfg.lifetime,
+              ghostCfg.poolSlots,
+              ghostCfg.gradient,
+              limits.totalSlots,
+              budget,
+              birdKey);
+          }
         }
 
-        // Switching live from SmoothPhantom -> Stepped clears active smooth echoes immediately.
-        silhouettes.DetachPhantomsForBird(birdKey);
-
-        if (!bird.ghostCadence.ConsumeDue(gameTime, ghostCfg.interval)) {
-          continue;
+        const bool shouldHide = ghostCfg.hideBaseMesh &&
+          silhouettes.HasVisibleGhostForBird(birdKey, bird.projectileBaseId);
+        if (shouldHide) {
+          rootNode->GetFlags().set(true, RE::NiAVObject::Flag::kHidden);
+          bird.baseMeshHiddenByFirebird = true;
+        } else if (bird.baseMeshHiddenByFirebird) {
+          rootNode->GetFlags().set(false, RE::NiAVObject::Flag::kHidden);
+          bird.baseMeshHiddenByFirebird = false;
         }
-
-        silhouettes.TryEmit(
-          bird.projectileBaseId,
-          rootNode,
-          gameTime,
-          ghostCfg.lifetime,
-          ghostCfg.poolSlots,
-          ghostCfg.gradient,
-          limits.totalSlots,
-          budget);
       }
     }
 
@@ -1469,12 +1576,14 @@ export namespace Firebird
         const auto ref = it->second.projectileHandle.get();
         auto* proj = ref ? ref->AsProjectile() : nullptr;
         if (!proj || IsProjectileFinished(proj->GetProjectileRuntimeData())) {
+          RestoreBaseMeshVisibility(it->second);
           EmitBirdEvent(it->second, proj, FirebirdEventType_Finished, FirebirdFinishReason_ImpactOrDestroyed);
           it = birds_.erase(it);
         } else {
           ++it;
         }
       }
+      SyncActiveCount();
 
       for (auto it = swarmBurstHandled_.begin(); it != swarmBurstHandled_.end(); ) {
         const bool stillTracked = birds_.contains(it->first) ||
@@ -1497,7 +1606,7 @@ export namespace Firebird
 
     [[nodiscard]] std::size_t ActiveCount() const noexcept
     {
-      return birds_.size();
+      return activeBirdCount_.load(std::memory_order_acquire);
     }
 
     [[nodiscard]] std::size_t PendingDropCount() const noexcept
@@ -1512,13 +1621,6 @@ export namespace Firebird
     static constexpr std::size_t kMaxPendingDrops = 64;
     static constexpr std::size_t kMaxSwarmButterfliesPerCaster = 36;
     static constexpr float       kSwarmEngageDispatchGapSeconds = 0.30f;
-
-    struct EventSubscription
-    {
-      std::uint64_t         token{};
-      FirebirdEventCallback callback{};
-      void*                 userData{};
-    };
 
     struct PendingFireDrop
     {
@@ -1573,6 +1675,7 @@ export namespace Firebird
       RE::ActorHandle      caster{};
       RE::FormID           effect{};
       RE::FormID           profile{};
+      RE::FormID           quotaGlobalId{};
       float                enemyRadius{ Guardian::kEnemyRadius };
       std::optional<float> orbitRadius{};
       std::optional<float> waitingSpeed{};
@@ -1599,6 +1702,7 @@ export namespace Firebird
       RE::FormID                              projectileBaseId{};
       RE::FormID                              navTargetFormId{};
       RE::FormID                              guardianEffect{};
+      RE::FormID                              quotaGlobalId{};
       RE::FormID                              lastNotifiedTargetId{};
       float                                   guardianEnemyRadius{ Guardian::kEnemyRadius };
       std::optional<float>                    guardianOrbitRadius{};
@@ -1641,6 +1745,7 @@ export namespace Firebird
       bool                                    perchManaged{ false };
       bool                                    perched{ false };
       bool                                    perchArmed{ false };
+      bool                                    baseMeshHiddenByFirebird{ false };
     };
 
     static constexpr std::uint64_t MakePerchGroupKey(RE::FormID targetId, RE::FormID profileId) noexcept
@@ -1807,18 +1912,9 @@ export namespace Firebird
       const ActiveBird&    bird,
       const RE::Projectile* projectile,
       FirebirdEventType    type,
-      FirebirdFinishReason finishReason) const
+      FirebirdFinishReason finishReason)
     {
-      if (!hasSubscribers_.load(std::memory_order_acquire)) {
-        return;
-      }
-
-      std::vector<EventSubscription> subs;
-      {
-        std::scoped_lock lock{ eventMutex_ };
-        subs = subscribers_;
-      }
-      if (subs.empty()) {
+      if (!eventBus_.HasSubscribers()) {
         return;
       }
 
@@ -1843,16 +1939,12 @@ export namespace Firebird
       }
       evt.elapsedSec = bird.controller.Elapsed();
 
-      for (const auto& sub : subs) {
-        if (sub.callback) {
-          sub.callback(&evt, sub.userData);
-        }
-      }
+      eventBus_.Enqueue(evt);
     }
 
     void NotifyTargetChangeIfNeeded(ActiveBird& bird, const RE::Projectile* projectile)
     {
-      if (!hasSubscribers_.load(std::memory_order_acquire)) {
+      if (!eventBus_.HasSubscribers()) {
         return;
       }
       RE::FormID currentTargetId = 0;
@@ -1879,6 +1971,25 @@ export namespace Firebird
     {
       const auto* cell = ref.GetParentCell();
       return cell && cell->IsExteriorCell();
+    }
+
+    void SyncActiveCount() noexcept
+    {
+      activeBirdCount_.store(birds_.size(), std::memory_order_release);
+    }
+
+    static void RestoreBaseMeshVisibility(ActiveBird& bird)
+    {
+      if (!bird.baseMeshHiddenByFirebird) {
+        return;
+      }
+      bird.baseMeshHiddenByFirebird = false;
+      const auto ref = bird.projectileHandle.get();
+      auto* proj = ref ? ref->AsProjectile() : nullptr;
+      auto* root3d = proj ? proj->Get3D(false) : nullptr;
+      if (auto* rootNode = root3d ? root3d->AsNode() : nullptr) {
+        rootNode->GetFlags().set(false, RE::NiAVObject::Flag::kHidden);
+      }
     }
 
     static void RestoreProjectileRange(ActiveBird& bird)
@@ -1943,7 +2054,18 @@ export namespace Firebird
       });
     }
 
-    [[nodiscard]] Flight::BirdSlots MeasureBirdSlots() const
+    [[nodiscard]] Flight::BirdSlots MeasureBirdSlots(RE::FormID quotaGlobalId = 0u) const
+    {
+      Flight::BirdSlots slots;
+      for (const auto& [key, tracked] : birds_) {
+        if (tracked.hasBirdSlot && tracked.quotaGlobalId == quotaGlobalId) {
+          slots.Observe(key, tracked.controller.Elapsed(), tracked.patrolPoint.has_value());
+        }
+      }
+      return slots;
+    }
+
+    [[nodiscard]] Flight::BirdSlots MeasureAllBirdSlots() const
     {
       Flight::BirdSlots slots;
       for (const auto& [key, tracked] : birds_) {
@@ -1954,12 +2076,36 @@ export namespace Firebird
       return slots;
     }
 
+    [[nodiscard]] std::size_t CountPendingGuardiansForQuota(RE::FormID quotaGlobalId) const noexcept
+    {
+      std::size_t count = 0;
+      for (const auto& pending : pendingGuardians_) {
+        if (pending.quotaGlobalId == quotaGlobalId) {
+          ++count;
+        }
+      }
+      return count;
+    }
+
+    bool PopNewestPendingGuardianForQuota(RE::FormID quotaGlobalId)
+    {
+      for (auto it = pendingGuardians_.rbegin(); it != pendingGuardians_.rend(); ++it) {
+        if (it->quotaGlobalId == quotaGlobalId) {
+          pendingKills_.push_back(it->projectile);
+          pendingGuardians_.erase(std::next(it).base());
+          return true;
+        }
+      }
+      return false;
+    }
+
     void RetireBird(std::uint32_t key)
     {
       const auto bird = birds_.find(key);
       if (bird == birds_.end()) {
         return;
       }
+      RestoreBaseMeshVisibility(bird->second);
       RestoreProjectileRange(bird->second);
       const auto ref = bird->second.projectileHandle.get();
       EmitBirdEvent(
@@ -1969,21 +2115,39 @@ export namespace Firebird
         FirebirdFinishReason_RetiredByQuota);
       pendingKills_.push_back(bird->second.projectileHandle);
       birds_.erase(bird);
+      SyncActiveCount();
     }
 
     void EnforceBirdLimit()
     {
-      auto slots = MeasureBirdSlots();
-      const auto limit = settings_.BirdLimit();
-      while (slots.Count() + pendingGuardians_.size() > limit) {
-        if (!pendingGuardians_.empty()) {
-          pendingKills_.push_back(pendingGuardians_.back().projectile);
-          pendingGuardians_.pop_back();
-        } else if (const auto key = slots.KeyToRetire()) {
-          RetireBird(*key);
-          slots = MeasureBirdSlots();
-        } else {
-          return;
+      std::vector<RE::FormID> quotaIds{ 0u };
+      const auto addQuota = [&quotaIds](RE::FormID id) {
+        if (std::ranges::find(quotaIds, id) == quotaIds.end()) {
+          quotaIds.push_back(id);
+        }
+      };
+      for (const auto& [_, tracked] : birds_) {
+        if (tracked.hasBirdSlot) {
+          addQuota(tracked.quotaGlobalId);
+        }
+      }
+      for (const auto& pending : pendingGuardians_) {
+        addQuota(pending.quotaGlobalId);
+      }
+
+      for (const RE::FormID quotaId : quotaIds) {
+        auto slots = MeasureBirdSlots(quotaId);
+        const auto limit = settings_.BirdLimitForId(quotaId);
+        while (slots.Count() + CountPendingGuardiansForQuota(quotaId) > limit) {
+          if (PopNewestPendingGuardianForQuota(quotaId)) {
+            continue;
+          }
+          if (const auto key = slots.KeyToRetire()) {
+            RetireBird(*key);
+            slots = MeasureBirdSlots(quotaId);
+          } else {
+            break;
+          }
         }
       }
     }
@@ -2064,10 +2228,13 @@ export namespace Firebird
     {
       const auto& limits = settings_.Limits();
       while (true) {
-        const auto slots = MeasureBirdSlots();
-        const auto birdLimit = settings_.BirdLimit();
+        const auto slots = MeasureBirdSlots(0u);
+        const auto pendingDefault = CountPendingGuardiansForQuota(0u);
+        const auto birdLimit = settings_.BirdLimitForId(0u);
         const auto otherProjectiles = birds_.size() - (alreadyTracked ? 1u : 0u);
-        if (slots.HasRoom(birdLimit, otherProjectiles, limits.maxActiveBirds, pendingGuardians_.size())) {
+        const bool withinDefaultQuota = slots.Count() + pendingDefault < birdLimit;
+        const bool withinGlobalCap = otherProjectiles + pendingGuardians_.size() < limits.maxActiveBirds;
+        if (withinDefaultQuota && withinGlobalCap) {
           return true;
         }
         if (!reportedPatrolCapacity_) {
@@ -2077,7 +2244,7 @@ export namespace Firebird
             limits.maxActiveBirds);
           reportedPatrolCapacity_ = true;
         }
-        const auto retireKey = slots.KeyToRetire();
+        const auto retireKey = !withinDefaultQuota ? slots.KeyToRetire() : MeasureAllBirdSlots().KeyToRetire();
         if (!retireKey) {
           return false;
         }
@@ -2112,7 +2279,7 @@ export namespace Firebird
       bird.targetHandle = {};
       bird.targetRescanCooldown = 0.0f;
       bird.navTargetFormId = 0;
-      bird.navState.Reset();
+      bird.navState.Reset(true);
       bird.steeringDir.reset();
       bird.avoidingObstacle = false;
       bird.urgentGroundPullUp = false;
@@ -2168,6 +2335,7 @@ export namespace Firebird
     {
       const auto& fireCfg = profile.config.fireTrail;
       if (!fireCfg.enabled || profile.fireTrailSpellFormId == 0) {
+        bird.fireTrail.SkipTo(currentPos);
         return;
       }
 
@@ -2331,6 +2499,7 @@ export namespace Firebird
       bird.projectileFormId = projectile->GetFormID();
       bird.projectileBaseId = profileId;
       bird.guardianEffect = guardian ? pending->effect : 0;
+      bird.quotaGlobalId = guardian ? pending->quotaGlobalId : 0u;
       bird.guardianEnemyRadius = guardian ? pending->enemyRadius : Guardian::kEnemyRadius;
       bird.perchManaged = !guardian && profile->config.perch.params.enabled;
       bird.castPower = (std::isfinite(runtime.power) && runtime.power > 0.0f) ? runtime.power : 1.0f;
@@ -2472,6 +2641,7 @@ export namespace Firebird
 
       [[maybe_unused]] const bool isSkyCast = bird.skyCast;
       const auto [insertedIt, _] = birds_.emplace(handle.native_handle(), std::move(bird));
+      SyncActiveCount();
       if (guardian) {
         pendingGuardians_.erase(pending);
       }
@@ -2606,12 +2776,12 @@ export namespace Firebird
     std::vector<PendingFireDrop>                      pendingDrops_;
     std::vector<RE::ObjectRefHandle>                  pendingKills_;
     std::vector<RE::ProjectileHandle>                 frameProjectiles_;
-    std::array<Flight::ProjectileMode, Flight::kMaxActiveBirds> projectileModes_{};
-    mutable std::mutex                                eventMutex_;
-    std::vector<EventSubscription>                    subscribers_;
-    std::uint64_t                                     nextEventToken_{ 0 };
-    std::atomic<bool>                                 hasSubscribers_{ false };
-    bool                                              operational_{ false };
-    bool                                              reportedPatrolCapacity_{ false };
+    std::array<Flight::ProjectileMode, Flight::kMaxActiveBirds>               projectileModes_{};
+    std::array<Flight::InitialSuppressRule, Flight::kMaxInitialSuppressRules> initialSuppressRules_{};
+    std::uint64_t                                                             publishedInitialSuppressRev_{ 0u };
+    std::atomic<std::size_t>                                                  activeBirdCount_{ 0u };
+    Domain::DeferredEventBus<FirebirdProjectileEvent, FirebirdEventCallback>  eventBus_{};
+    bool                                                                      operational_{ false };
+    bool                                                                      reportedPatrolCapacity_{ false };
   };
 }

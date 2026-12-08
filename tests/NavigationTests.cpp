@@ -749,6 +749,26 @@ namespace
     Check(std::abs(pullHavok.targetPoint.x - (-240.0f)) < 1.0f,
       "moderate wall pullback places target at hitDist - wallMargin");
   }
+
+  void TestAvoidanceStateResetAndRepathFlag()
+  {
+    Nav::AvoidanceState st{};
+    st.orbitDirection = -1;
+    st.hasAttemptedPath = true;
+    st.repathCooldown = 0.30f;
+    st.navWaypoints.push_back({ 10.0f, 20.0f, 30.0f });
+
+    st.ClearPath();
+    Check(st.navWaypoints.empty() && st.hasAttemptedPath && std::abs(st.repathCooldown - 0.30f) < 1.0e-4f,
+      "ClearPath keeps hasAttemptedPath and repathCooldown so unreachable targets respect throttle");
+
+    st.Reset(true);
+    Check(st.orbitDirection == -1 && !st.hasAttemptedPath,
+      "Reset(true) preserves swarm orbitDirection while clearing navigation state");
+
+    st.Reset(false);
+    Check(st.orbitDirection == 1, "Reset(false) restores default orbitDirection");
+  }
 }
 
 int main()
@@ -768,6 +788,7 @@ int main()
   TestVerticalVaultSoarsOverObstacleWhenCeilingOpen();
   TestDubinsTurnCircleOvershootAndReentry();
   TestWallAwareNavOrbitAndHavokClamp();
+  TestAvoidanceStateResetAndRepathFlag();
 
   if (failures != 0) {
     std::fprintf(stderr, "NavigationTests: %d failure(s)\n", failures);

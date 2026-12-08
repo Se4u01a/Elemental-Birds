@@ -238,6 +238,40 @@ namespace
     Check(nearEcho.opacity > farEcho.opacity && nearEcho.intensity > farEcho.intensity,
       "trailing smooth phantom echoes cool and fade monotonically with echo index");
   }
+
+  void TestPoseHistoryHighFpsRetention()
+  {
+    // Given 240 frames pushed at 144 FPS (~1.67 seconds) into PoseHistory(96, 1.5)
+    // When sampling 1.2s behind the head and 3ms behind the head
+    // Then full 1.5s retention window is preserved without truncating to 96/144=0.66s
+    const C::PoseQuat qId{ 1.0f, 0.0f, 0.0f, 0.0f };
+    C::PoseHistory history{ C::PoseHistory::kDefaultMaxSamples, 1.5 };
+    constexpr double dt = 1.0 / 144.0;
+    double now = 10.0;
+    for (int i = 0; i <= 240; ++i) {
+      now = 10.0 + static_cast<double>(i) * dt;
+      C::PoseSample s{};
+      s.timestamp = now;
+      s.nodes.push_back({ { static_cast<float>((now - 10.0) * 100.0), 0.0f, 50.0f }, qId, 1.0f, false });
+      s.bounds.push_back({ { static_cast<float>((now - 10.0) * 100.0), 0.0f, 50.0f }, 25.0f });
+      history.Push(s);
+    }
+
+    const double span = history.LastTimestamp() - history.FirstTimestamp();
+    Check(span >= 1.45, "144 FPS PoseHistory retains full ~1.5s window instead of truncating at 96 frames");
+    Check(Near(static_cast<float>(history.LastTimestamp()), static_cast<float>(now), 1.0e-4f),
+      "144 FPS PoseHistory preserves exact latest frame timestamp");
+
+    const auto pastSample = history.SampleAt(now - 1.20);
+    Check(pastSample.has_value() && !pastSample->nodes.empty() &&
+            Near(pastSample->nodes[0].position.x, static_cast<float>((now - 1.20 - 10.0) * 100.0), 0.5f),
+      "144 FPS PoseHistory interpolates accurately 1.2s in the past");
+
+    const auto recentSample = history.SampleAt(now - 0.003);
+    Check(recentSample.has_value() && !recentSample->nodes.empty() &&
+            Near(recentSample->nodes[0].position.x, static_cast<float>((now - 0.003 - 10.0) * 100.0), 0.5f),
+      "144 FPS PoseHistory interpolates cleanly between last committed keyframe and latest frame");
+  }
 }
 
 int main()
@@ -247,6 +281,7 @@ int main()
   TestCoolingGradient();
   TestCadenceBudgetAndIdleEviction();
   TestSmoothPhantomPoseInterpolation();
+  TestPoseHistoryHighFpsRetention();
 
   if (failures != 0) {
     std::fprintf(stderr, "CoverageTests: %d failure(s)\n", failures);

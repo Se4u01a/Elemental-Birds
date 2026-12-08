@@ -4,6 +4,7 @@ module;
 #include <cmath>
 #include <cstdint>
 #include <numbers>
+#include <span>
 
 export module Firebird.Swarm;
 import Firebird.FlightMath;
@@ -465,6 +466,98 @@ export namespace Firebird::Swarm
     bool  detonateNow{ false };
     float countdown{ 0.0f };
   };
+
+  struct PerchMemberAttribution
+  {
+    std::uint32_t casterFormId{ 0u };
+    std::uint32_t handleKey{ 0u };
+    float         castPower{ 0.0f };
+    float         perchElapsed{ 0.0f };
+  };
+
+  struct PerchDetonationAttribution
+  {
+    std::uint32_t casterFormId{ 0u };
+    float         castPower{ 0.0f };
+  };
+
+  // Deterministically selects the detonation caster and effective castPower from the perched group.
+  // Chooses the caster with the highest perched count, breaking ties by oldest perchElapsed,
+  // then lowest casterFormId, then lowest handleKey; castPower is taken exclusively from that caster's
+  // perched members without forcing an artificial 1.0 floor.
+  [[nodiscard]] inline PerchDetonationAttribution SelectPerchDetonationAttribution(
+    std::span<const PerchMemberAttribution> members) noexcept
+  {
+    std::uint32_t bestCaster = 0u;
+    std::uint32_t bestCount = 0u;
+    float bestElapsed = -1.0f;
+    std::uint32_t bestMinHandle = 0xFFFFFFFFu;
+    float bestPower = 0.0f;
+
+    for (std::size_t i = 0; i < members.size(); ++i) {
+      const std::uint32_t cid = members[i].casterFormId;
+      if (cid == 0u) {
+        continue;
+      }
+      bool seenEarlier = false;
+      for (std::size_t prev = 0; prev < i; ++prev) {
+        if (members[prev].casterFormId == cid) {
+          seenEarlier = true;
+          break;
+        }
+      }
+      if (seenEarlier) {
+        continue;
+      }
+
+      std::uint32_t count = 0u;
+      float maxElapsed = 0.0f;
+      std::uint32_t minHandle = 0xFFFFFFFFu;
+      float maxPower = 0.0f;
+      for (const auto& m : members) {
+        if (m.casterFormId != cid) {
+          continue;
+        }
+        ++count;
+        const float el = (std::isfinite(m.perchElapsed) && m.perchElapsed > 0.0f) ? m.perchElapsed : 0.0f;
+        if (el > maxElapsed) {
+          maxElapsed = el;
+        }
+        if (m.handleKey < minHandle) {
+          minHandle = m.handleKey;
+        }
+        if (std::isfinite(m.castPower) && m.castPower > maxPower) {
+          maxPower = m.castPower;
+        }
+      }
+
+      const bool better =
+        bestCaster == 0u ||
+        count > bestCount ||
+        (count == bestCount && maxElapsed > bestElapsed + 1.0e-4f) ||
+        (count == bestCount && std::abs(maxElapsed - bestElapsed) <= 1.0e-4f && cid < bestCaster) ||
+        (count == bestCount && std::abs(maxElapsed - bestElapsed) <= 1.0e-4f && cid == bestCaster && minHandle < bestMinHandle);
+      if (better) {
+        bestCaster = cid;
+        bestCount = count;
+        bestElapsed = maxElapsed;
+        bestMinHandle = minHandle;
+        bestPower = maxPower;
+      }
+    }
+
+    if (bestCaster == 0u) {
+      float fallbackPower = 0.0f;
+      for (const auto& m : members) {
+        if (std::isfinite(m.castPower) && m.castPower > fallbackPower) {
+          fallbackPower = m.castPower;
+        }
+      }
+      return PerchDetonationAttribution{ .casterFormId = 0u, .castPower = fallbackPower };
+    }
+
+    return PerchDetonationAttribution{ .casterFormId = bestCaster, .castPower = bestPower };
+  }
 
   // Advances a single (target, projectileProfile) perch stack by deltaSeconds.
   // Once perchedCount reaches detonateCount, arms a countdown of detonateDelay seconds;

@@ -1470,21 +1470,246 @@ export namespace Firebird::Config
     return out;
   }
 
+  namespace detail
+  {
+    inline std::expected<Json::Object, ConfigError> ResolvePresetBaseOnly(
+      const Json::Object& entry,
+      const Json::Object* presets)
+    {
+      const auto extIt = entry.find("extends");
+      if (extIt == entry.end()) {
+        return Json::Object{};
+      }
+      if (!presets) {
+        return std::unexpected(ConfigError{ "'extends' used without top-level 'presets' object" });
+      }
+      Json::Object onlyExtends{};
+      onlyExtends.emplace("extends", extIt->second);
+      std::set<std::string> visiting;
+      return ResolveExtends(onlyExtends, presets, visiting);
+    }
+
+    inline bool ApproxEqualJson(const Json::Value& a, const Json::Value& b) noexcept
+    {
+      if (a.IsNumber() && b.IsNumber()) {
+        return std::abs(*a.AsNumber() - *b.AsNumber()) <= 1.0e-4;
+      }
+      if (const auto* arrA = a.AsArray()) {
+        const auto* arrB = b.AsArray();
+        if (!arrB || arrA->size() != arrB->size()) {
+          return false;
+        }
+        for (std::size_t i = 0; i < arrA->size(); ++i) {
+          if (!ApproxEqualJson((*arrA)[i], (*arrB)[i])) {
+            return false;
+          }
+        }
+        return true;
+      }
+      if (const auto* objA = a.AsObject()) {
+        const auto* objB = b.AsObject();
+        if (!objB || objA->size() != objB->size()) {
+          return false;
+        }
+        for (const auto& [k, v] : *objA) {
+          const auto it = objB->find(k);
+          if (it == objB->end() || !ApproxEqualJson(v, it->second)) {
+            return false;
+          }
+        }
+        return true;
+      }
+      return a == b;
+    }
+
+    inline Json::Object DiffObjectAgainstBase(const Json::Object& base, const Json::Object& full)
+    {
+      Json::Object diff{};
+      for (const auto& [key, val] : full) {
+        const auto baseIt = base.find(key);
+        if (baseIt == base.end()) {
+          diff.emplace(key, val);
+          continue;
+        }
+        if (ApproxEqualJson(baseIt->second, val)) {
+          continue;
+        }
+        if (const auto* fullSub = val.AsObject()) {
+          if (const auto* baseSub = baseIt->second.AsObject()) {
+            auto subDiff = DiffObjectAgainstBase(*baseSub, *fullSub);
+            if (!subDiff.empty()) {
+              diff.emplace(key, Json::Value{ std::move(subDiff) });
+            }
+            continue;
+          }
+        }
+        diff.emplace(key, val);
+      }
+      return diff;
+    }
+
+    inline bool IsKnownProfileEntryKey(std::string_view key) noexcept
+    {
+      return key == "projectile" || key == "extends" || key == "casterFilter" ||
+             key == "flight" || key == "fireTrail" || key == "ghostTrail" ||
+             key == "wingAnimation" || key == "nodeAnimations" || key == "swarm" ||
+             key == "perch" || key == "avoidance";
+    }
+
+    inline void NormalizeForPresetBase(Json::Object& fullObj, const Json::Object& presetFull)
+    {
+      if (presetFull.contains("wingAnimation") && !fullObj.contains("wingAnimation")) {
+        Json::Object disabled{};
+        disabled.emplace("enabled", Json::Value{ false });
+        fullObj.emplace("wingAnimation", Json::Value{ std::move(disabled) });
+      }
+      if (presetFull.contains("nodeAnimations") && !fullObj.contains("nodeAnimations")) {
+        fullObj.emplace("nodeAnimations", Json::Value{ Json::Array{} });
+      }
+      if (presetFull.contains("swarm") && !fullObj.contains("swarm")) {
+        Json::Object disabled{};
+        disabled.emplace("count", Json::Value{ 1.0 });
+        disabled.emplace("flutterAmplitude", Json::Value{ 0.0 });
+        fullObj.emplace("swarm", Json::Value{ std::move(disabled) });
+      }
+      if (const auto presetPerchIt = presetFull.find("perch"); presetPerchIt != presetFull.end()) {
+        if (!fullObj.contains("perch")) {
+          Json::Object disabled{};
+          disabled.emplace("enabled", Json::Value{ false });
+          disabled.emplace("detonateSpell", Json::Value{ nullptr });
+          disabled.emplace("detonateExplosion", Json::Value{ nullptr });
+          fullObj.emplace("perch", Json::Value{ std::move(disabled) });
+        } else if (auto* fullPerch = fullObj["perch"].AsObject()) {
+          if (const auto* presetPerch = presetPerchIt->second.AsObject()) {
+            if (presetPerch->contains("detonateSpell") && !fullPerch->contains("detonateSpell")) {
+              fullPerch->emplace("detonateSpell", Json::Value{ nullptr });
+            }
+            if (presetPerch->contains("detonateExplosion") && !fullPerch->contains("detonateExplosion")) {
+              fullPerch->emplace("detonateExplosion", Json::Value{ nullptr });
+            }
+          }
+        }
+      }
+    }
+  }  // namespace detail
+
   inline std::expected<std::string, ConfigError> UpdateProfileJson(
     std::string_view text, const ProjectileProfile& updated)
   {
-    auto profiles = ParseProfilesJson(text);
-    if (!profiles) {
-      return std::unexpected(profiles.error());
+    auto validated = ParseProfileBundleJson(text);
+    if (!validated) {
+      return std::unexpected(validated.error());
     }
 
-    // The last matching definition is the active one when a file contains duplicates.
-    for (auto it = profiles->rbegin(); it != profiles->rend(); ++it) {
-      if (it->projectile == updated.projectile) {
-        *it = updated;
-        return SerializeProfilesJson(*profiles);
-      }
+    auto rootVal = Json::Parse(text);
+    if (!rootVal) {
+      return std::unexpected(detail::FromJsonError(rootVal.error));
     }
+    auto* rootObj = rootVal->AsObject();
+    if (!rootObj) {
+      return std::unexpected(ConfigError{ "JSON root must be an object" });
+    }
+    const auto projIt = rootObj->find("projectiles");
+    if (projIt == rootObj->end() || !projIt->second.IsArray()) {
+      return std::unexpected(ConfigError{ "JSON root must contain a 'projectiles' array" });
+    }
+    auto* items = projIt->second.AsArray();
+    const Json::Object* presets = nullptr;
+    if (const auto presetsIt = rootObj->find("presets"); presetsIt != rootObj->end()) {
+      presets = presetsIt->second.AsObject();
+    }
+
+    auto fullVal = Json::Parse(detail::SerializeProfileEntry(updated, ""));
+    if (!fullVal || !fullVal->IsObject()) {
+      return std::unexpected(ConfigError{ "failed to serialize updated profile entry" });
+    }
+    auto fullObj = std::move(*fullVal->AsObject());
+
+    // The last matching definition is the active one when a file contains duplicates.
+    for (std::size_t idx = items->size(); idx-- > 0;) {
+      auto* entry = (*items)[idx].AsObject();
+      if (!entry) {
+        continue;
+      }
+      std::set<std::string> visiting;
+      auto resolved = detail::ResolveExtends(*entry, presets, visiting);
+      if (!resolved) {
+        return std::unexpected(resolved.error());
+      }
+      const auto idIt = resolved->find("projectile");
+      if (idIt == resolved->end() || !idIt->second.IsString()) {
+        continue;
+      }
+      const auto spec = ParseFormSpec(*idIt->second.AsString());
+      if (!spec || *spec != updated.projectile) {
+        continue;
+      }
+
+      if (entry->contains("extends")) {
+        auto presetBase = detail::ResolvePresetBaseOnly(*entry, presets);
+        if (!presetBase) {
+          return std::unexpected(presetBase.error());
+        }
+        auto presetProfile = detail::ApplyProjectileObject(*presetBase, ProjectileProfile{}, false);
+        if (!presetProfile) {
+          return std::unexpected(presetProfile.error());
+        }
+        auto presetFullVal = Json::Parse(detail::SerializeProfileEntry(*presetProfile, ""));
+        if (!presetFullVal || !presetFullVal->IsObject()) {
+          return std::unexpected(ConfigError{ "failed to normalize preset base" });
+        }
+        auto& presetFull = *presetFullVal->AsObject();
+        detail::NormalizeForPresetBase(fullObj, presetFull);
+
+        Json::Object updatedEntry = detail::DiffObjectAgainstBase(presetFull, fullObj);
+        updatedEntry.insert_or_assign("extends", entry->at("extends"));
+        if (entry->contains("projectile") || !presetFull.contains("projectile") ||
+            !detail::ApproxEqualJson(presetFull.at("projectile"), fullObj.at("projectile"))) {
+          updatedEntry.insert_or_assign("projectile", Json::Value{ FormatFormSpec(updated.projectile) });
+        }
+        for (const auto& [k, v] : *entry) {
+          if (!detail::IsKnownProfileEntryKey(k)) {
+            updatedEntry.insert_or_assign(k, v);
+          }
+        }
+        *entry = std::move(updatedEntry);
+      } else {
+        Json::Object updatedEntry = *entry;
+        if (auto flIt = updatedEntry.find("flight"); flIt != updatedEntry.end()) {
+          if (auto* flObj = flIt->second.AsObject()) {
+            flObj->erase("continueInPlayerCombat");
+          }
+        }
+        if (!fullObj.contains("wingAnimation")) updatedEntry.erase("wingAnimation");
+        if (!fullObj.contains("nodeAnimations")) updatedEntry.erase("nodeAnimations");
+        if (!fullObj.contains("swarm")) updatedEntry.erase("swarm");
+        if (!fullObj.contains("perch")) {
+          updatedEntry.erase("perch");
+        } else if (auto pIt = updatedEntry.find("perch"); pIt != updatedEntry.end()) {
+          if (auto* pObj = pIt->second.AsObject()) {
+            const auto* fullPerch = fullObj.at("perch").AsObject();
+            if (!fullPerch || !fullPerch->contains("detonateSpell")) pObj->erase("detonateSpell");
+            if (!fullPerch || !fullPerch->contains("detonateExplosion")) pObj->erase("detonateExplosion");
+          }
+        }
+        if (auto ftIt = updatedEntry.find("fireTrail"); ftIt != updatedEntry.end()) {
+          if (auto* ftObj = ftIt->second.AsObject()) {
+            const auto* fullFt = fullObj.at("fireTrail").AsObject();
+            if (!fullFt || !fullFt->contains("spell")) ftObj->erase("spell");
+          }
+        }
+        Json::MergeObjects(updatedEntry, fullObj);
+        *entry = std::move(updatedEntry);
+      }
+
+      std::string serialized = Json::Serialize(*rootVal, 2);
+      auto verify = ParseProfileBundleJson(serialized);
+      if (!verify) {
+        return std::unexpected(verify.error());
+      }
+      return serialized;
+    }
+
     return std::unexpected(ConfigError{ "no profile for " + FormatFormSpec(updated.projectile) });
   }
 

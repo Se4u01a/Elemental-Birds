@@ -14,6 +14,7 @@ export module Firebird.ProjectileModes;
 export namespace Firebird::Flight
 {
   inline constexpr std::uint32_t kMaxActiveBirds = 256;
+  inline constexpr std::uint32_t kMaxInitialSuppressRules = 64;
 
   enum class SessionReset : std::uint32_t
   {
@@ -57,6 +58,20 @@ export namespace Firebird::Flight
     bool  ignoreCollisions{ false };
   };
 
+  enum class InitialSuppressCaster : std::uint8_t
+  {
+    Both = 0,
+    Player = 1,
+    NPC = 2
+  };
+
+  struct InitialSuppressRule
+  {
+    std::uint32_t         baseFormId{};
+    InitialSuppressCaster casterFilter{ InitialSuppressCaster::Both };
+    bool                  ignoreCollisions{ false };
+  };
+
   // One main-thread writer. Worker hooks get a coherent value or use the engine default.
   class ProjectileModeSnapshot
   {
@@ -73,6 +88,22 @@ export namespace Firebird::Flight
       }
       count_.store(static_cast<std::uint32_t>(count));
       revision_.fetch_add(1);
+    }
+
+    void PublishInitialSuppress(std::span<const InitialSuppressRule> rules) noexcept
+    {
+      suppressRevision_.fetch_add(1);
+      const auto count = std::min(rules.size(), suppressSlots_.size());
+      for (std::size_t i = 0; i < count; ++i) {
+        const auto& rule = rules[i];
+        const std::uint32_t meta =
+          (rule.ignoreCollisions ? kFlagIgnoreCollisions : 0u) |
+          (static_cast<std::uint32_t>(rule.casterFilter) << kShiftCasterFilter);
+        const auto packed = (std::uint64_t{ rule.baseFormId } << 32) | std::uint64_t{ meta };
+        suppressSlots_[i].store(packed);
+      }
+      suppressCount_.store(static_cast<std::uint32_t>(count));
+      suppressRevision_.fetch_add(1);
     }
 
     [[nodiscard]] std::optional<ProjectileModeView> FindMode(std::uint32_t formId) const noexcept
@@ -106,15 +137,54 @@ export namespace Firebird::Flight
       return std::nullopt;
     }
 
+    [[nodiscard]] bool ShouldIgnoreInitialCollision(
+      std::uint32_t baseFormId,
+      bool          shooterIsPlayer) const noexcept
+    {
+      const auto revision = suppressRevision_.load();
+      if (baseFormId == 0 || (revision & 1u) != 0) {
+        return false;
+      }
+      const auto count = suppressCount_.load();
+      for (std::uint32_t i = 0; i < count; ++i) {
+        const auto packed = suppressSlots_[i].load();
+        if (static_cast<std::uint32_t>(packed >> 32) == baseFormId) {
+          const auto meta = static_cast<std::uint32_t>(packed & 0xFFFFFFFFu);
+          if (suppressRevision_.load() != revision) {
+            return false;
+          }
+          if ((meta & kFlagIgnoreCollisions) == 0u) {
+            return false;
+          }
+          const auto filter = static_cast<InitialSuppressCaster>((meta >> kShiftCasterFilter) & 0x3u);
+          switch (filter) {
+            case InitialSuppressCaster::Player:
+              return shooterIsPlayer;
+            case InitialSuppressCaster::NPC:
+              return !shooterIsPlayer;
+            case InitialSuppressCaster::Both:
+            default:
+              return true;
+          }
+        }
+      }
+      return false;
+    }
+
   private:
     static constexpr std::uint32_t kFlagIgnoreCollisions = 1u << 0;
+    static constexpr std::uint32_t kShiftCasterFilter = 1u;
 
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
     static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
 
-    std::array<std::atomic<std::uint64_t>, kMaxActiveBirds> slots_{};
-    std::array<std::atomic<std::uint32_t>, kMaxActiveBirds> flags_{};
-    std::atomic<std::uint64_t> revision_{ 0 };
-    std::atomic<std::uint32_t> count_{ 0 };
+    std::array<std::atomic<std::uint64_t>, kMaxActiveBirds>          slots_{};
+    std::array<std::atomic<std::uint32_t>, kMaxActiveBirds>          flags_{};
+    std::atomic<std::uint64_t>                                       revision_{ 0 };
+    std::atomic<std::uint32_t>                                       count_{ 0 };
+
+    std::array<std::atomic<std::uint64_t>, kMaxInitialSuppressRules> suppressSlots_{};
+    std::atomic<std::uint64_t>                                       suppressRevision_{ 0 };
+    std::atomic<std::uint32_t>                                       suppressCount_{ 0 };
   };
 }

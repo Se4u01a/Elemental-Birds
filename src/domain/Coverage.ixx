@@ -455,6 +455,8 @@ export namespace Firebird::Coverage
   }
 
   // Ring buffer of live bird node poses sampled at arbitrary trailing delays for smooth phantom echoes.
+  // Throttles committed keyframes by retentionSeconds / (maxSamples - 2) while tracking the latest
+  // frame so the full retention window is preserved even at high frame rates (144+ FPS).
   class PoseHistory
   {
   public:
@@ -463,17 +465,26 @@ export namespace Firebird::Coverage
     explicit PoseHistory(std::size_t maxSamples = kDefaultMaxSamples, double retentionSeconds = 1.5) noexcept
       : maxSamples_(std::max<std::size_t>(2, maxSamples))
       , retentionSeconds_(std::max(0.1, retentionSeconds))
+      , minSampleInterval_(
+          retentionSeconds_ / static_cast<double>(std::max<std::size_t>(1, maxSamples_ > 2 ? maxSamples_ - 2 : 1)))
     {}
 
     void Clear() noexcept
     {
       samples_.clear();
+      latest_.reset();
     }
 
     [[nodiscard]] bool Empty() const noexcept { return samples_.empty(); }
-    [[nodiscard]] std::size_t Size() const noexcept { return samples_.size(); }
+    [[nodiscard]] std::size_t Size() const noexcept { return samples_.size() + (latest_ ? 1u : 0u); }
     [[nodiscard]] double FirstTimestamp() const noexcept { return samples_.empty() ? 0.0 : samples_.front().timestamp; }
-    [[nodiscard]] double LastTimestamp() const noexcept { return samples_.empty() ? 0.0 : samples_.back().timestamp; }
+    [[nodiscard]] double LastTimestamp() const noexcept
+    {
+      if (latest_) {
+        return latest_->timestamp;
+      }
+      return samples_.empty() ? 0.0 : samples_.back().timestamp;
+    }
 
     void Push(PoseSample sample)
     {
@@ -481,17 +492,37 @@ export namespace Firebird::Coverage
         return;
       }
       if (!samples_.empty()) {
+        const double lastTs = LastTimestamp();
         // Guard against non-monotonic timestamps or topology changes.
-        if (sample.timestamp < samples_.back().timestamp ||
+        if (sample.timestamp < lastTs ||
             sample.nodes.size() != samples_.back().nodes.size()) {
           samples_.clear();
-        } else if (sample.timestamp <= samples_.back().timestamp + 1.0e-6) {
-          samples_.back() = std::move(sample);
+          latest_.reset();
+        } else if (sample.timestamp <= lastTs + 1.0e-6) {
+          if (latest_) {
+            *latest_ = std::move(sample);
+          } else {
+            samples_.back() = std::move(sample);
+          }
           return;
         }
       }
-      samples_.push_back(std::move(sample));
-      const double cutoff = samples_.back().timestamp - retentionSeconds_;
+
+      if (samples_.empty()) {
+        samples_.push_back(std::move(sample));
+        latest_.reset();
+        return;
+      }
+
+      const double elapsedSinceCommitted = sample.timestamp - samples_.back().timestamp;
+      if (elapsedSinceCommitted + 1.0e-9 < minSampleInterval_) {
+        latest_ = std::move(sample);
+      } else {
+        samples_.push_back(std::move(sample));
+        latest_.reset();
+      }
+
+      const double cutoff = LastTimestamp() - retentionSeconds_;
       while (samples_.size() > 2 && samples_[1].timestamp < cutoff) {
         samples_.pop_front();
       }
@@ -505,10 +536,19 @@ export namespace Firebird::Coverage
       if (samples_.empty() || !std::isfinite(targetTime)) {
         return std::nullopt;
       }
-      if (samples_.size() == 1 || targetTime <= samples_.front().timestamp) {
+      if (targetTime <= samples_.front().timestamp) {
         return samples_.front();
       }
-      if (targetTime >= samples_.back().timestamp) {
+      if (latest_) {
+        if (targetTime >= latest_->timestamp) {
+          return *latest_;
+        }
+        if (targetTime >= samples_.back().timestamp) {
+          const double span = latest_->timestamp - samples_.back().timestamp;
+          const float t = span > 1.0e-7 ? static_cast<float>((targetTime - samples_.back().timestamp) / span) : 1.0f;
+          return InterpolatePose(samples_.back(), *latest_, t);
+        }
+      } else if (samples_.size() == 1 || targetTime >= samples_.back().timestamp) {
         return samples_.back();
       }
       for (std::size_t i = 1; i < samples_.size(); ++i) {
@@ -520,13 +560,15 @@ export namespace Firebird::Coverage
           return InterpolatePose(a, b, t);
         }
       }
-      return samples_.back();
+      return latest_ ? *latest_ : samples_.back();
     }
 
   private:
-    std::size_t            maxSamples_;
-    double                 retentionSeconds_;
-    std::deque<PoseSample> samples_;
+    std::size_t               maxSamples_;
+    double                    retentionSeconds_;
+    double                    minSampleInterval_;
+    std::deque<PoseSample>    samples_;
+    std::optional<PoseSample> latest_;
   };
 
   // Smooth birth ramp so trailing phantom echoes emerge softly out of the bird instead of popping in.

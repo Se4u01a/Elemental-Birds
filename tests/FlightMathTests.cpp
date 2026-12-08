@@ -3,8 +3,14 @@
 #include <cstdio>
 #include <limits>
 #include <optional>
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
 #include <string_view>
+#include <thread>
+#include <vector>
 
+import Firebird.EventBus;
 import Firebird.FlightMath;
 import Firebird.Guardian;
 import Firebird.ProjectileModes;
@@ -1203,6 +1209,142 @@ namespace
     const auto det = Sw::StepPerchGroup(stack, 3u, 3u, 1.0f, 0.25f);
     Check(det.detonateNow && !stack.armed, "3-stack perched group detonates cleanly after 1.0s");
   }
+
+  void TestDeferredEventBusAndSyncUnsubscribe()
+  {
+    struct TestEvt { std::uint32_t id{}; };
+    using Bus = Firebird::Domain::DeferredEventBus<TestEvt, void(*)(const TestEvt*, void*)>;
+
+    Bus bus;
+    struct SelfState { Bus* bus{}; std::uint64_t token{}; int calls{}; };
+    SelfState self{ &bus, 0, 0 };
+    self.token = bus.Subscribe([](const TestEvt*, void* ud) {
+      auto* st = static_cast<SelfState*>(ud);
+      ++st->calls;
+      st->bus->Unsubscribe(st->token);
+    }, &self);
+
+    bus.Enqueue(TestEvt{ 1u });
+    bus.Enqueue(TestEvt{ 2u });
+    Check(self.calls == 0, "DeferredEventBus does not deliver synchronously during Enqueue");
+    bus.Flush();
+    Check(self.calls == 1, "self-unsubscribe inside callback stops further delivery without deadlock");
+
+    // Multithreaded synchronous external Unsubscribe waits for active callback to finish.
+    struct SyncState
+    {
+      std::mutex              mtx{};
+      std::condition_variable cv{};
+      bool                    entered{ false };
+      bool                    release{ false };
+      std::atomic<bool>       alive{ true };
+      std::atomic<bool>       sawDeadUserData{ false };
+      std::atomic<int>        calls{ 0 };
+    };
+    SyncState st{};
+    const std::uint64_t extToken = bus.Subscribe([](const TestEvt*, void* ud) {
+      auto* s = static_cast<SyncState*>(ud);
+      s->calls.fetch_add(1);
+      {
+        std::scoped_lock lk{ s->mtx };
+        s->entered = true;
+      }
+      s->cv.notify_all();
+      {
+        std::unique_lock lk{ s->mtx };
+        s->cv.wait(lk, [&]() { return s->release; });
+      }
+      if (!s->alive.load()) {
+        s->sawDeadUserData.store(true);
+      }
+    }, &st);
+
+    bus.Enqueue(TestEvt{ 10u });
+    bus.Enqueue(TestEvt{ 11u });
+    std::thread dispatcher([&]() { bus.Flush(); });
+
+    {
+      std::unique_lock lk{ st.mtx };
+      st.cv.wait(lk, [&]() { return st.entered; });
+    }
+
+    std::atomic<bool> unsubDone{ false };
+    std::thread unsubscriber([&]() {
+      bus.Unsubscribe(extToken);
+      unsubDone.store(true);
+      st.alive.store(false);
+    });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    Check(!unsubDone.load(), "external Unsubscribe blocks while callback is still in flight");
+
+    {
+      std::scoped_lock lk{ st.mtx };
+      st.release = true;
+    }
+    st.cv.notify_all();
+
+    unsubscriber.join();
+    dispatcher.join();
+    Check(unsubDone.load() && !st.sawDeadUserData.load() && st.calls.load() == 1,
+      "external Unsubscribe returns only after active callback exits and skips remaining queued events");
+  }
+
+  void TestInitialSuppressRules()
+  {
+    F::ProjectileModeSnapshot modes;
+    constexpr std::array rules{
+      F::InitialSuppressRule{ 0x050008B0u, F::InitialSuppressCaster::Both, true },
+      F::InitialSuppressRule{ 0x050008C0u, F::InitialSuppressCaster::Player, true },
+      F::InitialSuppressRule{ 0x050008D0u, F::InitialSuppressCaster::NPC, true },
+      F::InitialSuppressRule{ 0x050008E0u, F::InitialSuppressCaster::Both, false }
+    };
+    modes.PublishInitialSuppress(rules);
+    Check(modes.ShouldIgnoreInitialCollision(0x050008B0u, true) &&
+            modes.ShouldIgnoreInitialCollision(0x050008B0u, false),
+      "InitialSuppress Both suppresses frame-0 collisions for player and NPC");
+    Check(modes.ShouldIgnoreInitialCollision(0x050008C0u, true) &&
+            !modes.ShouldIgnoreInitialCollision(0x050008C0u, false),
+      "InitialSuppress Player suppresses only player-shot projectiles");
+    Check(!modes.ShouldIgnoreInitialCollision(0x050008D0u, true) &&
+            modes.ShouldIgnoreInitialCollision(0x050008D0u, false),
+      "InitialSuppress NPC suppresses only NPC-shot projectiles");
+    Check(!modes.ShouldIgnoreInitialCollision(0x050008E0u, true) &&
+            !modes.ShouldIgnoreInitialCollision(0x05000999u, true),
+      "disabled or unknown base FormIDs are not suppressed");
+  }
+
+  void TestPerchDetonationAttribution()
+  {
+    // Caster 0x14 owns 2 butterflies with castPower=0.5f; caster 0x200 owns 1 with castPower=3.0f.
+    // Attribution must pick caster 0x14 and keep castPower=0.5f (no cross-caster bleed, no 1.0 floor).
+    constexpr std::array mixed{
+      Sw::PerchMemberAttribution{ 0x200u, 1u, 3.0f, 0.9f },
+      Sw::PerchMemberAttribution{ 0x14u,  2u, 0.5f, 0.4f },
+      Sw::PerchMemberAttribution{ 0x14u,  3u, 0.4f, 0.2f }
+    };
+    const auto resMixed = Sw::SelectPerchDetonationAttribution(mixed);
+    Check(resMixed.casterFormId == 0x14u && Near(resMixed.castPower, 0.5f),
+      "perch attribution selects majority caster and uses only that caster's castPower without 1.0 floor");
+
+    // Tie on count (1 vs 1): oldest perchElapsed wins.
+    constexpr std::array tiedCount{
+      Sw::PerchMemberAttribution{ 0x14u,  5u, 1.2f, 0.3f },
+      Sw::PerchMemberAttribution{ 0x300u, 2u, 0.8f, 0.9f }
+    };
+    const auto resTied = Sw::SelectPerchDetonationAttribution(tiedCount);
+    Check(resTied.casterFormId == 0x300u && Near(resTied.castPower, 0.8f),
+      "perch attribution breaks count ties by earliest-perched elapsed time");
+
+    // Tie on count and elapsed: lowest casterFormId wins deterministically.
+    constexpr std::array fullTie{
+      Sw::PerchMemberAttribution{ 0x300u, 1u, 1.5f, 0.5f },
+      Sw::PerchMemberAttribution{ 0x14u,  9u, 0.75f, 0.5f }
+    };
+    const auto resFullTie = Sw::SelectPerchDetonationAttribution(fullTie);
+    Check(resFullTie.casterFormId == 0x14u && Near(resFullTie.castPower, 0.75f),
+      "perch attribution breaks exact ties deterministically by casterFormId");
+  }
 }
 
 int main()
@@ -1236,6 +1378,9 @@ int main()
   TestSwarmFanAndPerchDetonation();
   TestChaoticSwarmScatterAndFlutter();
   TestAmbientSwarmCloudAndPacedPerch();
+  TestDeferredEventBusAndSyncUnsubscribe();
+  TestInitialSuppressRules();
+  TestPerchDetonationAttribution();
 
   if (failures != 0) {
     std::fprintf(stderr, "FlightMathTests: %d failure(s)\n", failures);

@@ -8,6 +8,8 @@ param(
 
     [switch]$Diagnostics,
 
+    [switch]$OverwriteConfigs,
+
     [string]$CommonLib = $(if ($env:CommonLibSSE_NG) { $env:CommonLibSSE_NG } elseif ($env:CommonLibSSE_NG_DIR) { $env:CommonLibSSE_NG_DIR } else { "D:/Games/Issen/CommonLibSSE-NG" }),
 
     [string]$DeployDir = $(if ($env:FIREBIRD_MO2_MOD) { $env:FIREBIRD_MO2_MOD } else { "D:\Games\stb\[F9] Mod Organizer\mods\Firebird" })
@@ -105,6 +107,26 @@ function Copy-ContentAssets {
     Copy-ContentTree -SubFolder "textures" -TargetRoot $TargetRoot
 }
 
+function Deploy-ConfigFile {
+    param(
+        [string]$Source,
+        [string]$Destination
+    )
+    if (!(Test-Path -LiteralPath $Destination)) {
+        Copy-Item -LiteralPath $Source -Destination $Destination -Force
+        Write-Host "  Installed config: $Destination"
+        return
+    }
+    if ($OverwriteConfigs) {
+        $backup = $Destination + ".bak"
+        Copy-Item -LiteralPath $Destination -Destination $backup -Force
+        Copy-Item -LiteralPath $Source -Destination $Destination -Force
+        Write-Host "  Overwrote config (backup: $backup): $Destination"
+        return
+    }
+    Write-Host "  Preserved existing config: $Destination"
+}
+
 function Run-Deploy {
     $binDir = Get-BinaryDir
     $dll = Join-Path $binDir "Firebird.dll"
@@ -122,9 +144,9 @@ function Run-Deploy {
     if (Test-Path -LiteralPath $pdb) {
         Copy-Item -LiteralPath $pdb -Destination $pluginsDir -Force
     }
-    Copy-Item -LiteralPath (Join-Path $ProjectRoot "config\Firebird.ini") -Destination $pluginsDir -Force
+    Deploy-ConfigFile -Source (Join-Path $ProjectRoot "config\Firebird.ini") -Destination (Join-Path $pluginsDir "Firebird.ini")
     Get-ChildItem -LiteralPath (Join-Path $ProjectRoot "config\Firebird") -Filter "*.json" -File | ForEach-Object {
-        Copy-Item -LiteralPath $_.FullName -Destination $jsonDir -Force
+        Deploy-ConfigFile -Source $_.FullName -Destination (Join-Path $jsonDir $_.Name)
     }
     $psc = Join-Path $ProjectRoot "scripts\source\FirebirdAPI.psc"
     if (Test-Path -LiteralPath $psc) {
@@ -180,14 +202,20 @@ function Run-Package {
     }
 
     $psc = Join-Path $ProjectRoot "scripts\source\FirebirdAPI.psc"
-    if (Test-Path -LiteralPath $psc) {
-        Copy-Item -LiteralPath $psc -Destination $scriptsSrcDir -Force
-        $papyrusc = "D:\Games\SkyrimTools\scripts\papyrus\papyrusc.py"
-        if (Test-Path -LiteralPath $papyrusc) {
-            Invoke-Step "Compiling FirebirdAPI.psc to PEX" {
-                python $papyrusc compile $psc -o $scriptsDir
-            }
-        }
+    if (!(Test-Path -LiteralPath $psc)) {
+        throw "Required Papyrus API source missing: $psc"
+    }
+    Copy-Item -LiteralPath $psc -Destination $scriptsSrcDir -Force
+    $papyrusc = if ($env:SKYRIMTOOLS_PAPYRUSC) { $env:SKYRIMTOOLS_PAPYRUSC } else { "D:\Games\SkyrimTools\scripts\papyrus\papyrusc.py" }
+    if (!(Test-Path -LiteralPath $papyrusc)) {
+        throw "Required Papyrus compiler not found: $papyrusc (set SKYRIMTOOLS_PAPYRUSC to override)"
+    }
+    Invoke-Step "Compiling FirebirdAPI.psc to PEX" {
+        python $papyrusc compile $psc -o $scriptsDir
+    }
+    $pex = Join-Path $scriptsDir "FirebirdAPI.pex"
+    if (!(Test-Path -LiteralPath $pex)) {
+        throw "Compiled Papyrus script missing after compilation: $pex"
     }
 
     Get-ChildItem -LiteralPath (Join-Path $ProjectRoot "include\Firebird") -File | ForEach-Object {
@@ -213,14 +241,10 @@ function Run-Package {
     }
     $version = $match.Groups[1].Value
     $archive = Join-Path $ProjectRoot ("dist\Firebird-" + $version + "-" + $variant + ".zip")
-    if (Test-Path -LiteralPath $archive) {
-        Remove-Item -LiteralPath $archive -Force
-    }
-    Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $archive -Force
-    Invoke-Step "Packaging standalone runtime and Firebird content" {
+    Invoke-Step "Packaging full, standalone runtime, and Firebird content archives atomically" {
         python (Join-Path $ProjectRoot "tools\SplitPackage.py") $stage $version
     }
-    Write-Host "Packaged archive: $archive"
+    Write-Host "Packaged archives for version $version ($variant): $archive"
 }
 
 Push-Location -LiteralPath $ProjectRoot
@@ -248,9 +272,25 @@ try {
             Run-Invariants
             Run-UnitTests
             Invoke-Step "Building author profile validator" { xmake build Firebird.ValidateProfile }
-            $validator = Join-Path $ProjectRoot ("build\windows\x64\" + $Mode + "\Firebird.ValidateProfile.exe")
+            $validator = Join-Path (Get-BinaryDir) "Firebird.ValidateProfile.exe"
+            Invoke-Step "Validating runtime config bundle and INI with Firebird.ValidateProfile" {
+                & $validator --ini (Join-Path $ProjectRoot "config\Firebird.ini")
+                if ($LASTEXITCODE -ne 0) {
+                    return
+                }
+                Get-ChildItem -LiteralPath (Join-Path $ProjectRoot "config\Firebird") -Filter "*.json" -File | ForEach-Object {
+                    & $validator $_.FullName
+                    if ($LASTEXITCODE -ne 0) {
+                        throw "Profile validation failed for $($_.Name)"
+                    }
+                }
+            }
             Invoke-Step "Checking spell factory" { python tests/SpellFactoryTests.py $validator }
             Run-Build
+            $builtDll = Join-Path (Get-BinaryDir) "Firebird.dll"
+            Invoke-Step "Verifying Firebird.dll PE exports" {
+                python (Join-Path $ProjectRoot "tools\CheckInvariants.py") --check-dll $builtDll
+            }
             Run-CompileCommands
         }
     }

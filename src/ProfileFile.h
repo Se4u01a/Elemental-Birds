@@ -36,13 +36,27 @@ namespace Firebird::ProfileFile
     out.close();
     if (out) {
       std::filesystem::rename(temp, destination, error);
+      if (error) {
+        // MO2 USVFS can route newly created temp files to Overwrite and deny cross-overlay rename.
+        // Fall back to overwriting the target file in place after temp write already succeeded.
+        const auto writeInPlace = [text](const std::filesystem::path& target) {
+          std::ofstream direct(target, std::ios::binary | std::ios::trunc);
+          if (!direct) {
+            return false;
+          }
+          direct.write(text.data(), static_cast<std::streamsize>(text.size()));
+          direct.flush();
+          return static_cast<bool>(direct);
+        };
+        if (writeInPlace(destination) || (destination != file && writeInPlace(file))) {
+          error.clear();
+        }
+      }
     } else {
       error = std::make_error_code(std::errc::io_error);
     }
-    if (error) {
-      std::error_code cleanupError;
-      std::filesystem::remove(temp, cleanupError);
-    }
+    std::error_code cleanupError;
+    std::filesystem::remove(temp, cleanupError);
     return error;
   }
 }

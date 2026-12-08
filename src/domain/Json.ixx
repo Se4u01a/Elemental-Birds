@@ -66,6 +66,7 @@ export namespace Firebird::Json
     [[nodiscard]] const Object* AsObject() const noexcept { return std::get_if<Object>(&storage); }
     [[nodiscard]] Object* AsObject() noexcept { return std::get_if<Object>(&storage); }
     [[nodiscard]] const Array* AsArray() const noexcept { return std::get_if<Array>(&storage); }
+    [[nodiscard]] Array* AsArray() noexcept { return std::get_if<Array>(&storage); }
     [[nodiscard]] const std::string* AsString() const noexcept { return std::get_if<std::string>(&storage); }
     [[nodiscard]] std::optional<double> AsNumber() const noexcept
     {
@@ -81,7 +82,37 @@ export namespace Firebird::Json
       }
       return std::nullopt;
     }
+
   };
+
+  [[nodiscard]] inline bool operator==(const Value& a, const Value& b) noexcept
+  {
+    if (a.storage.index() != b.storage.index()) {
+      return false;
+    }
+    if (a.IsNull()) return true;
+    if (const auto ba = a.AsBool()) return *ba == *b.AsBool();
+    if (const auto na = a.AsNumber()) return *na == *b.AsNumber();
+    if (const auto* sa = a.AsString()) return *sa == *b.AsString();
+    if (const auto* aa = a.AsArray()) {
+      const auto* ab = b.AsArray();
+      if (aa->size() != ab->size()) return false;
+      for (std::size_t i = 0; i < aa->size(); ++i) {
+        if (!((*aa)[i] == (*ab)[i])) return false;
+      }
+      return true;
+    }
+    if (const auto* oa = a.AsObject()) {
+      const auto* ob = b.AsObject();
+      if (oa->size() != ob->size()) return false;
+      for (const auto& [k, v] : *oa) {
+        const auto it = ob->find(k);
+        if (it == ob->end() || !(v == it->second)) return false;
+      }
+      return true;
+    }
+    return false;
+  }
 
   [[nodiscard]] inline std::string_view Trim(std::string_view text) noexcept
   {
@@ -163,6 +194,42 @@ export namespace Firebird::Json
       }
     }
 
+    static void AppendUtf8(std::string& out, std::uint32_t codepoint)
+    {
+      if (codepoint <= 0x7Fu) {
+        out.push_back(static_cast<char>(codepoint));
+      } else if (codepoint <= 0x7FFu) {
+        out.push_back(static_cast<char>(0xC0u | (codepoint >> 6)));
+        out.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
+      } else if (codepoint <= 0xFFFFu) {
+        out.push_back(static_cast<char>(0xE0u | (codepoint >> 12)));
+        out.push_back(static_cast<char>(0x80u | ((codepoint >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
+      } else {
+        out.push_back(static_cast<char>(0xF0u | (codepoint >> 18)));
+        out.push_back(static_cast<char>(0x80u | ((codepoint >> 12) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | ((codepoint >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
+      }
+    }
+
+    Result<std::uint32_t> ParseHex4()
+    {
+      if (pos_ + 4 > input_.size()) {
+        return Result<std::uint32_t>::Fail("truncated \\uXXXX escape in JSON string", line_, col_);
+      }
+      std::uint32_t unit{};
+      const auto sv = input_.substr(pos_, 4);
+      const auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), unit, 16);
+      if (ec != std::errc{} || ptr != sv.data() + sv.size()) {
+        return Result<std::uint32_t>::Fail("invalid hex digits in \\uXXXX escape", line_, col_);
+      }
+      for (int i = 0; i < 4; ++i) {
+        Advance();
+      }
+      return Result<std::uint32_t>::Ok(unit);
+    }
+
     Result<Value> ParseValue(std::size_t depth)
     {
       if (depth > kMaxJsonDepth) {
@@ -239,28 +306,30 @@ export namespace Firebird::Json
             case 'r': out.push_back('\r'); break;
             case 't': out.push_back('\t'); break;
             case 'u': {
-              if (pos_ + 4 > input_.size()) {
-                return Result<std::string>::Fail("truncated \\uXXXX escape in JSON string", line_, col_);
+              auto first = ParseHex4();
+              if (!first) {
+                return Result<std::string>::Fail(first.error);
               }
-              std::uint32_t codepoint{};
-              const auto sv = input_.substr(pos_, 4);
-              const auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), codepoint, 16);
-              if (ec != std::errc{} || ptr != sv.data() + sv.size()) {
-                return Result<std::string>::Fail("invalid hex digits in \\uXXXX escape", line_, col_);
-              }
-              for (int i = 0; i < 4; ++i) {
+              std::uint32_t codepoint = *first;
+              if (codepoint >= 0xD800u && codepoint <= 0xDBFFu) {
+                // High UTF-16 surrogate must be followed immediately by a low surrogate \uDC00..\uDFFF.
+                if (pos_ + 2 > input_.size() || input_[pos_] != '\\' || input_[pos_ + 1] != 'u') {
+                  return Result<std::string>::Fail("unpaired high UTF-16 surrogate in JSON string", line_, col_);
+                }
                 Advance();
+                Advance();
+                auto second = ParseHex4();
+                if (!second) {
+                  return Result<std::string>::Fail(second.error);
+                }
+                if (*second < 0xDC00u || *second > 0xDFFFu) {
+                  return Result<std::string>::Fail("invalid low UTF-16 surrogate in JSON string", line_, col_);
+                }
+                codepoint = 0x10000u + (((codepoint - 0xD800u) << 10) | (*second - 0xDC00u));
+              } else if (codepoint >= 0xDC00u && codepoint <= 0xDFFFu) {
+                return Result<std::string>::Fail("unpaired low UTF-16 surrogate in JSON string", line_, col_);
               }
-              if (codepoint <= 0x7Fu) {
-                out.push_back(static_cast<char>(codepoint));
-              } else if (codepoint <= 0x7FFu) {
-                out.push_back(static_cast<char>(0xC0u | (codepoint >> 6)));
-                out.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
-              } else {
-                out.push_back(static_cast<char>(0xE0u | (codepoint >> 12)));
-                out.push_back(static_cast<char>(0x80u | ((codepoint >> 6) & 0x3Fu)));
-                out.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
-              }
+              AppendUtf8(out, codepoint);
               break;
             }
             default:
@@ -481,6 +550,34 @@ export namespace Firebird::Json
     return out;
   }
 
+  [[nodiscard]] inline std::string FormatDouble(double value)
+  {
+    if (!std::isfinite(value)) {
+      return "0";
+    }
+    if (value == 0.0) {
+      return "0";
+    }
+    if (std::abs(value) <= 9007199254740992.0 && std::floor(value) == value) {
+      char buf[32]{};
+      const auto iv = static_cast<std::int64_t>(value);
+      const auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), iv);
+      if (ec == std::errc{}) {
+        return std::string(buf, ptr);
+      }
+    }
+    char buf[64]{};
+    const auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), value);
+    if (ec != std::errc{}) {
+      return "0";
+    }
+    std::string out(buf, ptr);
+    if (out == "-0") {
+      return "0";
+    }
+    return out;
+  }
+
   [[nodiscard]] inline std::string FormatUint(std::uint32_t value)
   {
     char buf[32]{};
@@ -489,5 +586,86 @@ export namespace Firebird::Json
       return "0";
     }
     return std::string(buf, ptr);
+  }
+
+  namespace detail
+  {
+    inline void SerializeValueInto(const Value& val, std::string& out, std::size_t indent, std::size_t indentStep)
+    {
+      if (val.IsNull()) {
+        out += "null";
+      } else if (const auto b = val.AsBool()) {
+        out += *b ? "true" : "false";
+      } else if (const auto n = val.AsNumber()) {
+        out += FormatDouble(*n);
+      } else if (const auto* s = val.AsString()) {
+        out += EscapeString(*s);
+      } else if (const auto* arr = val.AsArray()) {
+        if (arr->empty()) {
+          out += "[]";
+          return;
+        }
+        bool allPrimitive = arr->size() <= 16;
+        if (allPrimitive) {
+          for (const auto& elem : *arr) {
+            if (elem.IsObject() || elem.IsArray()) {
+              allPrimitive = false;
+              break;
+            }
+          }
+        }
+        if (allPrimitive) {
+          out.push_back('[');
+          for (std::size_t i = 0; i < arr->size(); ++i) {
+            if (i > 0) out += ", ";
+            SerializeValueInto((*arr)[i], out, indent, indentStep);
+          }
+          out.push_back(']');
+          return;
+        }
+        out += "[\n";
+        const std::size_t childIndent = indent + indentStep;
+        for (std::size_t i = 0; i < arr->size(); ++i) {
+          out.append(childIndent, ' ');
+          SerializeValueInto((*arr)[i], out, childIndent, indentStep);
+          if (i + 1 < arr->size()) {
+            out.push_back(',');
+          }
+          out.push_back('\n');
+        }
+        out.append(indent, ' ');
+        out.push_back(']');
+      } else if (const auto* obj = val.AsObject()) {
+        if (obj->empty()) {
+          out += "{}";
+          return;
+        }
+        out += "{\n";
+        const std::size_t childIndent = indent + indentStep;
+        std::size_t idx = 0;
+        const std::size_t count = obj->size();
+        for (const auto& [k, v] : *obj) {
+          out.append(childIndent, ' ');
+          out += EscapeString(k);
+          out += ": ";
+          SerializeValueInto(v, out, childIndent, indentStep);
+          if (++idx < count) {
+            out.push_back(',');
+          }
+          out.push_back('\n');
+        }
+        out.append(indent, ' ');
+        out.push_back('}');
+      }
+    }
+  }  // namespace detail
+
+  [[nodiscard]] inline std::string Serialize(const Value& value, std::size_t indentStep = 2)
+  {
+    std::string out;
+    out.reserve(512);
+    detail::SerializeValueInto(value, out, 0, indentStep);
+    out.push_back('\n');
+    return out;
   }
 }

@@ -233,24 +233,42 @@ def read_file_from_bsa(bsa_path: Path, target_lower: str) -> bytes:
 
 
 def parse_nif(blob: bytes) -> dict:
-    nl = blob.index(b"\n")
+    total_len = len(blob)
+    try:
+        nl = blob.index(b"\n")
+    except ValueError as exc:
+        raise ValueError("NIF header missing newline delimiter") from exc
     header_str = blob[:nl].decode("latin1")
     o = nl + 1
+    if o + 17 > total_len:
+        raise ValueError("Truncated NIF header")
     ver, endian, user_ver, num_blocks, user_ver2 = struct.unpack_from("<IBIII", blob, o)
     o += 17
     meta = []
     for _ in range(3):
+        if o >= total_len:
+            raise ValueError("Truncated NIF export metadata")
         ln = blob[o]
+        if o + 1 + ln > total_len:
+            raise ValueError("Truncated NIF export metadata string")
         meta.append(blob[o + 1 : o + 1 + ln].decode("latin1"))
         o += 1 + ln
+    if o + 2 > total_len:
+        raise ValueError("Truncated NIF block type count")
     (num_types,) = struct.unpack_from("<H", blob, o)
     o += 2
     types = []
     for _ in range(num_types):
+        if o + 4 > total_len:
+            raise ValueError("Truncated NIF block type length")
         (ln,) = struct.unpack_from("<I", blob, o)
         o += 4
+        if o + ln > total_len:
+            raise ValueError("Truncated NIF block type name")
         types.append(blob[o : o + ln].decode("latin1"))
         o += ln
+    if o + 2 * num_blocks + 4 * num_blocks + 8 > total_len:
+        raise ValueError("Truncated NIF block table or string header")
     block_type_idx = list(struct.unpack_from(f"<{num_blocks}H", blob, o))
     o += 2 * num_blocks
     block_sizes = list(struct.unpack_from(f"<{num_blocks}I", blob, o))
@@ -259,19 +277,49 @@ def parse_nif(blob: bytes) -> dict:
     o += 8
     strings = []
     for _ in range(num_strings):
+        if o + 4 > total_len:
+            raise ValueError("Truncated NIF string length")
         (ln,) = struct.unpack_from("<I", blob, o)
         o += 4
+        if o + ln > total_len:
+            raise ValueError("Truncated NIF string entry")
         strings.append(blob[o : o + ln].decode("latin1"))
         o += ln
+    if o + 4 > total_len:
+        raise ValueError("Truncated NIF groups header")
     (num_groups,) = struct.unpack_from("<I", blob, o)
+    if o + 4 + 4 * num_groups > total_len:
+        raise ValueError("Truncated NIF groups table")
     o += 4 + 4 * num_groups
 
     blocks: list[tuple[str, bytes]] = []
     cur = o
     for i in range(num_blocks):
-        blocks.append((types[block_type_idx[i]], blob[cur : cur + block_sizes[i]]))
-        cur += block_sizes[i]
+        tidx = block_type_idx[i]
+        if tidx >= num_types:
+            raise ValueError(f"NIF block {i} type index {tidx} out of range ({num_types})")
+        bsz = block_sizes[i]
+        if cur + bsz > total_len:
+            raise ValueError(f"NIF block {i} ({types[tidx]}) truncated at byte {cur} (need {bsz})")
+        blocks.append((types[tidx], blob[cur : cur + bsz]))
+        cur += bsz
+
     footer = blob[cur:]
+    if len(footer) < 4:
+        raise ValueError(f"Truncated NIF footer: expected at least 4 bytes, got {len(footer)}")
+    (num_roots,) = struct.unpack_from("<I", footer, 0)
+    expected_footer_len = 4 + 4 * num_roots
+    if num_roots < 1:
+        raise ValueError("NIF footer must declare at least 1 root block")
+    if len(footer) != expected_footer_len:
+        raise ValueError(
+            f"Malformed NIF footer: expected {expected_footer_len} bytes for {num_roots} root(s), got {len(footer)}"
+        )
+    roots = list(struct.unpack_from(f"<{num_roots}i", footer, 4))
+    for root_idx in roots:
+        if not (0 <= root_idx < num_blocks):
+            raise ValueError(f"NIF footer root index {root_idx} out of range (0..{num_blocks - 1})")
+
     return {
         "header_str": header_str,
         "ver": ver,
@@ -281,6 +329,7 @@ def parse_nif(blob: bytes) -> dict:
         "meta": meta,
         "strings": strings,
         "blocks": blocks,
+        "roots": roots,
         "footer": footer,
     }
 

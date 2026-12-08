@@ -86,13 +86,14 @@ export namespace Firebird::Navigation
     bool                        hasCachedSteer{ false };
     bool                        activelyAvoiding{ false };
     bool                        cachedUrgentGround{ false };
+    bool                        hasAttemptedPath{ false };
     std::int8_t                 orbitDirection{ 1 };
     float                       orbitReverseCooldown{ 0.0f };
     float                       patrolRefreshCooldown{ 0.0f };
     std::optional<Flight::Vec3> cachedSafePatrolPoint{};
     Flight::Vec3                cachedPatrolPlayerPos{};
 
-    void Reset() noexcept
+    void Reset(bool preserveOrbitDirection = false) noexcept
     {
       navWaypoints.clear();
       navWaypointIndex = 0;
@@ -108,7 +109,10 @@ export namespace Firebird::Navigation
       hasCachedSteer = false;
       activelyAvoiding = false;
       cachedUrgentGround = false;
-      orbitDirection = 1;
+      hasAttemptedPath = false;
+      if (!preserveOrbitDirection) {
+        orbitDirection = 1;
+      }
       orbitReverseCooldown = 0.0f;
       patrolRefreshCooldown = 0.0f;
       cachedSafePatrolPoint.reset();

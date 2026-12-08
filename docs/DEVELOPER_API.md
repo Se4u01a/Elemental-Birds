@@ -12,9 +12,9 @@
 
 | Уровень | Артефакт | Потребители | Особенности |
 |---|---|---|---|
-| **C-ABI v1** | [`include/Firebird/FirebirdAPI.h`](../include/Firebird/FirebirdAPI.h) | Любые SKSE-плагины (C11 / C++17+, MSVC/Clang, любой форк CommonLibSSE / SKSE) | Нулевые зависимости от `RE::*`, `SKSE::*`, `std::*`, `Windows.h`; ABI-стабильная таблица функций с `structSize` и `apiVersion` |
-| **Header-only C++ Builder SDK** | [`include/Firebird/FirebirdBuilder.hpp`](../include/Firebird/FirebirdBuilder.hpp) | SKSE-плагины на C++17/20/23 | Fluent-конструкторы `ProfileBuilder`, `SpellEditorBuilder`, `GuardianBuilder`, `LaunchBuilder` и хелпер `RequestViaMessaging` |
-| **Papyrus API** | [`scripts/source/FirebirdAPI.psc`](../scripts/source/FirebirdAPI.psc) | Papyrus-скрипты квестов, перков, MCM, эффектов | 21 глобальная native-функция; все мутации автоматически маршалятся на главный поток через `SKSE::TaskInterface` |
+| **C-ABI v1** | [`include/Firebird/FirebirdAPI.h`](../include/Firebird/FirebirdAPI.h) | Любые SKSE-плагины (C11 / C++17+, MSVC/Clang, любой форк CommonLibSSE / SKSE) | Нулевые зависимости от `RE::*`, `SKSE::*`, `std::*`, `Windows.h`; ABI-стабильная таблица функций с `structSize` и `apiVersion` (x64-раскладка закреплена C11 `_Static_assert`) |
+| **Header-only C++ Builder SDK** | [`include/Firebird/FirebirdBuilder.hpp`](../include/Firebird/FirebirdBuilder.hpp) | SKSE-плагины на C++17/20/23 | Fluent-конструкторы `ProfileBuilder`, `SpellEditorBuilder`, `GuardianBuilder`, `LaunchBuilder` и хелпер `RequestViaMessaging`; локале-независимый JSON (`<charconv>`) и атомарный `SpellEditorBuilder::Apply` |
+| **Papyrus API** | [`scripts/source/FirebirdAPI.psc`](../scripts/source/FirebirdAPI.psc) | Papyrus-скрипты квестов, перков, MCM, эффектов | 21 глобальная native-функция; все мутации автоматически маршалятся на главный поток через `SKSE::TaskInterface` с проверкой поколения сессии |
 | **Data-driven JSON** | `Data/SKSE/Plugins/Firebird/*.json` и `patches/*.json` | Модмейкеры без C++ | `schemaVersion: 2` (`presets` + `extends`), `guardians[]`, декларативные обратимые патчи форм `patches/*.json` |
 
 ---
@@ -24,15 +24,16 @@
 1. **Главный игровой поток для мутаций (C-ABI / C++):**
    - Все мутирующие методы `FirebirdApiV1` (`RegisterProfileJson`, `PatchProfileJson`, `UnregisterProfile`, `RegisterGuardian`, `UnregisterGuardian`, `ApplyPatchJson`, `EditSpell`, `SetSpellEffect`, `AddSpellEffect`, `RemoveSpellEffect`, `EditMagicEffect`, `EditProjectileData`, `EditExplosionData`, `ResetSpell`, `ResetAllEdits`, `LaunchGuidedSpell`, `ReloadAll`) **обязаны** вызываться с главного игрового потока Skyrim (например, из `kDataLoaded`, `kPostLoadGame`, `Main::Update` или через `SKSE::GetTaskInterface()->AddTask(...)`).
    - Вызов мутации из другого потока немедленно и безопасно возвращает `FirebirdResult_WrongThread` без модификации памяти игры.
-   - Потокобезопасны для вызова из любого потока: `SubscribeEvents`, `UnsubscribeEvents`, `GetActiveBirdCount`, `GetBirdLimit`, `HasProfile` (и все функции `FirebirdAPI.psc` в Papyrus — мост сам переносит мутации через `AddTask`).
+   - Потокобезопасны для вызова из любого потока: `SubscribeEvents`, `UnsubscribeEvents`, `GetActiveBirdCount` (lock-free atomic), `GetBirdLimit` (lock-free кэш, обновляемый на главном потоке), `HasProfile` и `ExportProfileJson` (защищены `shared_mutex` привязки хоста и мьютексом хранилища), а также все функции `FirebirdAPI.psc` в Papyrus (мост сам переносит мутации через `AddTask`).
 2. **Когда API готов:**
-   - Получать указатель `const FirebirdApiV1*` можно уже начиная с `SKSE::MessagingInterface::kPostLoad`.
+   - Получать указатель `const FirebirdApiV1*` можно уже начиная с `SKSE::MessagingInterface::kPostLoad` (на неподдерживаемой версии Skyrim API не активируется и `Firebird_GetApiV1()` возвращает `nullptr`).
    - Вызовы, работающие с загруженными формами Skyrim (`EditSpell`, `RegisterProfileJson`, `RegisterGuardian`, `LaunchGuidedSpell` и т.д.), доступны после `kDataLoaded` (до этого вернут `FirebirdResult_NotReady`).
-3. **Обратимость и Save-safety:**
-   - Перед первым изменением любой формы (`SPEL`, `MGEF`, `PROJ`, `EXPL`) `Firebird` сохраняет её исходный снапшот в памяти.
+3. **Обратимость, атомарность и границы сессии (Save-safety):**
+   - Перед первым изменением любой формы (`SPEL`, `MGEF`, `PROJ`, `EXPL`) `Firebird` сохраняет её исходный снапшот в памяти (включая `hostileCount` и `avEffectSetting` для `SPEL`, которые автоматически пересчитываются при `Add`/`Remove`/`ReplaceBase` эффектов).
+   - `ApplyPatchJson` и `SpellEditorBuilder::Apply` выполняются **атомарно**: при ошибке валидации или отсутствующей форме на любом шаге все уже выполненные изменения пакета откатываются, не оставляя частично изменённых форм.
    - `ResetSpell(formId)` и `ResetAllEdits()` возвращают ровно исходные значения до правки; новые `RE::Effect*`, добавленные через `AddSpellEffect`, корректно освобождаются при `Shutdown`, а исходные движковые `RE::Effect*` никогда не удаляются через `delete`.
    - Runtime-изменения форм и профилей **не записываются в сохранения Skyrim** (косейв `FBRD` используется только для `Revert`), поэтому плагин не оставляет «мусора» в сейвах.
-   - Автоматические JSON-патчи из `Data/SKSE/Plugins/Firebird/patches/*.json` применяются на `kDataLoaded` (до построения каталога заклинаний) и переприменяются при `ReloadAll()`.
+   - Автоматические файловые патчи `Data/SKSE/Plugins/Firebird/patches/*.json` и профили `Data/SKSE/Plugins/Firebird/*.json` применяются на `kDataLoaded` и сохраняются на протяжении работы игры. **Сессионные** runtime-правки форм (`EditSpell`/`ApplyPatchJson`/...) и runtime-регистрации профилей/стражей, выполненные после начала игровой сессии, автоматически откатываются на границах сессии (`kPreLoadGame`, `kNewGame`, `kPostLoadGame`, `Revert`, выход в `MainMenu`), а устаревшие отложенные задачи Papyrus (`AddTask`) из предыдущей сессии отбрасываются. При смене локации или смерти игрока в рамках текущей сессии эти настройки сохраняются.
 
 ---
 
@@ -134,7 +135,7 @@ void CustomizeSpellLive(const FirebirdApiV1* api)
     return;
   }
 
-  // 1) Редактируем сам SPEL и его список эффектов цепочкой
+  // 1) Редактируем сам SPEL и его список эффектов атомарной цепочкой (внутри вызывает ApplyPatchJson)
   const FirebirdResult spellRes = Firebird::SDK::SpellEditorBuilder(fireballSpell->GetFormID())
     .Cost(35)
     .ChargeTime(0.25f)
@@ -323,7 +324,7 @@ void SubscribeAndLaunch(const FirebirdApiV1* api, RE::Actor* caster, RE::SpellIt
 }
 ```
 
-> **Важно про колбэк событий:** `FirebirdEventCallback` вызывается на главном игровом потоке из `FrameUpdate` (и `ResetSession` для `SessionReset`). Колбэк не должен вызывать `UnsubscribeEvents` рекурсивно под удержанной внешней блокировкой и должен оставаться быстрым. Отписку (`api->UnsubscribeEvents(g_eventToken)`) выполняйте при выгрузке вашего плагина или когда подписка больше не нужна.
+> **Важно про колбэк событий:** события `Tracked`, `TargetChanged` и `Finished` ставятся в отложенную FIFO-очередь и доставляются в `FirebirdEventCallback` на главном игровом потоке в конце кадра (`FrameUpdate`) или после завершения очистки (`ResetSession`). Поэтому из колбэка безопасно вызывать методы `FirebirdApiV1` (включая `LaunchGuidedSpell`, `RegisterProfileJson`, `SubscribeEvents` и самоотписку `UnsubscribeEvents`). При вызове `UnsubscribeEvents(token)` с внешнего потока метод синхронно дожидается завершения уже выполняющегося вызова колбэка, гарантируя, что после возврата `userData` можно безопасно освобождать.
 
 ### Пример 5. Безопасный вызов мутации из фонового потока
 
@@ -377,23 +378,23 @@ void ScheduleBoostFromAnyThread(const FirebirdApiV1* api, std::uint32_t spellId,
 | **Профили** | `PatchProfileJson(projFormId, patchJson, errBuf, errBufSize)` | Главный | Глубоко слить JSON-патч с существующим (или базовым) профилем `BGSProjectile` |
 | **Профили** | `UnregisterProfile(projFormId)` | Главный | Удалить runtime-профиль (при наличии файлового JSON возвращается файловый профиль) |
 | **Профили** | `HasProfile(projFormId)` | Любой | Возвращает `1`, если для `projFormId` активен профиль, иначе `0` |
-| **Профили** | `ExportProfileJson(projFormId, outBuf, outBufSize, outWritten)` | Любой* | Сериализовать активный профиль `projFormId` в JSON UTF-8 (*предпочтительно главный поток) |
+| **Профили** | `ExportProfileJson(projFormId, outBuf, outBufSize, outWritten)` | Любой | Сериализовать активный профиль `projFormId` в JSON UTF-8 |
 | **Стражи** | `RegisterGuardian(const FirebirdGuardianDesc* desc)` | Главный | Зарегистрировать или обновить динамического стража по `enhancementEffectId` |
 | **Стражи** | `UnregisterGuardian(enhancementEffectId)` | Главный | Удалить динамически зарегистрированного стража |
-| **Живой редактор** | `ApplyPatchJson(patchJsonUtf8, errBuf, errBufSize)` | Главный | Применить JSON-документ патчей `spells`/`magicEffects`/`projectiles`/`explosions` |
+| **Живой редактор** | `ApplyPatchJson(patchJsonUtf8, errBuf, errBufSize)` | Главный | Атомарно применить JSON-документ патчей `spells`/`magicEffects`/`projectiles`/`explosions` (с полным откатом при ошибке) |
 | **Живой редактор** | `EditSpell(const FirebirdSpellEdit* edit)` | Главный | Изменить поля `SPEL` по битовой маске `FirebirdSpellEditFlags` |
 | **Живой редактор** | `SetSpellEffect(spellId, index, values)` | Главный | Изменить `magnitude` / `area` / `duration` / `cost` существующего эффекта по индексу |
-| **Живой редактор** | `AddSpellEffect(spellId, mgefId, values, outIndex)` | Главный | Добавить новый `RE::Effect` к `SPEL` и вернуть его индекс |
-| **Живой редактор** | `RemoveSpellEffect(spellId, index)` | Главный | Убрать эффект из `SPEL` (без `delete` движкового объекта, полностью обратимо) |
+| **Живой редактор** | `AddSpellEffect(spellId, mgefId, values, outIndex)` | Главный | Добавить новый `RE::Effect` к `SPEL`, пересчитать `hostileCount`/`avEffectSetting` и вернуть его индекс |
+| **Живой редактор** | `RemoveSpellEffect(spellId, index)` | Главный | Убрать эффект из `SPEL` и пересчитать враждебность (без `delete` движкового объекта, полностью обратимо) |
 | **Живой редактор** | `EditMagicEffect(const FirebirdMgefEdit* edit)` | Главный | Изменить поля `MGEF` (`baseCost`, `taper*`, `secondAVWeight`, `projectileBase`, `explosion`) |
 | **Живой редактор** | `EditProjectileData(const FirebirdProjDataEdit* edit)` | Главный | Изменить поля `PROJ` (`speed`, `range`, `gravity`, `collisionRadius`, `force`, `fadeOutTime`, `explosion`) |
 | **Живой редактор** | `EditExplosionData(const FirebirdExplDataEdit* edit)` | Главный | Изменить поля `EXPL` (`radius`, `force`, `damage`, `imageSpaceRadius`) |
-| **Живой редактор** | `ResetSpell(spellFormId)` | Главный | Восстановить исходное состояние конкретного `SPEL` (поля и список эффектов) |
+| **Живой редактор** | `ResetSpell(spellFormId)` | Главный | Восстановить исходное состояние конкретного `SPEL` (поля, враждебность и список эффектов) |
 | **Живой редактор** | `ResetAllEdits()` | Главный | Восстановить все изменённые `SPEL`, `MGEF`, `PROJ` и `EXPL` |
 | **Запуск и события** | `LaunchGuidedSpell(req, outProjRefHandle)` | Главный | Запустить заклинание с опциональными оверрайдами цели, позиции, углов, `turnRate`, `speed`, `flightMode` |
-| **Запуск и события** | `SubscribeEvents(callback, userData)` | Любой | Подписаться на события `Tracked` / `TargetChanged` / `Finished`; возвращает ненулевой токен |
-| **Запуск и события** | `UnsubscribeEvents(token)` | Любой | Отменить подписку по токену |
-| **Диагностика** | `GetActiveBirdCount()` / `GetBirdLimit()` | Любой | Число активных управляемых снарядов и текущий лимит квоты |
+| **Запуск и события** | `SubscribeEvents(callback, userData)` | Любой | Подписаться на отложенную FIFO-доставку `Tracked` / `TargetChanged` / `Finished`; возвращает ненулевой токен |
+| **Запуск и события** | `UnsubscribeEvents(token)` | Любой | Отменить подписку по токену (с внешнего потока синхронно дожидается активного колбэка) |
+| **Диагностика** | `GetActiveBirdCount()` / `GetBirdLimit()` | Любой | Число активных управляемых снарядов и текущий лимит квоты (lock-free атомики) |
 | **Диагностика** | `ReloadAll()` | Главный | Полная перезагрузка INI, `patches/*.json` и `Firebird/*.json` |
 
 ### Причины завершения в `FirebirdProjectileEvent::finishReason`
@@ -411,11 +412,11 @@ void ScheduleBoostFromAnyThread(const FirebirdApiV1* api, std::uint32_t spellId,
 
 ## 6. Papyrus API (`scripts/source/FirebirdAPI.psc`)
 
-Файл [`scripts/source/FirebirdAPI.psc`](../scripts/source/FirebirdAPI.psc) автоматически копируется в `Data/Scripts/Source/FirebirdAPI.psc` при деплое.
+Файл [`scripts/source/FirebirdAPI.psc`](../scripts/source/FirebirdAPI.psc) автоматически копируется в `Data/Scripts/Source/FirebirdAPI.psc` при деплое, а скомпилированный `Scripts/FirebirdAPI.pex` включается в релизные архивы (`Dev.ps1 package`).
 
 ### Гарантии Papyrus-моста
 - Все 21 функция зарегистрированы как `Global Native` в скрипте `FirebirdAPI`.
-- Все мутирующие вызовы **немедленно проверяют аргументы**, ставят задачу на главный поток через `SKSE::GetTaskInterface()->AddTask` (захватывая только `FormID` и примитивы, никогда не сырые указатели на формы!) и возвращают `True`, если задача поставлена в очередь.
+- Все мутирующие вызовы **немедленно проверяют аргументы**, ставят задачу на главный поток через `SKSE::GetTaskInterface()->AddTask` (захватывая только `FormID`, примитивы и текущее поколение сессии `SessionGeneration`, никогда не сырые указатели на формы!) и возвращают `True`, если задача поставлена в очередь. Если до выполнения задачи произошёл сброс игровой сессии (загрузка сейва / новая игра / главное меню), устаревшая задача безопасно отбрасывается.
 - Функции чтения (`GetApiVersion`, `GetActiveBirdCount`, `GetBirdLimit`, `HasProfile`) выполняются синхронно.
 
 ### Полный список функций
@@ -597,7 +598,7 @@ EndFunction
 
 ### 7.2. Декларативные обратимые патчи форм (`Data/SKSE/Plugins/Firebird/patches/*.json`)
 
-Файлы из каталога `Data/SKSE/Plugins/Firebird/patches/*.json` загружаются в алфавитном порядке на `kDataLoaded` (до загрузки профилей, поэтому изменение `MGEF.projectile` автоматически попадает в каталог заклинаний и меню `Firebird / Spells`). Тот же формат принимает `FirebirdApiV1::ApplyPatchJson` и `FirebirdAPI.ApplyPatchJson`.
+Файлы из каталога `Data/SKSE/Plugins/Firebird/patches/*.json` загружаются в алфавитном порядке на `kDataLoaded` (до загрузки профилей, поэтому изменение `MGEF.projectile` автоматически попадает в каталог заклинаний и меню `Firebird / Spells`). Тот же формат принимает `FirebirdApiV1::ApplyPatchJson` и `FirebirdAPI.ApplyPatchJson` (выполняются атомарно: при ошибке все изменения пакета откатываются).
 
 - Ссылки на формы (`target`, `effect`/`mgef`, `projectile`, `explosion`) принимают формат `"Plugin.esp|0xLocalFormID"`, `"0xFullRuntimeFormID"` или целочисленный runtime `FormID`.
 - Для полей `projectile` / `explosion` значение `null` явно очищает указатель формы (`nullptr`).

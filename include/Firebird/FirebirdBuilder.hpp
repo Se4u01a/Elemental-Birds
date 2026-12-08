@@ -3,9 +3,9 @@
 #include "FirebirdAPI.h"
 
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -27,6 +27,7 @@ namespace Firebird::SDK
   {
     inline std::string EscapeJson(std::string_view text)
     {
+      static constexpr char kHex[] = "0123456789ABCDEF";
       std::string out;
       out.reserve(text.size() + 2);
       out.push_back('"');
@@ -34,10 +35,22 @@ namespace Firebird::SDK
         switch (ch) {
           case '"': out += "\\\""; break;
           case '\\': out += "\\\\"; break;
+          case '\b': out += "\\b"; break;
+          case '\f': out += "\\f"; break;
           case '\n': out += "\\n"; break;
           case '\r': out += "\\r"; break;
           case '\t': out += "\\t"; break;
-          default: out.push_back(ch); break;
+          default: {
+            const auto u = static_cast<unsigned char>(ch);
+            if (u < 0x20u) {
+              out += "\\u00";
+              out.push_back(kHex[(u >> 4) & 0x0Fu]);
+              out.push_back(kHex[u & 0x0Fu]);
+            } else {
+              out.push_back(ch);
+            }
+            break;
+          }
         }
       }
       out.push_back('"');
@@ -49,15 +62,44 @@ namespace Firebird::SDK
       if (!std::isfinite(value)) {
         return "0.0";
       }
+      if (std::abs(value) < 0.00005f) {
+        value = 0.0f;
+      }
       char buf[64]{};
-      std::snprintf(buf, sizeof(buf), "%.4f", static_cast<double>(value));
-      std::string out(buf);
+      const auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), value, std::chars_format::fixed, 4);
+      if (ec != std::errc{}) {
+        return "0.0";
+      }
+      std::string out(buf, ptr);
       if (const auto dot = out.find('.'); dot != std::string::npos) {
         while (out.size() > dot + 2 && out.back() == '0') {
           out.pop_back();
         }
       }
+      if (out == "-0.0") {
+        return "0.0";
+      }
       return out;
+    }
+
+    inline std::string FormatUint(std::uint32_t value)
+    {
+      char buf[32]{};
+      const auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), value);
+      if (ec != std::errc{}) {
+        return "0";
+      }
+      return std::string(buf, ptr);
+    }
+
+    inline std::string FormatInt(std::int32_t value)
+    {
+      char buf[32]{};
+      const auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), value);
+      if (ec != std::errc{}) {
+        return "0";
+      }
+      return std::string(buf, ptr);
     }
 
     inline std::string FormatColor(const std::array<float, 4>& rgba)
@@ -305,7 +347,7 @@ namespace Firebird::SDK
         detail::AppendField(ft, ftFirst, "enabled", *fireTrailEnabled_ ? "true" : "false");
         if (fireTrailSpell_) detail::AppendField(ft, ftFirst, "spell", detail::EscapeJson(*fireTrailSpell_));
         if (fireTrailStep_) detail::AppendField(ft, ftFirst, "stepDistance", detail::FormatNum(*fireTrailStep_));
-        if (fireTrailMaxDrops_) detail::AppendField(ft, ftFirst, "maxDrops", std::to_string(*fireTrailMaxDrops_));
+        if (fireTrailMaxDrops_) detail::AppendField(ft, ftFirst, "maxDrops", detail::FormatUint(*fireTrailMaxDrops_));
         ft += "}";
         detail::AppendField(out, rootFirst, "fireTrail", ft);
       }
@@ -316,7 +358,7 @@ namespace Firebird::SDK
         if (ghostEnabled_) detail::AppendField(gt, gtFirst, "enabled", *ghostEnabled_ ? "true" : "false");
         if (ghostHideBaseMesh_) detail::AppendField(gt, gtFirst, "hideBaseMesh", *ghostHideBaseMesh_ ? "true" : "false");
         if (ghostMode_) detail::AppendField(gt, gtFirst, "mode", detail::EscapeJson(*ghostMode_));
-        if (ghostPhantomCount_) detail::AppendField(gt, gtFirst, "phantomCount", std::to_string(*ghostPhantomCount_));
+        if (ghostPhantomCount_) detail::AppendField(gt, gtFirst, "phantomCount", detail::FormatUint(*ghostPhantomCount_));
         if (ghostStartColor_) detail::AppendField(gt, gtFirst, "startColor", detail::FormatColor(*ghostStartColor_));
         if (ghostEndColor_) detail::AppendField(gt, gtFirst, "endColor", detail::FormatColor(*ghostEndColor_));
         if (ghostStartIntensity_) detail::AppendField(gt, gtFirst, "startIntensity", detail::FormatNum(*ghostStartIntensity_));
@@ -368,7 +410,7 @@ namespace Firebird::SDK
       if (swarmCount_) {
         std::string sw = "{";
         bool swFirst = true;
-        detail::AppendField(sw, swFirst, "count", std::to_string(*swarmCount_));
+        detail::AppendField(sw, swFirst, "count", detail::FormatUint(*swarmCount_));
         if (swarmSpreadYawDeg_) detail::AppendField(sw, swFirst, "spreadYawDeg", detail::FormatNum(*swarmSpreadYawDeg_));
         if (swarmSpreadPitchDeg_) detail::AppendField(sw, swFirst, "spreadPitchDeg", detail::FormatNum(*swarmSpreadPitchDeg_));
         if (swarmSpawnOffsetRadius_) detail::AppendField(sw, swFirst, "spawnOffsetRadius", detail::FormatNum(*swarmSpawnOffsetRadius_));
@@ -384,7 +426,7 @@ namespace Firebird::SDK
         bool peFirst = true;
         detail::AppendField(pe, peFirst, "enabled", *perchEnabled_ ? "true" : "false");
         if (perchAttachDistance_) detail::AppendField(pe, peFirst, "attachDistance", detail::FormatNum(*perchAttachDistance_));
-        if (perchDetonateCount_) detail::AppendField(pe, peFirst, "detonateCount", std::to_string(*perchDetonateCount_));
+        if (perchDetonateCount_) detail::AppendField(pe, peFirst, "detonateCount", detail::FormatUint(*perchDetonateCount_));
         if (perchDetonateDelay_) detail::AppendField(pe, peFirst, "detonateDelay", detail::FormatNum(*perchDetonateDelay_));
         if (perchDetonateRadius_) detail::AppendField(pe, peFirst, "detonateRadius", detail::FormatNum(*perchDetonateRadius_));
         if (perchDetonateSpell_) detail::AppendField(pe, peFirst, "detonateSpell", detail::EscapeJson(*perchDetonateSpell_));
@@ -501,7 +543,7 @@ namespace Firebird::SDK
     std::vector<NodeAnim>               nodeAnimations_;
   };
 
-  // Fluent builder for reversible live editing of loaded Skyrim SpellItems and their effects.
+  // Fluent builder for atomic, reversible live editing of loaded Skyrim SpellItems and their effects.
   class SpellEditorBuilder
   {
   public:
@@ -561,11 +603,11 @@ namespace Firebird::SDK
     }
 
     SpellEditorBuilder& ModifyEffect(
-      std::uint32_t               index,
-      std::optional<float>        magnitude,
+      std::uint32_t                index,
+      std::optional<float>         magnitude,
       std::optional<std::uint32_t> area = std::nullopt,
       std::optional<std::uint32_t> duration = std::nullopt,
-      std::optional<float>        cost = std::nullopt)
+      std::optional<float>         cost = std::nullopt)
     {
       EffectOp op{};
       op.kind = EffectOp::Kind::Modify;
@@ -599,9 +641,93 @@ namespace Firebird::SDK
       return *this;
     }
 
+    [[nodiscard]] std::string BuildPatchJson() const
+    {
+      std::string spell = "{";
+      bool first = true;
+      detail::AppendField(spell, first, "target", detail::FormatUint(spellEdit_.spellFormId));
+      if ((spellEdit_.flags & FirebirdSpellEdit_CostOverride) != 0u) {
+        detail::AppendField(spell, first, "costOverride", detail::FormatInt(spellEdit_.costOverride));
+      }
+      if ((spellEdit_.flags & FirebirdSpellEdit_ChargeTime) != 0u) {
+        detail::AppendField(spell, first, "chargeTime", detail::FormatNum(spellEdit_.chargeTime));
+      }
+      if ((spellEdit_.flags & FirebirdSpellEdit_CastDuration) != 0u) {
+        detail::AppendField(spell, first, "castDuration", detail::FormatNum(spellEdit_.castDuration));
+      }
+      if ((spellEdit_.flags & FirebirdSpellEdit_Range) != 0u) {
+        detail::AppendField(spell, first, "range", detail::FormatNum(spellEdit_.range));
+      }
+      if ((spellEdit_.flags & FirebirdSpellEdit_IgnoreResistance) != 0u) {
+        detail::AppendField(spell, first, "ignoreResistance", spellEdit_.ignoreResistance != 0u ? "true" : "false");
+      }
+      if ((spellEdit_.flags & FirebirdSpellEdit_NoAbsorb) != 0u) {
+        detail::AppendField(spell, first, "noAbsorb", spellEdit_.noAbsorb != 0u ? "true" : "false");
+      }
+      if ((spellEdit_.flags & FirebirdSpellEdit_NoDualCastMods) != 0u) {
+        detail::AppendField(spell, first, "noDualCastMods", spellEdit_.noDualCastMods != 0u ? "true" : "false");
+      }
+
+      if (!ops_.empty()) {
+        std::string effects = "[";
+        for (std::size_t i = 0; i < ops_.size(); ++i) {
+          if (i > 0) {
+            effects += ", ";
+          }
+          const auto& op = ops_[i];
+          effects += "{";
+          bool efFirst = true;
+          switch (op.kind) {
+            case EffectOp::Kind::Modify:
+              detail::AppendField(effects, efFirst, "op", detail::EscapeJson("modify"));
+              detail::AppendField(effects, efFirst, "index", detail::FormatUint(op.index));
+              break;
+            case EffectOp::Kind::Add:
+              detail::AppendField(effects, efFirst, "op", detail::EscapeJson("add"));
+              detail::AppendField(effects, efFirst, "effect", detail::FormatUint(op.mgefFormId));
+              break;
+            case EffectOp::Kind::Remove:
+              detail::AppendField(effects, efFirst, "op", detail::EscapeJson("remove"));
+              detail::AppendField(effects, efFirst, "index", detail::FormatUint(op.index));
+              break;
+          }
+          if (op.kind != EffectOp::Kind::Remove) {
+            if ((op.values.flags & FirebirdEffectValue_Magnitude) != 0u) {
+              detail::AppendField(effects, efFirst, "magnitude", detail::FormatNum(op.values.magnitude));
+            }
+            if ((op.values.flags & FirebirdEffectValue_Area) != 0u) {
+              detail::AppendField(effects, efFirst, "area", detail::FormatUint(op.values.area));
+            }
+            if ((op.values.flags & FirebirdEffectValue_Duration) != 0u) {
+              detail::AppendField(effects, efFirst, "duration", detail::FormatUint(op.values.duration));
+            }
+            if ((op.values.flags & FirebirdEffectValue_Cost) != 0u) {
+              detail::AppendField(effects, efFirst, "cost", detail::FormatNum(op.values.cost));
+            }
+          }
+          effects += "}";
+        }
+        effects += "]";
+        detail::AppendField(spell, first, "effects", effects);
+      }
+      spell += "}";
+      return "{\"schemaVersion\": 1, \"spells\": [" + spell + "]}";
+    }
+
     [[nodiscard]] FirebirdResult Apply(const FirebirdApiV1* api) const noexcept
     {
-      if (!api || !api->EditSpell || !api->SetSpellEffect || !api->AddSpellEffect || !api->RemoveSpellEffect) {
+      if (!api) {
+        return FirebirdResult_NotReady;
+      }
+      if (api->ApplyPatchJson) {
+        try {
+          const std::string json = BuildPatchJson();
+          return api->ApplyPatchJson(json.c_str(), nullptr, 0);
+        } catch (...) {
+          return FirebirdResult_InvalidArgument;
+        }
+      }
+      if (!api->EditSpell || !api->SetSpellEffect || !api->AddSpellEffect || !api->RemoveSpellEffect) {
         return FirebirdResult_NotReady;
       }
       if (spellEdit_.flags != 0) {

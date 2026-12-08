@@ -18,7 +18,11 @@ export namespace Firebird::PapyrusApi
       if (!tasks) {
         return false;
       }
-      tasks->AddTask([fn = std::move(task)]() {
+      const std::uint64_t generation = PluginApi::SessionGeneration();
+      tasks->AddTask([fn = std::move(task), generation]() {
+        if (PluginApi::SessionGeneration() != generation) {
+          return;
+        }
         const auto* api = PluginApi::GetTable();
         if (api) {
           fn(api);

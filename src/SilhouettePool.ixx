@@ -442,6 +442,7 @@ namespace Firebird::Silhouettes
       double                    born{ 0.0 };
       float                     lifetime{ 0.35f };
       Coverage::CoolingGradient gradient{};
+      std::uint32_t             birdHandle{ 0 };
     };
 
     struct PhantomOwner
@@ -859,7 +860,8 @@ namespace Firebird::Silhouettes
       const std::vector<RE::NiAVObject*>& liveNodes,
       double                              now,
       float                               lifetime,
-      const Coverage::CoolingGradient&    gradient)
+      const Coverage::CoolingGradient&    gradient,
+      std::uint32_t                       birdHandle = 0)
     {
       if (!liveRoot.parent) {
         return false;
@@ -938,7 +940,7 @@ namespace Firebird::Silhouettes
       }
 
       ghost.ApplyLook(Coverage::SampleCoolingGradient(gradient, 0.0f));
-      ghost.active = GhostSlot::Active{ now, lifetime, gradient };
+      ghost.active = GhostSlot::Active{ now, lifetime, gradient, birdHandle };
       ghost.parent.reset(liveRoot.parent);
       ghost.parent->AttachChild(ghost.root.get(), true);
       if (ghost.root->parent != ghost.parent.get()) {
@@ -1168,7 +1170,8 @@ export namespace Firebird::Silhouettes
       std::size_t                      profilePoolSlots,
       const Coverage::CoolingGradient& gradient,
       std::size_t                      totalSlotCap,
-      Coverage::CloneBudget&           frameBudget)
+      Coverage::CloneBudget&           frameBudget,
+      std::uint32_t                    birdHandle = 0)
     {
       if (!installed || !liveRoot || !liveRoot->parent || lifetime <= 0.0f || profilePoolSlots == 0) {
         return false;
@@ -1211,7 +1214,7 @@ export namespace Firebird::Silhouettes
         }
       }
 
-      return pool.Spawn(*liveRoot, scratchNodes_, now, lifetime, gradient);
+      return pool.Spawn(*liveRoot, scratchNodes_, now, lifetime, gradient, birdHandle);
     }
 
     // Updates continuous Dreamsleeve-style trailing phantom echoes for a live projectile every frame.
@@ -1266,7 +1269,15 @@ export namespace Firebird::Silhouettes
         rec.bornTime = now;
       }
 
-      rec.echoCount = echoCount;
+      const std::size_t effectivePoolCap = profilePoolSlots;
+      const std::uint32_t effectiveEchoCount = static_cast<std::uint32_t>(
+        std::min<std::size_t>(static_cast<std::size_t>(echoCount), effectivePoolCap));
+      if (effectiveEchoCount == 0) {
+        pool.DetachPhantomsForBird(birdHandle);
+        return false;
+      }
+
+      rec.echoCount = effectiveEchoCount;
       rec.baseDelay = baseDelay;
       rec.delayStep = delayStep;
       rec.fadeOut = fadeOut;
@@ -1276,12 +1287,11 @@ export namespace Firebird::Silhouettes
       rec.attachParent.reset(liveRoot->parent);
       rec.history.Push(CapturePoseSample(scratchNodes_, now));
 
-      // Release excess echoes if echoCount was reduced dynamically in SMF.
-      pool.DetachPhantomsForBird(birdHandle, echoCount);
+      // Release excess echoes if echoCount or profilePoolSlots was reduced dynamically in SMF.
+      pool.DetachPhantomsForBird(birdHandle, effectiveEchoCount);
 
-      const std::size_t effectivePoolCap = std::max<std::size_t>(profilePoolSlots, static_cast<std::size_t>(echoCount));
       bool anyUpdated = false;
-      for (std::uint32_t k = 0; k < echoCount; ++k) {
+      for (std::uint32_t k = 0; k < effectiveEchoCount; ++k) {
         GhostSlot* owned = nullptr;
         for (auto& slot : pool.slots) {
           if (slot.phantomOwner &&
@@ -1334,7 +1344,7 @@ export namespace Firebird::Silhouettes
           continue;
         }
         const float birthRamp = Coverage::EchoBirthRamp(now - rec.bornTime, delay);
-        const auto look = Coverage::SampleSmoothPhantomLook(gradient, k, echoCount, birthRamp);
+        const auto look = Coverage::SampleSmoothPhantomLook(gradient, k, effectiveEchoCount, birthRamp);
         if (owned->ApplyInterpolatedPose(*sample, *liveRoot->parent, look)) {
           anyUpdated = true;
         }
@@ -1367,6 +1377,29 @@ export namespace Firebird::Silhouettes
     [[nodiscard]] std::size_t PoolCount() const noexcept
     {
       return pools_.size();
+    }
+
+    // P2-02: Returns true only when this specific projectile currently has at least one attached,
+    // visible ghost silhouette (Stepped or SmoothPhantom) so hideBaseMesh never leaves a bird invisible.
+    [[nodiscard]] bool HasVisibleGhostForBird(std::uint32_t birdHandle, RE::FormID baseProjectileId) const noexcept
+    {
+      const auto it = pools_.find(baseProjectileId);
+      if (it == pools_.end()) {
+        return false;
+      }
+      for (const auto& slot : it->second.slots) {
+        if (!slot.root || !slot.parent || slot.root->parent != slot.parent.get() ||
+            slot.root->GetFlags().all(Flag::kHidden)) {
+          continue;
+        }
+        if (slot.phantomOwner && slot.phantomOwner->birdHandle == birdHandle && slot.phantomOwner->initializedPose) {
+          return true;
+        }
+        if (slot.active && slot.active->birdHandle == birdHandle) {
+          return true;
+        }
+      }
+      return false;
     }
 
   private:

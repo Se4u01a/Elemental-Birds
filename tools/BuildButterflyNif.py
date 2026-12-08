@@ -227,6 +227,15 @@ def extract_baked_tracks(variant: ButterflyVariant, bsa_path: Path = DEFAULT_BSA
         round(pt[2], 2) for pt in sample_keys_uniform(landing_wing_keys, 16)
     ]
 
+    wing_armed_samples = [
+        wing_flight_samples[0],
+        wing_flight_samples[2],
+        wing_flight_samples[4],
+        max(wing_flight_samples),
+        wing_flight_samples[8],
+        wing_flight_samples[10],
+    ]
+
     return {
         "wingFlightHz": round(1.0 / wing_period, 3),
         "wingFlightZ": wing_flight_samples,
@@ -234,6 +243,8 @@ def extract_baked_tracks(variant: ButterflyVariant, bsa_path: Path = DEFAULT_BSA
         "bodyFlightXYZ": body_flight_samples,
         "wingPerchedHz": 0.45,
         "wingPerchedZ": wing_landing_samples,
+        "wingArmedHz": 11.0,
+        "wingArmedZ": wing_armed_samples,
         "restBodyXYZ": [round(rx, 2), round(ry, 2), round(rz, 2)],
     }
 

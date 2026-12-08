@@ -3,6 +3,7 @@ module;
 #include "PCH.h"
 #include "GuardianForms.h"
 #include "ProfileFile.h"
+#include <atomic>
 #include <mutex>
 
 export module Firebird.Settings;
@@ -83,6 +84,13 @@ export namespace Firebird
     std::string error{};
   };
 
+  enum class SaveProfileStatus : std::uint8_t
+  {
+    Saved = 0,
+    Failed,
+    Conflict
+  };
+
   class SettingsStore
   {
   public:
@@ -94,6 +102,56 @@ export namespace Firebird
     static std::filesystem::path ProfilesDir()
     {
       return std::filesystem::path{ "Data/SKSE/Plugins/Firebird" };
+    }
+
+    void SetSessionScope(bool inPlayableSession) noexcept
+    {
+      sessionScoped_ = inPlayableSession;
+    }
+
+    [[nodiscard]] bool IsSessionScoped() const noexcept
+    {
+      return sessionScoped_;
+    }
+
+    void ResetSessionRegistrations()
+    {
+      if (sessionProfileBackups_.empty() && sessionGuardianBackups_.empty()) {
+        return;
+      }
+
+      auto* dataHandler = RE::TESDataHandler::GetSingleton();
+      {
+        std::scoped_lock lock{ mutex_ };
+        for (auto& [projId, backup] : sessionProfileBackups_) {
+          if (backup) {
+            if (!profiles_.contains(projId)) {
+              profileOrder_.push_back(projId);
+            }
+            profiles_.insert_or_assign(projId, std::move(*backup));
+          } else {
+            profiles_.erase(projId);
+            std::erase(profileOrder_, projId);
+          }
+        }
+        sessionProfileBackups_.clear();
+
+        for (const auto& [effectId, backup] : sessionGuardianBackups_) {
+          if (backup) {
+            UpsertGuardian(guardianBindings_, *backup);
+          } else {
+            std::erase_if(guardianBindings_, [effectId](const GuardianBinding& b) {
+              return b.effect && b.effect->GetFormID() == effectId;
+            });
+          }
+        }
+        sessionGuardianBackups_.clear();
+
+        spells_ = BuildSpellCatalog(dataHandler, profiles_, guardianBindings_);
+        ++revision_;
+      }
+      RefreshBirdLimitCache();
+      logger::info("Firebird: reverted session-scoped runtime profile/guardian registrations");
     }
 
     void LoadIni()
@@ -136,6 +194,7 @@ export namespace Firebird
         }
         ++revision_;
       }
+      RefreshBirdLimitCache();
 
 #ifndef FIREBIRD_DIAGNOSTICS
       if (loaded.verboseLog) {
@@ -175,12 +234,17 @@ export namespace Firebird
       std::error_code ec;
       if (!std::filesystem::exists(dir, ec) || !std::filesystem::is_directory(dir, ec)) {
         logger::info("Firebird: profile directory '{}' not present", dir.string());
-        std::scoped_lock lock{ mutex_ };
-        guardianBindings_ = std::move(loadedGuardians);
-        profiles_.clear();
-        profileOrder_.clear();
-        spells_.clear();
-        ++revision_;
+        {
+          std::scoped_lock lock{ mutex_ };
+          sessionProfileBackups_.clear();
+          sessionGuardianBackups_.clear();
+          guardianBindings_ = std::move(loadedGuardians);
+          profiles_.clear();
+          profileOrder_.clear();
+          spells_.clear();
+          ++revision_;
+        }
+        RefreshBirdLimitCache();
         return;
       }
 
@@ -385,12 +449,15 @@ export namespace Firebird
 
       {
         std::scoped_lock lock{ mutex_ };
+        sessionProfileBackups_.clear();
+        sessionGuardianBackups_.clear();
         guardianBindings_ = std::move(loadedGuardians);
         profiles_ = std::move(loadedProfiles);
         profileOrder_ = std::move(loadedOrder);
         spells_ = std::move(spells);
         ++revision_;
       }
+      RefreshBirdLimitCache();
     }
 
     void ReloadAll()
@@ -448,6 +515,7 @@ export namespace Firebird
 
       {
         std::scoped_lock lock{ mutex_ };
+        RecordSessionProfileBackupLocked(projectileFormId);
         if (resolved.config.ghostTrail.poolSlots > limits_.slotsPerProjectile) {
           resolved.config.ghostTrail.poolSlots = limits_.slotsPerProjectile;
         }
@@ -516,6 +584,7 @@ export namespace Firebird
 
       {
         std::scoped_lock lock{ mutex_ };
+        RecordSessionProfileBackupLocked(projectileFormId);
         if (patched->ghostTrail.poolSlots > limits_.slotsPerProjectile) {
           patched->ghostTrail.poolSlots = limits_.slotsPerProjectile;
         }
@@ -533,9 +602,11 @@ export namespace Firebird
     {
       auto* dataHandler = RE::TESDataHandler::GetSingleton();
       std::scoped_lock lock{ mutex_ };
-      if (profiles_.erase(projectileFormId) == 0) {
+      if (!profiles_.contains(projectileFormId)) {
         return false;
       }
+      RecordSessionProfileBackupLocked(projectileFormId);
+      profiles_.erase(projectileFormId);
       std::erase(profileOrder_, projectileFormId);
       spells_ = BuildSpellCatalog(dataHandler, profiles_, guardianBindings_);
       ++revision_;
@@ -626,6 +697,7 @@ export namespace Firebird
       auto* dataHandler = RE::TESDataHandler::GetSingleton();
       {
         std::scoped_lock lock{ mutex_ };
+        RecordSessionGuardianBackupLocked(enhancementEffectId);
         UpsertGuardian(guardianBindings_, binding);
         spells_ = BuildSpellCatalog(dataHandler, profiles_, guardianBindings_);
         ++revision_;
@@ -640,12 +712,16 @@ export namespace Firebird
     {
       auto* dataHandler = RE::TESDataHandler::GetSingleton();
       std::scoped_lock lock{ mutex_ };
-      const auto erased = std::erase_if(guardianBindings_, [&](const GuardianBinding& b) {
+      const bool exists = std::ranges::any_of(guardianBindings_, [enhancementEffectId](const GuardianBinding& b) {
         return b.effect && b.effect->GetFormID() == enhancementEffectId;
       });
-      if (erased == 0) {
+      if (!exists) {
         return false;
       }
+      RecordSessionGuardianBackupLocked(enhancementEffectId);
+      std::erase_if(guardianBindings_, [&](const GuardianBinding& b) {
+        return b.effect && b.effect->GetFormID() == enhancementEffectId;
+      });
       spells_ = BuildSpellCatalog(dataHandler, profiles_, guardianBindings_);
       ++revision_;
       logger::info("Firebird: unregistered guardian for MGEF {:08X}", enhancementEffectId);
@@ -653,11 +729,24 @@ export namespace Firebird
     }
 
     // Called on the main thread. Publish edits only after the selected profile has been saved.
-    bool SaveProfileConfig(RE::FormID projectileFormId, Config::ProjectileProfile updated)
+    // Checks expectedRevision when provided so a stale UI draft never silently overwrites newer runtime edits.
+    SaveProfileStatus SaveProfileConfig(
+      RE::FormID                   projectileFormId,
+      Config::ProjectileProfile    updated,
+      std::optional<std::uint64_t> expectedRevision = std::nullopt)
     {
+      if (expectedRevision && *expectedRevision != revision_) {
+        logger::warn(
+          "Firebird: rejected stale profile save for PROJ {:08X} (draft rev={}, current rev={})",
+          projectileFormId,
+          *expectedRevision,
+          revision_);
+        return SaveProfileStatus::Conflict;
+      }
+
       const auto it = profiles_.find(projectileFormId);
       if (it == profiles_.end()) {
-        return false;
+        return SaveProfileStatus::Failed;
       }
 
       auto& resolved = it->second;
@@ -674,24 +763,24 @@ export namespace Firebird
         resolved.SetConfig(std::move(updated));
         ++revision_;
         logger::info("Firebird: applied in-memory edit to runtime PROJ {:08X}", projectileFormId);
-        return true;
+        return SaveProfileStatus::Saved;
       }
 
       std::ifstream input(file, std::ios::binary);
       if (!input) {
         logger::error("Firebird: cannot open profile '{}' for editing", file.string());
-        return false;
+        return SaveProfileStatus::Failed;
       }
       const std::string text{ std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>() };
       input.close();
       const auto serialized = Config::UpdateProfileJson(text, updated);
       if (!serialized) {
         logger::error("Firebird: cannot save '{}': {}", file.string(), serialized.error().message);
-        return false;
+        return SaveProfileStatus::Failed;
       }
       if (const auto error = ProfileFile::Replace(file, *serialized)) {
         logger::error("Firebird: cannot replace '{}' with saved profile: {}", file.string(), error.message());
-        return false;
+        return SaveProfileStatus::Failed;
       }
 
       {
@@ -700,7 +789,7 @@ export namespace Firebird
         ++revision_;
       }
       logger::info("Firebird: saved PROJ {:08X} to '{}'", projectileFormId, file.filename().string());
-      return true;
+      return SaveProfileStatus::Saved;
     }
 
     // Thread-safe copy for ImGui / SKSE Menu Framework UI rendering.
@@ -731,6 +820,18 @@ export namespace Firebird
       return revision_;
     }
 
+    // Thread-safe atomic snapshot for cross-thread API queries (e.g. Papyrus VM / worker threads).
+    [[nodiscard]] std::uint32_t CachedBirdLimit() const noexcept
+    {
+      return cachedBirdLimit_.load(std::memory_order_acquire);
+    }
+
+    // Main-thread refresher for CachedBirdLimit().
+    void RefreshBirdLimitCache() noexcept
+    {
+      cachedBirdLimit_.store(BirdLimit(), std::memory_order_release);
+    }
+
     // Main-thread accessors (never race with main-thread AddTask mutators).
     [[nodiscard]] const Config::GlobalLimits& Limits() const noexcept
     {
@@ -744,6 +845,18 @@ export namespace Firebird
       return Guardian::EffectiveBirdLimit(global, limits_.maxPlayerPatrols, limits_.maxActiveBirds);
     }
 
+    [[nodiscard]] std::uint32_t BirdLimitForId(RE::FormID quotaGlobalId) const noexcept
+    {
+      if (quotaGlobalId == 0) {
+        return BirdLimit();
+      }
+      auto* glob = RE::TESForm::LookupByID<RE::TESGlobal>(quotaGlobalId);
+      if (glob && !glob->IsDeleted()) {
+        return BirdLimitFor(glob);
+      }
+      return BirdLimit();
+    }
+
     [[nodiscard]] std::uint32_t BirdLimit() const noexcept
     {
       return BirdLimitFor(nullptr);
@@ -752,6 +865,11 @@ export namespace Firebird
     [[nodiscard]] const GuardianBindings& Guardians() const noexcept
     {
       return guardianBindings_;
+    }
+
+    [[nodiscard]] const std::unordered_map<RE::FormID, ResolvedProfile>& Profiles() const noexcept
+    {
+      return profiles_;
     }
 
     [[nodiscard]] const ResolvedProfile* FindProfile(RE::FormID projectileBaseId) const noexcept
@@ -774,6 +892,32 @@ export namespace Firebird
     }
 
   private:
+    void RecordSessionProfileBackupLocked(RE::FormID projectileFormId)
+    {
+      if (!sessionScoped_ || sessionProfileBackups_.contains(projectileFormId)) {
+        return;
+      }
+      if (const auto it = profiles_.find(projectileFormId); it != profiles_.end()) {
+        sessionProfileBackups_.emplace(projectileFormId, it->second);
+      } else {
+        sessionProfileBackups_.emplace(projectileFormId, std::nullopt);
+      }
+    }
+
+    void RecordSessionGuardianBackupLocked(RE::FormID enhancementEffectId)
+    {
+      if (!sessionScoped_ || sessionGuardianBackups_.contains(enhancementEffectId)) {
+        return;
+      }
+      for (const auto& existing : guardianBindings_) {
+        if (existing.effect && existing.effect->GetFormID() == enhancementEffectId) {
+          sessionGuardianBackups_.emplace(enhancementEffectId, existing);
+          return;
+        }
+      }
+      sessionGuardianBackups_.emplace(enhancementEffectId, std::nullopt);
+    }
+
     static Config::FormSpec MakeFormSpecFromForm(const RE::TESForm* form)
     {
       if (!form) {
@@ -919,13 +1063,17 @@ export namespace Firebird
       return explForm->GetFormID();
     }
 
-    mutable std::mutex                              mutex_;
-    Config::GlobalLimits                            limits_{};
-    RE::TESGlobal*                                  birdLimit_{};
-    GuardianBindings                                guardianBindings_{};
-    std::unordered_map<RE::FormID, ResolvedProfile> profiles_;
-    std::vector<RE::FormID>                         profileOrder_;
-    std::vector<SpellMenu::Entry>                   spells_;
-    std::uint64_t                                   revision_{ 0 };
+    mutable std::mutex                                                  mutex_;
+    Config::GlobalLimits                                                limits_{};
+    RE::TESGlobal*                                                      birdLimit_{};
+    std::atomic<std::uint32_t>                                          cachedBirdLimit_{ 6u };
+    bool                                                                sessionScoped_{ false };
+    GuardianBindings                                                    guardianBindings_{};
+    std::unordered_map<RE::FormID, ResolvedProfile>                     profiles_;
+    std::vector<RE::FormID>                                             profileOrder_;
+    std::unordered_map<RE::FormID, std::optional<ResolvedProfile>>      sessionProfileBackups_;
+    std::unordered_map<RE::FormID, std::optional<GuardianBinding>>      sessionGuardianBackups_;
+    std::vector<SpellMenu::Entry>                                       spells_;
+    std::uint64_t                                                       revision_{ 0 };
   };
 }

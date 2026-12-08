@@ -57,10 +57,23 @@ namespace Firebird::ProjectileHooks::detail
     static bool Thunk(RE::Projectile* a_this, RE::hkpCollidable* a_collidable)
     {
       if (a_this) {
-        if (const auto mode = modes.FindMode(a_this->GetFormID()); mode && mode->ignoreCollisions) {
-          // Verified in SkyrimSE.exe (0x7525E5): returning true tells Projectile::UpdateImpl
-          // that no killing impact occurred, so the missile continues flying uninterrupted.
-          return true;
+        if (const auto mode = modes.FindMode(a_this->GetFormID())) {
+          if (mode->ignoreCollisions) {
+            // Verified in SkyrimSE.exe (0x7525E5): returning true tells Projectile::UpdateImpl
+            // that no killing impact occurred, so the missile continues flying uninterrupted.
+            return true;
+          }
+        } else if (const auto* base = a_this->GetProjectileBase()) {
+          // P2-01: Pre-tracking grace window so newly launched missiles with ignoreCollisionUntilImpact
+          // or perch mode cannot detonate on frame 0 before FrameUpdate tracks them and publishes modes.
+          const auto& rt = a_this->GetProjectileRuntimeData();
+          if (std::isfinite(rt.livingTime) && rt.livingTime < 0.25f) {
+            const auto shooterRef = rt.shooter.get();
+            const bool shooterIsPlayer = shooterRef && shooterRef->IsPlayerRef();
+            if (modes.ShouldIgnoreInitialCollision(base->GetFormID(), shooterIsPlayer)) {
+              return true;
+            }
+          }
         }
       }
       return original(a_this, a_collidable);
@@ -103,6 +116,11 @@ export namespace Firebird::ProjectileHooks
   void PublishModes(std::span<const Flight::ProjectileMode> entries) noexcept
   {
     detail::modes.Publish(entries);
+  }
+
+  void PublishInitialSuppress(std::span<const Flight::InitialSuppressRule> rules) noexcept
+  {
+    detail::modes.PublishInitialSuppress(rules);
   }
 
   void EnsureActorCause(

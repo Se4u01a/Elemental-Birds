@@ -453,10 +453,7 @@ export namespace Firebird::ObstacleAvoidance
         return info;
       };
 
-      const std::uint32_t effectiveMaxNodes =
-        (birdCell && birdCell->IsInteriorCell())
-          ? std::max(params.navmeshMaxNodes, 3072u)
-          : params.navmeshMaxNodes;
+      const std::uint32_t effectiveMaxNodes = params.navmeshMaxNodes;
       const float funnelMargin = std::clamp(params.clearanceRadius * 0.55f, 18.0f, 44.0f);
 
       auto waypoints = Navigation::FindNavPath(
@@ -619,6 +616,55 @@ export namespace Firebird::ObstacleAvoidance
         lookupOrbitTri);
     }
   }  // namespace detail
+
+  // P2-03: Checks whether `from` has an unobstructed direct path to `to` without crossing solid walls.
+  // Respects pure NavMesh mode (`!params.havokEnabled && params.navmeshEnabled`) by avoiding Havok raycasts.
+  inline bool CanReachDirectly(
+    RE::Projectile*                    projectile,
+    RE::Actor*                         shooter,
+    RE::Actor*                         target,
+    const Flight::Vec3&                from,
+    const Flight::Vec3&                to,
+    const Flight::Vec3&                targetFeetPos,
+    const Navigation::AvoidanceParams& params)
+  {
+    if (!projectile) {
+      return true;
+    }
+    if (Flight::Distance(from, to) <= 4.0f) {
+      return true;
+    }
+
+    auto* birdCell = projectile->GetParentCell();
+    if (!birdCell) {
+      return true;
+    }
+
+    if (!params.havokEnabled && params.navmeshEnabled) {
+      Navigation::AvoidanceParams checkParams = params;
+      checkParams.navmeshMaxNodes = std::min(params.navmeshMaxNodes, 128u);
+      const auto* goalCell = target ? target->GetParentCell() : birdCell;
+      const auto waypoints = detail::BuildNavWaypoints(
+        birdCell,
+        goalCell,
+        from,
+        targetFeetPos,
+        to,
+        checkParams,
+        nullptr,
+        projectile,
+        shooter,
+        target);
+      return waypoints.size() == 1 && Flight::Distance(waypoints.back(), to) <= 24.0f;
+    }
+
+    if (auto* world = birdCell->GetbhkWorld()) {
+      RE::BSReadLockGuard lock{ world->worldLock };
+      const auto hit = detail::CastWorldRayLocked(world, from, to, projectile, shooter, target);
+      return !hit.hit || hit.fraction >= 0.96f;
+    }
+    return true;
+  }
 
   inline float ProbeGroundDistanceBelow(
     RE::TESObjectCELL*       cell,
@@ -935,15 +981,10 @@ export namespace Firebird::ObstacleAvoidance
     // Pure NavMesh-only routing mode: zero Havok raycasts or worldLock acquisitions.
     if (!params.havokEnabled) {
       const float distToTarget = Flight::Distance(birdPos, rawAimPoint);
-      if (target && distToTarget <= params.diveDistance) {
-        state.ClearPath();
-        state.activelyAvoiding = false;
-        state.cachedUrgentGround = false;
-        state.hasCachedSteer = false;
-        return { std::nullopt, false, false };
-      }
-
-      if ((target || distToTarget > 180.0f) && (state.repathCooldown <= 0.0f || !activeWaypoint)) {
+      // P2-04: Never re-run A* every frame after an unreachable query; wait for repathCooldown.
+      const bool shouldRepath = state.repathCooldown <= 0.0f || (!activeWaypoint && !state.hasAttemptedPath);
+      if ((target || distToTarget > 180.0f) && shouldRepath) {
+        state.hasAttemptedPath = true;
         state.repathCooldown = params.navmeshRepathInterval;
         const auto* goalCell = target ? target->GetParentCell() : (shooter ? shooter->GetParentCell() : birdCell);
         auto path = detail::BuildNavWaypoints(
@@ -961,7 +1002,23 @@ export namespace Firebird::ObstacleAvoidance
           state.navWaypoints = std::move(path);
           state.navWaypointIndex = 0;
           activeWaypoint = Navigation::AdvanceWaypoint(birdPos, state, 115.0f);
+        } else {
+          state.ClearPath();
+          activeWaypoint.reset();
         }
+      }
+
+      // P2-03: Only release terminal dive in pure-NavMesh mode when Funnel proved a direct
+      // corner-free corridor all the way to the target (never dive straight through a wall).
+      const bool directNavCorridor =
+        state.navWaypoints.size() == 1 &&
+        Flight::Distance(state.navWaypoints.back(), rawAimPoint) <= 24.0f;
+      if (target && distToTarget <= params.diveDistance && directNavCorridor) {
+        state.ClearPath();
+        state.activelyAvoiding = false;
+        state.cachedUrgentGround = false;
+        state.hasCachedSteer = false;
+        return { std::nullopt, false, false };
       }
 
       state.activelyAvoiding = false;
@@ -1031,6 +1088,7 @@ export namespace Firebird::ObstacleAvoidance
       }
     } else if ((target || distToTarget > 180.0f) && params.navmeshEnabled && state.repathCooldown <= 0.0f) {
       // 2. Target (or patrol point) is behind a wall/corner: compute/refresh Clairvoyance BSNavmesh A* + Funnel corridor path.
+      state.hasAttemptedPath = true;
       state.repathCooldown = params.navmeshRepathInterval;
       const auto* goalCell = target ? target->GetParentCell() : (shooter ? shooter->GetParentCell() : birdCell);
       auto path = detail::BuildNavWaypoints(

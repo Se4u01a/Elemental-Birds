@@ -69,7 +69,7 @@ export namespace Firebird::SettingsMenu
       return out != nullptr;
     }
 
-    enum class Request { Idle, Saving, Saved, SaveFailed, Reloading };
+    enum class Request { Idle, Saving, Saved, SaveFailed, SaveConflict, Reloading };
 
     struct MenuState
     {
@@ -81,6 +81,8 @@ export namespace Firebird::SettingsMenu
       int selectedSpell{ 0 };
       bool draftInitialized{ false };
       bool dirty{ false };
+      bool conflictDetected{ false };
+      bool pendingOwnSave{ false };
       bool registered{ false };
     };
 
@@ -88,7 +90,12 @@ export namespace Firebird::SettingsMenu
 
     inline void SyncDraft(const SettingsStore& settings)
     {
-      if (g_menu.draftInitialized && g_menu.draft.revision == settings.Revision()) {
+      const auto currentRev = settings.Revision();
+      if (g_menu.draftInitialized && g_menu.draft.revision == currentRev) {
+        return;
+      }
+      if (g_menu.draftInitialized && g_menu.dirty) {
+        g_menu.conflictDetected = true;
         return;
       }
 
@@ -99,6 +106,7 @@ export namespace Firebird::SettingsMenu
       g_menu.draft = settings.Snapshot();
       g_menu.draftInitialized = true;
       g_menu.dirty = false;
+      g_menu.conflictDetected = false;
       g_menu.selectedSpell = 0;
       if (selected) {
         const auto match = std::ranges::find_if(g_menu.draft.spells, [&](const SpellMenu::Entry& entry) {
@@ -788,8 +796,8 @@ export namespace Firebird::SettingsMenu
         ru,
         "Макс. узлов A* за расчет##navNodes",
         "Max A* Expanded Nodes##navNodes",
-        "Лимит треугольников NavMesh на один поиск пути (в подземельях автоматически повышается минимум до 3072).",
-        "Triangle expansion budget per A* query (automatically boosted to at least 3072 inside dungeon interiors).",
+        "Лимит треугольников NavMesh на один поиск пути.",
+        "Triangle expansion budget per A* query.",
         a.navmeshMaxNodes,
         64,
         4096,
@@ -1321,6 +1329,15 @@ export namespace Firebird::SettingsMenu
       const auto request = g_menu.request.load();
       const bool busy = request == Request::Saving || request == Request::Reloading;
       if (!busy) {
+        if (g_menu.pendingOwnSave) {
+          g_menu.pendingOwnSave = false;
+          if (request == Request::Saved) {
+            g_menu.dirty = false;
+            g_menu.conflictDetected = false;
+          } else if (request == Request::SaveConflict) {
+            g_menu.conflictDetected = true;
+          }
+        }
         SyncDraft(*settings);
       }
       const bool ru = HasCyrillicFont();
@@ -1328,25 +1345,53 @@ export namespace Firebird::SettingsMenu
       g_menu.api.PushID("FirebirdSpells");
       g_menu.api.BeginDisabled(busy);
 
+      const auto dispatchSave = [&](RE::FormID id, Config::ProjectileProfile cfg, std::optional<std::uint64_t> expectedRev) {
+        g_menu.pendingOwnSave = true;
+        g_menu.request.store(Request::Saving);
+        tasks->AddTask([settings, id, config = std::move(cfg), expectedRev]() mutable {
+          const auto status = settings->SaveProfileConfig(id, std::move(config), expectedRev);
+          switch (status) {
+            case SaveProfileStatus::Saved:
+              g_menu.request.store(Request::Saved);
+              break;
+            case SaveProfileStatus::Conflict:
+              g_menu.request.store(Request::SaveConflict);
+              break;
+            default:
+              g_menu.request.store(Request::SaveFailed);
+              break;
+          }
+        });
+      };
+
       auto* active = SelectSpell(ru);
       if (active) {
         const auto source = SpellMenu::DisplayText(active->sourceFileName);
         TextLine(source.c_str());
-        g_menu.api.BeginDisabled(!g_menu.dirty);
+        g_menu.api.BeginDisabled(!g_menu.dirty || g_menu.conflictDetected);
         if (g_menu.api.Button(Loc(ru, "Применить и сохранить##save", "Apply and Save##save"), {}) && tasks) {
-          g_menu.request.store(Request::Saving);
-          tasks->AddTask([settings, id = active->projectileFormId, config = active->config]() mutable {
-            const bool saved = settings->SaveProfileConfig(id, std::move(config));
-            g_menu.request.store(saved ? Request::Saved : Request::SaveFailed);
-          });
+          dispatchSave(active->projectileFormId, active->config, g_menu.draft.revision);
         }
+        g_menu.api.EndDisabled();
         g_menu.api.SameLine(0.0f, 12.0f);
+        g_menu.api.BeginDisabled(!g_menu.dirty);
         if (g_menu.api.Button(Loc(ru, "Отменить правки##discard", "Discard Changes##discard"), {})) {
           g_menu.draftInitialized = false;
           g_menu.dirty = false;
+          g_menu.conflictDetected = false;
           g_menu.request.store(Request::Idle);
         }
         g_menu.api.EndDisabled();
+
+        if (g_menu.conflictDetected) {
+          TextLine(Loc(
+            ru,
+            "Внимание: профили изменились извне. Отмените правки или перезапишите принудительно.",
+            "Warning: profiles changed externally. Discard changes or force overwrite."));
+          if (g_menu.api.Button(Loc(ru, "Перезаписать принудительно##forceSave", "Force Overwrite##forceSave"), {}) && tasks) {
+            dispatchSave(active->projectileFormId, active->config, std::nullopt);
+          }
+        }
       }
 
       g_menu.api.BeginDisabled(g_menu.dirty);

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import re
 import struct
 import subprocess
@@ -487,12 +488,86 @@ def check_butterfly_assets(errors: list[str]) -> None:
             if not perch.get("enabled") or perch.get("detonateCount") != 3:
                 errors.append(f"Butterflies.json projectiles[{idx}] must enable perch detonation with detonateCount == 3")
             tracks = profile.get("nodeAnimations", [])
-            state_nodes = {(t.get("state"), t.get("node"), t.get("channel")) for t in tracks}
-            for st in ("flight", "perched", "armed"):
-                for node in (generator.BODY_BONE_NAME, generator.WING_BONE_NAME):
-                    if (st, node, "translate") not in state_nodes:
+            track_map: dict[tuple[str, str, str], dict] = {}
+            for t in tracks:
+                if not isinstance(t, dict):
+                    errors.append(f"Butterflies.json projectiles[{idx}] has non-object nodeAnimation entry")
+                    continue
+                key = (t.get("state"), t.get("node"), t.get("channel"))
+                if key in track_map:
+                    errors.append(f"Butterflies.json projectiles[{idx}] duplicate track for {key}")
+                track_map[key] = t
+                freq = t.get("frequencyHz")
+                if not isinstance(freq, (int, float)) or isinstance(freq, bool) or not math.isfinite(freq) or freq <= 0.0:
+                    errors.append(f"Butterflies.json projectiles[{idx}] track {key} invalid frequencyHz={freq!r}")
+
+            expected_lengths = {
+                ("flight", generator.WING_BONE_NAME): 12,
+                ("flight", generator.BODY_BONE_NAME): 24,
+                ("perched", generator.WING_BONE_NAME): 16,
+                ("perched", generator.BODY_BONE_NAME): 1,
+                ("armed", generator.WING_BONE_NAME): 6,
+                ("armed", generator.BODY_BONE_NAME): 1,
+            }
+            for (st, node), expected_len in expected_lengths.items():
+                track = track_map.get((st, node, "translate"))
+                if track is None:
+                    errors.append(
+                        f"Butterflies.json projectiles[{idx}] missing translate track for ({st}, {node})"
+                    )
+                    continue
+                if node == generator.WING_BONE_NAME:
+                    samples = track.get("samples")
+                    if track.get("axis") != "Z" or not isinstance(samples, list) or len(samples) != expected_len:
                         errors.append(
-                            f"Butterflies.json projectiles[{idx}] missing translate track for ({st}, {node})"
+                            f"Butterflies.json projectiles[{idx}] ({st}, {node}) must have axis 'Z' and {expected_len} scalar samples"
+                        )
+                    elif any(
+                        not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v) or abs(v) > 256.0
+                        for v in samples
+                    ):
+                        errors.append(
+                            f"Butterflies.json projectiles[{idx}] ({st}, {node}) has out-of-range or non-finite samples"
+                        )
+                else:
+                    vec_samples = track.get("samplesVec3")
+                    if not isinstance(vec_samples, list) or len(vec_samples) != expected_len:
+                        errors.append(
+                            f"Butterflies.json projectiles[{idx}] ({st}, {node}) must have {expected_len} Vec3 samples"
+                        )
+                    elif any(
+                        not isinstance(pt, list) or len(pt) != 3 or any(
+                            not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v) or abs(v) > 256.0
+                            for v in pt
+                        )
+                        for pt in vec_samples
+                    ):
+                        errors.append(
+                            f"Butterflies.json projectiles[{idx}] ({st}, {node}) has malformed Vec3 samples"
+                        )
+
+            if idx < len(generator.BUTTERFLY_VARIANTS) and generator.DEFAULT_BSA.is_file():
+                variant = generator.BUTTERFLY_VARIANTS[idx]
+                baked = generator.extract_baked_tracks(variant, generator.DEFAULT_BSA)
+                checks = [
+                    (("flight", generator.WING_BONE_NAME, "translate"), "frequencyHz", baked["wingFlightHz"], "samples", baked["wingFlightZ"]),
+                    (("flight", generator.BODY_BONE_NAME, "translate"), "frequencyHz", baked["bodyFlightHz"], "samplesVec3", baked["bodyFlightXYZ"]),
+                    (("perched", generator.WING_BONE_NAME, "translate"), "frequencyHz", baked["wingPerchedHz"], "samples", baked["wingPerchedZ"]),
+                    (("perched", generator.BODY_BONE_NAME, "translate"), "frequencyHz", 1.0, "samplesVec3", [baked["restBodyXYZ"]]),
+                    (("armed", generator.WING_BONE_NAME, "translate"), "frequencyHz", baked["wingArmedHz"], "samples", baked["wingArmedZ"]),
+                    (("armed", generator.BODY_BONE_NAME, "translate"), "frequencyHz", 1.0, "samplesVec3", [baked["restBodyXYZ"]]),
+                ]
+                for key, freq_key, expected_freq, sample_key, expected_samples in checks:
+                    track = track_map.get(key)
+                    if track is None:
+                        continue
+                    if abs(float(track.get(freq_key, -1.0)) - float(expected_freq)) > 1e-4:
+                        errors.append(
+                            f"Butterflies.json {variant.key} {key} frequencyHz {track.get(freq_key)} != baked {expected_freq}"
+                        )
+                    if track.get(sample_key) != expected_samples:
+                        errors.append(
+                            f"Butterflies.json {variant.key} {key} {sample_key} out of sync with BuildButterflyNif.py BSA extractor"
                         )
     except (OSError, ValueError, TypeError, KeyError) as error:
         errors.append(f"Cannot verify Butterflies.json: {error}")
@@ -665,6 +740,73 @@ def check_drake_nif(errors: list[str]) -> None:
         errors.append(f"Cannot verify Ember Drake content: {error}")
 
 
+def read_pe_exports(dll_path: Path) -> set[str]:
+    blob = dll_path.read_bytes()
+    if len(blob) < 0x40 or blob[:2] != b"MZ":
+        raise ValueError("not a PE/MZ binary")
+    (pe_off,) = struct.unpack_from("<I", blob, 0x3C)
+    if pe_off + 24 > len(blob) or blob[pe_off : pe_off + 4] != b"PE\x00\x00":
+        raise ValueError("missing PE signature")
+    _machine, num_sections, _ts, _sym, _nsym, opt_size, _chars = struct.unpack_from("<HHIIIHH", blob, pe_off + 4)
+    opt_off = pe_off + 24
+    if opt_off + opt_size > len(blob):
+        raise ValueError("truncated optional header")
+    (magic,) = struct.unpack_from("<H", blob, opt_off)
+    if magic == 0x20B:  # PE32+ (x64)
+        dd_off = opt_off + 112
+    elif magic == 0x10B:  # PE32
+        dd_off = opt_off + 96
+    else:
+        raise ValueError(f"unsupported PE optional header magic 0x{magic:X}")
+    exp_rva, exp_size = struct.unpack_from("<II", blob, dd_off)
+    if exp_rva == 0 or exp_size == 0:
+        return set()
+    sec_off = opt_off + opt_size
+    sections: list[tuple[int, int, int]] = []
+    for i in range(num_sections):
+        entry = sec_off + i * 40
+        vsize, vaddr, raw_size, raw_ptr = struct.unpack_from("<IIII", blob, entry + 8)
+        sections.append((vaddr, max(vsize, raw_size), raw_ptr))
+
+    def rva_to_off(rva: int) -> int:
+        for vaddr, span, raw_ptr in sections:
+            if vaddr <= rva < vaddr + span:
+                return raw_ptr + (rva - vaddr)
+        raise ValueError(f"RVA 0x{rva:X} not mapped in any PE section")
+
+    exp_off = rva_to_off(exp_rva)
+    num_names = struct.unpack_from("<I", blob, exp_off + 24)[0]
+    names_rva = struct.unpack_from("<I", blob, exp_off + 32)[0]
+    names_off = rva_to_off(names_rva)
+    exports: set[str] = set()
+    for i in range(num_names):
+        (name_rva,) = struct.unpack_from("<I", blob, names_off + i * 4)
+        start = rva_to_off(name_rva)
+        end = blob.index(b"\x00", start)
+        exports.add(blob[start:end].decode("ascii", errors="replace"))
+    return exports
+
+
+def check_dll_export(dll_path: Path, errors: list[str]) -> None:
+    try:
+        exports = read_pe_exports(dll_path)
+    except (OSError, ValueError, struct.error) as exc:
+        errors.append(f"Failed to inspect PE exports of {dll_path}: {exc}")
+        return
+    if "Firebird_GetApiV1" not in exports:
+        errors.append(f"{dll_path} does not export required C-ABI symbol 'Firebird_GetApiV1'")
+
+
+def check_plugin_api_export_decl(errors: list[str]) -> None:
+    plugin_cpp = ROOT / "src" / "Plugin.cpp"
+    if not plugin_cpp.is_file():
+        errors.append("Missing src/Plugin.cpp")
+        return
+    src = plugin_cpp.read_text(encoding="utf-8")
+    if not re.search(r'extern\s+"C"\s+__declspec\(dllexport\)\s+const\s+FirebirdApiV1\*\s+Firebird_GetApiV1\s*\(', src):
+        errors.append("src/Plugin.cpp must export extern \"C\" Firebird_GetApiV1")
+
+
 def check_xmake_version(errors: list[str]) -> None:
     xmake_path = ROOT / "xmake.lua"
     if not xmake_path.is_file():
@@ -677,10 +819,25 @@ def check_xmake_version(errors: list[str]) -> None:
 
 
 def main() -> int:
+    if len(sys.argv) == 3 and sys.argv[1] == "--check-dll":
+        dll_errors: list[str] = []
+        dll_path = Path(sys.argv[2])
+        if not dll_path.is_file():
+            print(f"[INVARIANT FAIL] Built DLL not found: {dll_path}", file=sys.stderr)
+            return 1
+        check_dll_export(dll_path, dll_errors)
+        if dll_errors:
+            for err in dll_errors:
+                print(f"[INVARIANT FAIL] {err}", file=sys.stderr)
+            return 1
+        print(f"[INVARIANT OK] Verified PE export Firebird_GetApiV1 in {dll_path.name}")
+        return 0
+
     errors: list[str] = []
     files = iter_repo_files()
     check_domain_isolation(errors)
     check_public_api_abi(errors)
+    check_plugin_api_export_decl(errors)
     check_encoding_and_eol(files, errors)
     check_configs(errors)
     check_esp_and_formid_sync(errors)

@@ -49,7 +49,14 @@ target("Firebird")
 target("Firebird.FlightMathTests")
     set_kind("binary")
     set_default(false)
-    add_files("src/domain/FlightMath.ixx", "src/domain/Guardian.ixx", "src/domain/ProjectileModes.ixx", "src/domain/Swarm.ixx", "tests/FlightMathTests.cpp")
+    add_files(
+        "src/domain/EventBus.ixx",
+        "src/domain/FlightMath.ixx",
+        "src/domain/Guardian.ixx",
+        "src/domain/ProjectileModes.ixx",
+        "src/domain/Swarm.ixx",
+        "tests/FlightMathTests.cpp"
+    )
     add_cxxflags("/utf-8", "/Zc:preprocessor", "/W4", "/WX", {tools = "cl"})
 
 target("Firebird.CoverageTests")
@@ -86,10 +93,11 @@ target("Firebird.ConfigTests")
 target("Firebird.ApiTests")
     set_kind("binary")
     set_default(false)
-    set_languages("c++20")
+    set_languages("c11", "c++20")
     set_policy("build.c++.modules", false)
     add_includedirs("include")
-    add_files("tests/ApiHeaderTests.cpp")
+    add_files("tests/ApiC11Test.c", "tests/ApiHeaderTests.cpp")
+    add_cflags("/utf-8", "/Zc:preprocessor", "/W4", "/WX", {tools = "cl"})
     add_cxxflags("/utf-8", "/Zc:preprocessor", "/W4", "/WX", {tools = "cl"})
 
 target("Firebird.ValidateProfile")
