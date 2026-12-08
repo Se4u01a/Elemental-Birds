@@ -46,9 +46,9 @@ Guardians (0x010008A0..0x010008A6):
   FirebirdBirdLimit GLOB and three timed self enhancements with their own MGEF.
 
 Butterfly Swarms (0x010008B0..0x010008D4):
-  0x010008B0..0x010008B4 FireButterfly      - Fire Butterflies swarm spell (5 per cast, 5 perched -> 1s fire detonation)
-  0x010008C0..0x010008C4 FrostButterfly     - Frost Butterflies swarm spell (5 per cast, 5 perched -> 1s frost detonation)
-  0x010008D0..0x010008D4 LightningButterfly - Lightning Butterflies swarm spell (5 per cast, 5 perched -> 1s shock detonation)
+  0x010008B0..0x010008B4 FireButterfly      - Fire Butterflies (12 per cast, 3 perched -> 1s fire detonation)
+  0x010008C0..0x010008C4 FrostButterfly     - Frost Butterflies (12 per cast, 3 perched -> 1s frost detonation)
+  0x010008D0..0x010008D4 LightningButterfly - Lightning Butterflies (12 per cast, 3 perched -> 1s shock detonation)
 
 Every vanilla Skyrim.esm FormID, NIF path, and binary subrecord layout was audited directly against Skyrim.esm.
 """

@@ -8,10 +8,11 @@
   - чистоту публичного C-ABI (`include/Firebird/FirebirdAPI.h` без `RE::`/`SKSE::`/`REL::`/`REX::`/`std::`/`Windows.h`/модулей), чистоту `include/Firebird/FirebirdBuilder.hpp` от движка и 1:1 синхронность native-функций между `scripts/source/FirebirdAPI.psc` и `src/PapyrusApi.ixx` (`check_public_api_abi`);
   - UTF-8 без BOM, LF/CRLF, чистый ASCII в `.ps1` (архив `archive/` исключён из проверок активного кода);
   - валидность `config/Firebird.ini` и `config/Firebird/*.json`;
-  - байтовую синхронность `content/FirebirdSpell.esp` с `tools/BuildEsp.py`, ESL-флаг `0x0200`, `FormVersion = 44`, диапазон ESL FormID `0x800..0xFFF`, синхронность FormID между `BuildEsp.py`, JSON-профилями и `GuardianForms.h`, а также разбор всех 40 записей (`Firebird*`, `FrostBird*`, `LightningBird*`, `EmberDrake*`) через `D:\Games\SkyrimTools\scripts\esp\espscan.py`. Инварианты проверяют GLOB, три усиления и соответствие их служебных PROJ атакующим птицам;
+  - байтовую синхронность `content/FirebirdSpell.esp` с `tools/BuildEsp.py`, ESL-флаг `0x0200`, `FormVersion = 44`, диапазон ESL FormID `0x800..0xFFF`, синхронность FormID между `BuildEsp.py`, JSON-профилями и `GuardianForms.h`, а также разбор всех 55 записей через `D:\Games\SkyrimTools\scripts\esp\espscan.py`. Инварианты проверяют GLOB, три усиления и соответствие их служебных PROJ атакующим птицам;
   - целостность всех 3 SSE-мешей ястребов `content/meshes/Firebird/{FirebirdHawk,FrostBirdHawk,LightningBirdHawk}.nif`. Проверяются SSE-заголовок, узлы крыльев и корпуса, самосвечение, отражение, `BSXFlags` и `AddOnNode` для каждой стихии.
   - контракт боевых записей `SPEL`/`MGEF`: школа и ранг, соответствующий перк стоимости, доступность двойного каста по флагам, стихийные ключевые слова и сопротивления, связь с `PROJ`, точные `EFID`/`EFIT` урона и дополнительных ванильных эффектов;
   - детерминированную геометрию `EmberDrake.nif`, связь модели с `PROJ` и совпадение имён суставов с `EmberDrake.json`;
+  - связи трёх NIF бабочек с DDS, скиннинг, параметры стихийных материалов, `L_NONCOLLIDABLE`, звуки зарядки и выпуска без циклов в формах роя и разрешение повторного применения взрывного эффекта;
   - единый `set_version` в `xmake.lua`.
 - **Unit tests (нативные C++ бинарники без Skyrim — 5 наборов):**
   - `Firebird.FlightMathTests` — углы/направления Skyrim, ровный фаербольный дефолтный вылет (`launchPitchOffsetDeg = 0.0`, `launchDelay = 0.22`, `turnRateDegPerSec = 125`, `meleeEngageDistance = 260`, `meleeTurnMultiplier = 1.60`) и явный pitch-оффсет в `Launch`, smoothstep-вход в наведение (`homingRamp`), демпфирование малых углов (`< 20°`) вдалеке, прогрессивное монотонное усиление доворота по мере сближения (`1000 -> 450 -> 180 -> 80 u`) + 60 Гц 3D-симуляция перехвата боковой маневрирующей цели без промаха/орбиты (`TestProgressiveProximityHomingCannotMiss`), защита от удара о землю в фазе `Launch` (`allowSteerInLaunch`), таймаут без цели `NoTargetTimeout`, ранний мили-выход `EngageHomingEarly()`, разворот на 180°, разгон до `accelerateToSpeed`, завершение по `maxFlightTime`/`Stopped`, интерполяция шагов `FireTrailTracker`, безлимитный режим `maxDrops == 0` (5000 u / 140 u = 35 капель), `ComputeFireTrailOrigin`, `WingFlapController` (`1.96` Гц), скоринг целей `ScoreTargetCandidate`, режимы полёта (`Timed`/`Combat`/`Patrol`), настраиваемый радиус и высоту орбиты (`ComputePlayerPatrolPoint`), политику подавления коллизий (`ShouldSuppressCollision`), слоты патруля и `Guardian::Cadence::Advance` (включая настраиваемый `spawnInterval`).
@@ -24,7 +25,7 @@
 
 ## 2. Команды сборки, проверок и диагностики
 ```powershell
-# Полный pre-commit gate (инварианты + ESP/4xNIF/FormID/espscan + 5 наборов unit-тестов + ValidateProfile + SpellFactoryTests + Firebird.dll + compile_commands.json)
+# Полный pre-commit gate (инварианты, unit-тесты, валидатор, сборка DLL и compile_commands.json)
 powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check
 
 # Быстрый цикл unit-тестов (~2 с)
@@ -36,15 +37,16 @@ powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 invariants
 # Проверка синтаксиса Papyrus API через SkyrimTools
 python D:\Games\SkyrimTools\scripts\papyrus\papyrusc.py compile scripts\source\FirebirdAPI.psc -o $env:TEMP\firebird_psc_check --check
 
-# Проверка детерминированных ассетов (4 NIF и ESP)
+# Проверка детерминированных ассетов (7 NIF, 3 DDS и ESP)
 python .\tools\BuildHawkNif.py --check
 python .\tools\BuildDrakeNif.py --check
+python .\tools\BuildButterflyNif.py --check
 python .\tools\BuildEsp.py --check
 
 # Сборка диагностической DLL с подробными DEBUG-логами
 powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 build -Diagnostics
 
-# Деплой в MO2 (включая 3 hawk NIF, EmberDrake NIF и scripts/source/FirebirdAPI.psc)
+# Деплой в MO2 (DLL, конфиги, ESP, меши, текстуры и исходник Papyrus API)
 powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 deploy
 
 # Сборка релизного архива (dist/Firebird-0.2.0-Release.zip)
@@ -56,6 +58,7 @@ powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 package
 - **CommonLibSSE-NG:** по умолчанию `D:\Games\Issen\CommonLibSSE-NG` (переопределяется переменной `CommonLibSSE_NG` или параметром `-CommonLib`).
 - **MO2 деплой:** по умолчанию `D:\Games\stb\[F9] Mod Organizer\mods\Firebird` (переопределяется переменной `FIREBIRD_MO2_MOD` или параметром `-DeployDir`).
 - **SkyrimTools:** `D:\Games\SkyrimTools` (`scripts/esp/espscan.py`, `scripts/papyrus/papyrusc.py`).
+- **Исходные ассеты бабочек.** Генератор читает `Skyrim - Meshes0.bsa`, `Skyrim - Textures3.bsa` и `Skyrim - Textures4.bsa` из одного каталога `Data`. `--bsa` указывает путь к архиву мешей.
 - **Логи SKSE:** `%USERPROFILE%\Documents\My Games\Skyrim Special Edition\SKSE\Firebird.log`.
 
 ## 4. Ручные / полевые тест-кейсы
@@ -103,6 +106,6 @@ powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 package
 | `TEST-37` | В `Firebird / Spells` изменить `Радиус кружения патруля` (например, `400`), `Высоту на улице` (`280`), `Высоту в помещении` (`120`) и включить `Игнорировать коллизии до попадания` (`Дистанция включения коллизий = 140`). Выпустить Firebird и Fire Guardian рядом со стенами/деревьями вне боя, затем вступить в бой с врагом за колонной/углом и проверить урон от наземного огненного следа (`Hazard`). | Птицы держат заданный радиус и высоту кружения; в патруле и при пролёте сквозь/вдоль препятствий не взрываются преждевременно; при приближении к захваченному врагу ближе `140` ед. коллизии включаются и снаряд штатно взрывается о цель; наземный `Hazard` корректно засчитывает авторство кастера (`ActorCause`: урон, агро, опыт/килл-кредит). | Этап 9.2 |
 | `TEST-38` | 1) В `Firebird / Spells` отключить «Использовать 3D-лучи Havok» (`havokEnabled = false`), оставив включённым `NavMesh`; проверить бой за углом в подземелье. 2) Подойти вплотную к стене и в угол комнаты с патрульными птицами/стражами (и при `havokEnabled = false`, и при `havokEnabled = true`) и в пещеру с низким потолком. | 1) Птицы строят маршрут и огибают углы комнат исключительно по `BSNavmesh`, пикируя в цель на дистанции `diveDistance`. 2) У стены центр кружения смещается в открытую сторону комнаты, а при блокировке передней дуги птица плавно разворачивается по открытой полудуге вместо столкновения со стеной; под низким потолком высота круга прижимается ниже свода. | Этап 9.3 |
 | `TEST-39` | В `Firebird / Spells` задать `Дистанция прямого возврата к игроку` (например, `1200` u) и выпустить патрульную птицу / стража; отбежать спринтом за стену или скалу так, чтобы при облёте птица отстала дальше `1200` u. | При превышении `1200` u обход временно отключается, птица разворачивается на полной скорости и летит строго по прямой к точке над игроком до возврата внутрь орбиты (без осцилляции на границе), после чего плавно возобновляет обычное кружение. | Этап 9.4 |
-| `TEST-40` | В консоли добавить `Fire Butterflies`, `Frost Butterflies` и `Lightning Butterflies` (`help "Butterflies" 4` → `player.addspell`). Сделать по 1 касту каждой стихии вне боя, затем приблизиться к одному и к группе врагов (и смешанный тест: огненные + ледяные бабочки на одном враге). Проверить слайдеры секции «Рой и посадка со взрывом» (вкл. разброс до `360°`, амплитуду/частоту порхания и `detonateCount = 3`) в `Firebird / Spells`. | 1 каст призывает **ровно 12** анимированных бабочек в 360°-облаке вокруг игрока (без удвоения и без отсечения квотой ястребов `FirebirdBirdLimit`); цвета соответствуют стихиям ястребов (огненно-оранжевый, ледяной голубой, электрический сине-фиолетовый) без размазанных жёлтых двойников; вне боя бабочки медленно и хаотично порхают вокруг игрока в обе стороны; в бою они поочерёдно слетаются и садятся на врагов (`perched`, не перенасыщая цель сверх 3); смешанные стихии не складываются в один стек; при посадке **3** бабочек одной стихии на одного врага они учащённо дрожат (`armed`) и через `1.0` с детонируют стихийным взрывом с уроном по врагам в радиусе `320` u и чистым удалением севших бабочек. | Этапы 9.5, 9.5b, 9.5c |
+| `TEST-40` | Добавить три `Butterflies` через `help "Butterflies" 4` и `player.addspell`. Кастовать каждую стихию на свободном месте, вплотную к стене и в бою. Сравнить крылья днём и в темноте, прислушаться к полёту, посадке и взрыву. Выполнить два отдельных каста подряд. На одном выжившем враге повторить детонацию той же стихии и смешать стихии. С активным роем сменить локацию, загрузиться и проверить смерть игрока. Проверить слайдеры роя и посадки в `Firebird / Spells`. | При свободной квоте один каст даёт ровно **12** бабочек, два отдельных каста дают **24**. Крылья оранжево-красные, ледяные голубые или сине-фиолетовые. Слышны зарядка, выпуск и взрыв. Полёт и посадка идут без зацикленного гула. Третья посадка одной стихии запускает одну детонацию спустя `1.0` с, урон врагам в радиусе `320` u и удаление севших бабочек. Следующая детонация той же стихии наносит урон, разные стихии считают стеки независимо. После смены локации, загрузки и смерти старый рой исчезает без нового залпа. | Этапы 9.5–9.5d |
 
 Полный `Dev.ps1 check` также собирает `Firebird.ValidateProfile` и запускает `SpellFactoryTests.py`. Тест сравнивает два ZIP побайтно, читает связи SPEL/MGEF/PROJ и модель из ZIP, сверяет отсчёты клипа и проверяет сохранность предыдущего архива при ошибке.

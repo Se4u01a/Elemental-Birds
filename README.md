@@ -70,7 +70,9 @@ Firebird, FrostBird и LightningBird относятся к Разрушению 
 
 Наземные пятна появляются под пройденным маршрутом птицы, повторяя его повороты и спуски. Каждая стихия оставляет свой эффект на поверхности, где он постепенно угасает.
 
-**Fire Butterflies**, **Frost Butterflies** и **Lightning Butterflies** — три стихийных роя бабочек (Разрушение уровня «Ученик», 35 маны) со стихийным свечением в палитре ястребов и запечённой ванильной анимацией взмахов (`config/Firebird/Butterflies.json`). Один каст призывает вокруг игрока 360°-облако из 12 медленно порхающих бабочек (не занимающих слоты ястребов `FirebirdBirdLimit`), которые в бою поочерёдно слетаются и садятся на врагов; при накоплении 3 бабочек одной стихии на одном враге (стеки разных стихий считаются независимо) они учащённо дрожат и через 1 секунду детонируют стихийным взрывом. Параметры роя и посадки настраиваются в **Firebird → Spells**, JSON (`swarm` / `perch`) и `FirebirdBuilder.hpp`.
+**Fire Butterflies**, **Frost Butterflies** и **Lightning Butterflies** — заклинания Разрушения уровня «Ученик» за 35 маны. Крылья окрашены в оранжево-красный, ледяной голубой и сине-фиолетовый цвета. У заклинания слышны зарядка, выпуск и взрыв. Полёт и посадка идут без зацикленного звука.
+
+Один каст при свободной квоте призывает 12 медленно порхающих бабочек вокруг игрока. Рой использует отдельную от `FirebirdBirdLimit` квоту. Бабочки поочерёдно садятся на врагов. Третья бабочка одной стихии запускает на этой цели отсчёт в одну секунду до взрыва. Настройки роя и посадки доступны в **Firebird → Spells**, `config/Firebird/Butterflies.json` (`swarm` / `perch`) и `FirebirdBuilder.hpp`.
 
 **Ember Drake** — прототип огненного мини-дракона размером с ястреба. Его собственный цикл анимации управляет корпусом, двумя секциями каждого крыла и двумя суставами хвоста. У модели удлинённая шея, широкие перепончатые крылья, светящиеся глаза и искры в полёте. Для обновления прежней установки нужны вместе `FirebirdSpell.esp`, `EmberDrake.nif` и дорожки в `EmberDrake.json`. Заклинание использует наведение, огненный взрыв, наземный след и перки Разрушения Firebird.
 
@@ -101,7 +103,7 @@ Firebird, FrostBird и LightningBird относятся к Разрушению 
 Требования: Windows x64, MSVC 2022+, `xmake` 3.0.8+, `Python` 3.10+, локальный checkout `CommonLibSSE-NG` (`D:\Games\Issen\CommonLibSSE-NG` или переменная `CommonLibSSE_NG`).
 
 ```powershell
-# Полный pre-commit gate: инварианты (вкл. C-ABI/Papyrus и ESP/4xNIF/FormID/espscan) + 5 наборов unit-тестов + ValidateProfile + SpellFactoryTests + Firebird.dll + compile_commands.json
+# Полный pre-commit gate: инварианты, unit-тесты, валидатор, сборка DLL и compile_commands.json
 powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check
 
 # Только быстрые unit-тесты домена и SDK (~2 с)
@@ -110,7 +112,7 @@ powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 test
 # Только авто-инварианты (< 1 с)
 powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 invariants
 
-# Проверка детерминированных ассетов (7 NIF и ESP)
+# Проверка детерминированных ассетов (7 NIF, 3 DDS и ESP)
 python .\tools\BuildHawkNif.py --check
 python .\tools\BuildDrakeNif.py --check
 python .\tools\BuildButterflyNif.py --check

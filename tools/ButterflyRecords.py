@@ -11,14 +11,10 @@ from SpellRecords import (
     VANILLA_EQUIP_EITHER,
     VANILLA_IMPACT_FIREBOLT,
     VANILLA_KW_MAGIC_FIRE,
-    VANILLA_LIGHT_FIREBALL,
     VANILLA_LIGHT_HAND_FIRE,
     VANILLA_PERK_DESTR_APPR,
     VANILLA_SHADER_FIRE_HIT,
     VANILLA_SND_CHARGE,
-    VANILLA_SND_DRAW,
-    VANILLA_SND_PROJ_LOOP,
-    VANILLA_SND_READY,
     VANILLA_SND_RELEASE,
     VANILLA_STAT_FIREBALL_INV,
     VANILLA_STAT_FIRE_MGEF,
@@ -32,30 +28,25 @@ from SpellRecords import (
     zstr,
 )
 
+# Skyrim.esm L_NONCOLLIDABLE (COL_LAYER::kNonCollidable), which excludes ordinary world geometry and actors.
+VANILLA_LAYER_NONCOLLIDABLE    = 0x00088770
+
 # Verified vanilla Skyrim.esm FormIDs for Frost & Shock visuals/sounds/effects.
 VANILLA_KW_MAGIC_FROST          = 0x0001CEAE  # MagicDamageFrost
 VANILLA_SHADER_FROST_HIT        = 0x0001F03A  # FrostFXShader
-VANILLA_LIGHT_FROST_PROJ        = 0x00020BF4  # MagicLightFrost01
 VANILLA_LIGHT_HAND_FROST        = 0x00032DAA  # MagicLightFrostHand01
 VANILLA_ART_FROST_HAND          = 0x000334B9  # FrostBoltHandFX01
-VANILLA_SND_FROST_LOOP          = 0x0003E5CB  # MAGFrostBiteFireLPMSD
-VANILLA_SND_FROST_DRAW          = 0x0003E5E3  # MAGFrostbiteDrawSheatheLPMSD
 VANILLA_SND_FROST_RELEASE       = 0x0003EAC6  # MAGIcicleFire2DSD
 VANILLA_SND_FROST_CHARGE        = 0x0003EDD5  # MAGIcicleChargeSD
-VANILLA_SND_FROST_READY         = 0x0003F1F0  # MAGIcicleReadyLPSD
 VANILLA_IMPACT_FROST_STORM      = 0x00049B64  # MAGFrostIceStorm01ImpactSet
 VANILLA_STAT_FROST_INV          = 0x0009DB72  # MAGINVIceSpellArt
 VANILLA_MGEF_FROST_SLOW_CONTACT = 0x000B72A0  # FrostSlowFFContact
 
 VANILLA_KW_MAGIC_SHOCK          = 0x0001CEAF  # MagicDamageShock
-VANILLA_SND_SHOCK_READY         = 0x0003F1F0  # MAGShockReadyLPSD
 VANILLA_SND_SHOCK_RELEASE       = 0x0003F206  # MAGShockFFFireSD
-VANILLA_SND_SHOCK_DRAW          = 0x0003F208  # MAGShockDrawSheatheLPMSD
 VANILLA_SND_SHOCK_CHARGE        = 0x0003F20C  # MAGShockChargeSD
-VANILLA_LIGHT_SHOCK_PROJ        = 0x00056ACA  # MagicLightShockProjectile
 VANILLA_SHADER_SHOCK_HIT        = 0x00057C67  # ShockFXShader
 VANILLA_LIGHT_HAND_SHOCK        = 0x00057C68  # MagicLightShockInHand
-VANILLA_SND_SHOCK_LOOP          = 0x00058E2E  # MAGShockConcentrationProjectileLPSD
 VANILLA_ART_SHOCK_HAND          = 0x00058E9B  # ShockHandEffects
 VANILLA_IMPACT_SHOCK            = 0x00059ED9  # MAGShockImpactSet
 VANILLA_STAT_SHOCK_INV          = 0x0009FA64  # MAGINVShockSpellArt
@@ -80,17 +71,13 @@ class ButterflyElementSpec:
     taper_weight: float
     taper_curve: float
     taper_duration: float
-    proj_light: int
-    proj_sound: int
     hand_light: int
     hand_art: int
     hit_shader: int
     impact_set: int
     mgef_menu_obj: int
     spel_menu_obj: int
-    snd_draw: int
     snd_charge: int
-    snd_ready: int
     snd_release: int
     detonate_damage: float
     cast_desc: str
@@ -117,17 +104,13 @@ BUTTERFLY_SPECS: tuple[ButterflyElementSpec, ...] = (
         taper_weight=0.3,
         taper_curve=2.0,
         taper_duration=1.0,
-        proj_light=VANILLA_LIGHT_FIREBALL,
-        proj_sound=VANILLA_SND_PROJ_LOOP,
         hand_light=VANILLA_LIGHT_HAND_FIRE,
         hand_art=VANILLA_ART_FIREBALL_HAND,
         hit_shader=VANILLA_SHADER_FIRE_HIT,
         impact_set=VANILLA_IMPACT_FIREBOLT,
         mgef_menu_obj=VANILLA_STAT_FIRE_MGEF,
         spel_menu_obj=VANILLA_STAT_FIREBALL_INV,
-        snd_draw=VANILLA_SND_DRAW,
         snd_charge=VANILLA_SND_CHARGE,
-        snd_ready=VANILLA_SND_READY,
         snd_release=VANILLA_SND_RELEASE,
         detonate_damage=120.0,
         cast_desc=(
@@ -155,17 +138,13 @@ BUTTERFLY_SPECS: tuple[ButterflyElementSpec, ...] = (
         taper_weight=0.0,
         taper_curve=0.0,
         taper_duration=0.0,
-        proj_light=VANILLA_LIGHT_FROST_PROJ,
-        proj_sound=VANILLA_SND_FROST_LOOP,
         hand_light=VANILLA_LIGHT_HAND_FROST,
         hand_art=VANILLA_ART_FROST_HAND,
         hit_shader=VANILLA_SHADER_FROST_HIT,
         impact_set=VANILLA_IMPACT_FROST_STORM,
         mgef_menu_obj=VANILLA_STAT_FROST_INV,
         spel_menu_obj=VANILLA_STAT_FROST_INV,
-        snd_draw=VANILLA_SND_FROST_DRAW,
         snd_charge=VANILLA_SND_FROST_CHARGE,
-        snd_ready=VANILLA_SND_FROST_READY,
         snd_release=VANILLA_SND_FROST_RELEASE,
         detonate_damage=120.0,
         cast_desc=(
@@ -194,17 +173,13 @@ BUTTERFLY_SPECS: tuple[ButterflyElementSpec, ...] = (
         taper_weight=0.0,
         taper_curve=0.0,
         taper_duration=0.0,
-        proj_light=VANILLA_LIGHT_SHOCK_PROJ,
-        proj_sound=VANILLA_SND_SHOCK_LOOP,
         hand_light=VANILLA_LIGHT_HAND_SHOCK,
         hand_art=VANILLA_ART_SHOCK_HAND,
         hit_shader=VANILLA_SHADER_SHOCK_HIT,
         impact_set=VANILLA_IMPACT_SHOCK,
         mgef_menu_obj=VANILLA_STAT_SHOCK_INV,
         spel_menu_obj=VANILLA_STAT_SHOCK_INV,
-        snd_draw=VANILLA_SND_SHOCK_DRAW,
         snd_charge=VANILLA_SND_SHOCK_CHARGE,
-        snd_ready=VANILLA_SND_SHOCK_READY,
         snd_release=VANILLA_SND_SHOCK_RELEASE,
         detonate_damage=120.0,
         cast_desc=(
@@ -236,13 +211,14 @@ def build_butterfly_records(spec: ButterflyElementSpec) -> tuple[bytes, bytes, b
                 gravity=0.0,
                 speed=240.0,
                 proj_range=12000.0,
-                light=spec.proj_light,
+                light=0,
                 explosion=0,
-                sound_loop=spec.proj_sound,
+                sound_loop=0,
                 fade_out=0.25,
                 force=0.0,
                 collision_radius=8.0,
                 relaunch_interval=0.25,
+                collision_layer=VANILLA_LAYER_NONCOLLIDABLE,
             ),
         )
         + sub("NAM1", b"\x00")
@@ -250,10 +226,8 @@ def build_butterfly_records(spec: ButterflyElementSpec) -> tuple[bytes, bytes, b
     )
 
     sounds = struct.pack(
-        "<IIIIIIII",
-        0, spec.snd_draw,
+        "<IIII",
         1, spec.snd_charge,
-        2, spec.snd_ready,
         3, spec.snd_release,
     )
 
@@ -329,7 +303,7 @@ def build_butterfly_records(spec: ButterflyElementSpec) -> tuple[bytes, bytes, b
         + sub(
             "DATA",
             build_mgef_data(
-                flags=0x10221005,  # Hostile | Detrimental | FXPersist | NoRecast | PowerAffectsMagnitude | NoDeathDispel
+                flags=0x10201005,  # Hostile | Detrimental | FXPersist | PowerAffectsMagnitude | NoDeathDispel
                 base_cost=2.3,
                 skill=20,  # Destruction
                 resist=spec.resist_av,

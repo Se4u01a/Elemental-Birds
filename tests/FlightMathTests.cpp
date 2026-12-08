@@ -1039,10 +1039,10 @@ namespace
       "fewer than 5 perched butterflies do not arm detonation");
 
     const auto armed1 = Sw::StepPerchGroup(group, 5u, 5u, 1.0f, 0.4f);
-    Check(armed1.armed && !armed1.detonateNow && Near(armed1.countdown, 0.4f),
-      "reaching 5 perched butterflies arms the 1.0s countdown");
+    Check(armed1.armed && !armed1.detonateNow && Near(armed1.countdown, 0.0f),
+      "reaching 5 perched butterflies starts the countdown at the instant of arming");
 
-    const auto armed2 = Sw::StepPerchGroup(group, 5u, 5u, 1.0f, 0.5f);
+    const auto armed2 = Sw::StepPerchGroup(group, 5u, 5u, 1.0f, 0.9f);
     Check(armed2.armed && !armed2.detonateNow && Near(armed2.countdown, 0.9f),
       "countdown accumulates cleanly without premature detonation");
 
@@ -1062,6 +1062,9 @@ namespace
     const auto canceled = Sw::StepPerchGroup(fireGroup, 0u, 5u, 1.0f, 0.1f);
     Check(!canceled.armed && !canceled.detonateNow && !fireGroup.armed,
       "zero perched butterflies resets an armed group cleanly");
+
+    const auto instant = Sw::StepPerchGroup(fireGroup, 5u, 5u, 0.0f, 0.0f);
+    Check(instant.detonateNow && !fireGroup.armed, "a zero-second fuse detonates on arming");
   }
 
   void TestChaoticSwarmScatterAndFlutter()
@@ -1192,9 +1195,12 @@ namespace
     Sw::PerchGroupState stack{};
     const auto two = Sw::StepPerchGroup(stack, 2u, 3u, 1.0f, 0.5f);
     Check(!two.armed && !two.detonateNow, "2 perched butterflies do not arm a 3-stack detonation");
-    const auto three = Sw::StepPerchGroup(stack, 3u, 3u, 1.0f, 0.6f);
-    Check(three.armed && !three.detonateNow, "3 perched butterflies arm the 1.0s countdown");
-    const auto det = Sw::StepPerchGroup(stack, 3u, 3u, 1.0f, 0.45f);
+    const auto three = Sw::StepPerchGroup(stack, 3u, 3u, 1.0f, 1.2f);
+    Check(three.armed && !three.detonateNow && Near(three.countdown, 0.0f),
+      "a long frame before the third landing cannot consume the fuse");
+    const auto waiting = Sw::StepPerchGroup(stack, 3u, 3u, 1.0f, 0.75f);
+    Check(waiting.armed && !waiting.detonateNow, "3-stack group waits for the full fuse after landing");
+    const auto det = Sw::StepPerchGroup(stack, 3u, 3u, 1.0f, 0.25f);
     Check(det.detonateNow && !stack.armed, "3-stack perched group detonates cleanly after 1.0s");
   }
 }

@@ -66,6 +66,7 @@ def build_proj_data(
     force: float,
     collision_radius: float,
     relaunch_interval: float,
+    collision_layer: int = 0,
 ) -> bytes:
     # 92-byte PROJ DATA (verified against Skyrim.esm 00012E84 FireboltProjectile01)
     buf = bytearray(92)
@@ -77,7 +78,7 @@ def build_proj_data(
     struct.pack_into("<fff", buf, 0x2C, 0.0, fade_out, force)
     struct.pack_into("<III", buf, 0x38, 0, 0, 0)
     struct.pack_into("<ffff", buf, 0x44, 0.0, collision_radius, 0.0, relaunch_interval)
-    struct.pack_into("<II", buf, 0x54, 0, 0)
+    struct.pack_into("<II", buf, 0x54, 0, collision_layer)
     return bytes(buf)
 
 

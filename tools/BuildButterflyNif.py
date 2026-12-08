@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic SSE NIF builder for Firebird's 3 elemental animated butterfly meshes.
+"""Build Firebird's three animated butterfly meshes and elemental wing textures.
 
 Extracts vanilla skinned butterfly/moth meshes directly from Skyrim - Meshes0.bsa:
   - FireButterfly.nif      <- meshes\\critters\\moths\\crittermothmonarch.nif
@@ -9,10 +9,8 @@ Extracts vanilla skinned butterfly/moth meshes directly from Skyrim - Meshes0.bs
 Strips BSBehaviorGraphExtraData, NiControllerManager (and its animation blocks), and
 bhkCollisionObject while preserving the authentic 2-bone NiSkinInstance + NiSkinData +
 NiSkinPartition deformation. Normalizes the two animated bone names across all 3 NIFs
-to 'ButterflyBody' and 'ButterflyWingFlap', applies calibrated elemental emissive glow
-matching FirebirdHawk/FrostBirdHawk/LightningBirdHawk with Double_Sided enabled and
-Back_Lighting cleared, and attaches elemental BSValueNode particle trails
-(AddOnNode05 / AddOnNode15 / AddOnNode33).
+to 'ButterflyBody' and 'ButterflyWingFlap', links a recolored DDS for each variant,
+and applies low elemental emission with Double_Sided enabled and Back_Lighting cleared.
 
 Also provides deterministic keyframe extraction from the vanilla NiTransformData tracks
 (FlightLoop + LandingLoop) for baking into config/Firebird/Butterflies.json.
@@ -24,16 +22,14 @@ import argparse
 import struct
 import sys
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 
 from BuildHawkNif import (
-    ADDON15_ROT,
     DEFAULT_BSA,
     IDENTITY_ROT,
     MESH_OUT_DIR,
     SHADER_FLAG_OWN_EMIT,
-    AddonSpec,
-    pack_bs_value_node,
     pack_node_block,
     pack_sse_nif,
     parse_nif,
@@ -42,6 +38,7 @@ from BuildHawkNif import (
 
 BODY_BONE_NAME = "ButterflyBody"
 WING_BONE_NAME = "ButterflyWingFlap"
+TEXTURE_OUT_DIR = MESH_OUT_DIR.parents[1] / "textures" / "Firebird"
 
 SHADER_FLAG2_DOUBLE_SIDED = 1 << 4      # 0x00000010 (wings visible from below & above)
 SHADER_FLAG2_BACK_LIGHTING = 1 << 27    # 0x08000000 (cleared to match BuildHawkNif lighting)
@@ -54,12 +51,12 @@ class ButterflyVariant:
     root_name: str
     source_nif_path: str
     scale: float
-    bsx_flags: int
+    texture_archive: str
+    palette: tuple[tuple[int, int, int], ...]
     emissive_color: tuple[float, float, float]
     emissive_mult: float
     specular_color: tuple[float, float, float]
     specular_strength: float
-    addons: tuple[AddonSpec, ...]
     kept_indices: tuple[int, ...]
     wrapper_idx: int
     body_bone_idx: int
@@ -70,6 +67,14 @@ class ButterflyVariant:
     landing_wing_data_idx: int
     rest_body_pos: tuple[float, float, float]
 
+    @property
+    def texture_name(self) -> str:
+        return f"{self.root_name}.dds"
+
+    @property
+    def texture_path(self) -> str:
+        return rf"textures\Firebird\{self.texture_name}"
+
 
 BUTTERFLY_VARIANTS: tuple[ButterflyVariant, ...] = (
     ButterflyVariant(
@@ -78,12 +83,12 @@ BUTTERFLY_VARIANTS: tuple[ButterflyVariant, ...] = (
         root_name="FireButterfly",
         source_nif_path=r"meshes\critters\moths\crittermothmonarch.nif",
         scale=1.05,
-        bsx_flags=0x00000011,  # Animated | AddOn
-        emissive_color=(1.00, 0.24, 0.02),
-        emissive_mult=2.50,
+        texture_archive="Skyrim - Textures4.bsa",
+        palette=((34, 5, 6), (199, 38, 8), (255, 158, 53)),
+        emissive_color=(1.00, 0.28, 0.05),
+        emissive_mult=0.45,
         specular_color=(1.00, 0.50, 0.12),
         specular_strength=1.55,
-        addons=(AddonSpec("AddOnNode05", 5, (0.0, -4.0, 0.0), IDENTITY_ROT),),
         kept_indices=(0, 2, 23, 24, 28, 29, 30, 31, 32, 33, 34),
         wrapper_idx=23,
         body_bone_idx=24,
@@ -100,12 +105,12 @@ BUTTERFLY_VARIANTS: tuple[ButterflyVariant, ...] = (
         root_name="FrostButterfly",
         source_nif_path=r"meshes\critters\moths\crittermothblue.nif",
         scale=0.78,
-        bsx_flags=0x00000011,  # Animated | AddOn
-        emissive_color=(0.25, 0.85, 1.00),
-        emissive_mult=3.50,
+        texture_archive="Skyrim - Textures4.bsa",
+        palette=((9, 21, 49), (32, 151, 221), (149, 238, 255)),
+        emissive_color=(0.18, 0.75, 1.00),
+        emissive_mult=0.52,
         specular_color=(0.75, 0.96, 1.00),
         specular_strength=1.50,
-        addons=(AddonSpec("AddOnNode15", 15, (0.0, -4.0, 0.0), ADDON15_ROT),),
         kept_indices=(0, 2, 23, 24, 28, 29, 30, 31, 32, 33, 34),
         wrapper_idx=23,
         body_bone_idx=24,
@@ -122,12 +127,12 @@ BUTTERFLY_VARIANTS: tuple[ButterflyVariant, ...] = (
         root_name="LightningButterfly",
         source_nif_path=r"meshes\dlc01\critters\ancestormoth.nif",
         scale=1.45,
-        bsx_flags=0x00000011,  # Animated | AddOn
-        emissive_color=(0.36, 0.52, 1.00),
-        emissive_mult=2.80,
+        texture_archive="Skyrim - Textures3.bsa",
+        palette=((21, 10, 59), (106, 59, 217), (180, 163, 255)),
+        emissive_color=(0.36, 0.20, 1.00),
+        emissive_mult=0.58,
         specular_color=(0.78, 0.86, 1.00),
         specular_strength=1.60,
-        addons=(AddonSpec("AddOnNode33", 33, (0.0, -3.0, 0.0), IDENTITY_ROT),),
         kept_indices=(0, 2, 22, 23, 24, 25, 26, 27, 31, 32, 33),
         wrapper_idx=22,
         body_bone_idx=27,
@@ -233,6 +238,76 @@ def extract_baked_tracks(variant: ButterflyVariant, bsa_path: Path = DEFAULT_BSA
     }
 
 
+def texture_paths(data: bytes) -> list[bytes]:
+    (count,) = struct.unpack_from("<I", data)
+    offset = 4
+    paths = []
+    for _ in range(count):
+        (length,) = struct.unpack_from("<I", data, offset)
+        start = offset + 4
+        offset = start + length
+        paths.append(data[start:offset])
+    if offset != len(data):
+        raise ValueError("Invalid BSShaderTextureSet size")
+    return paths
+
+
+def dds_block_size(blob: bytes) -> int:
+    if len(blob) < 128 or blob[:8] != b"DDS " + struct.pack("<I", 124):
+        raise ValueError("Invalid DDS header")
+    fourcc = blob[84:88]
+    block_size = {b"DXT1": 8, b"DXT5": 16}.get(fourcc)
+    if block_size is None:
+        raise ValueError(f"Expected DXT1 or DXT5, got {fourcc!r}")
+    height, width, _pitch, _depth, mips = struct.unpack_from("<5I", blob, 12)
+    if min(width, height) == 0 or not 1 <= mips <= max(width, height).bit_length():
+        raise ValueError("Invalid DDS dimensions or mip count")
+    expected_size = 128
+    for _ in range(mips):
+        expected_size += ((width + 3) // 4) * ((height + 3) // 4) * block_size
+        width, height = max(1, width // 2), max(1, height // 2)
+    if len(blob) != expected_size:
+        raise ValueError(f"Invalid DDS size: {len(blob)} bytes, expected {expected_size}")
+    return block_size
+
+
+def build_butterfly_variant_texture(variant: ButterflyVariant, source_mesh: dict, data_dir: Path) -> bytes:
+    source_set = next(data for kind, data in source_mesh["blocks"] if kind == "BSShaderTextureSet")
+    source_path = texture_paths(source_set)[0].decode("ascii").lower()
+    source = read_file_from_bsa(data_dir / variant.texture_archive, source_path)
+    block_size = dds_block_size(source)
+
+    @cache
+    def recolor(endpoint: int) -> int:
+        r = (endpoint >> 11) / 31.0
+        g = ((endpoint >> 5) & 63) / 63.0
+        b = (endpoint & 31) / 31.0
+        level = (0.299 * r + 0.587 * g + 0.114 * b) * 2.0
+        segment = min(int(level), 1)
+        weight = level - segment
+        low, high = variant.palette[segment:segment + 2]
+        red, green, blue = (
+            round((a + (z - a) * weight) * bits / 255)
+            for a, z, bits in zip(low, high, (31, 63, 31), strict=True)
+        )
+        return (red << 11) | (green << 5) | blue
+
+    output = bytearray(source)
+    # In DXT5 the last 8 bytes of each block hold the colors and the alpha block stays byte-identical.
+    for offset in range(128 + block_size - 8, len(source), block_size):
+        old_a, old_b, indices = struct.unpack_from("<HHI", source, offset)
+        a, b = recolor(old_a), recolor(old_b)
+        if block_size == 8 and (old_a > old_b) != (a > b):
+            # DXT1 endpoint order selects the palette mode. Preserve it and remap selectors if we swap.
+            if a == b:
+                a, b = (a, a - 1) if a > 0 else (1, 0)
+            else:
+                a, b = b, a
+                indices ^= 0x55555555 if old_a > old_b else (~(indices >> 1) & 0x55555555)
+        struct.pack_into("<HHI", output, offset, a, b, indices)
+    return bytes(output)
+
+
 def build_butterfly_variant_nif(
     variant: ButterflyVariant,
     bsa_path: Path = DEFAULT_BSA,
@@ -249,9 +324,6 @@ def build_butterfly_variant_nif(
     src_blocks = nif["blocks"]
     src_strings = nif["strings"]
     old_to_new = {old_idx: new_idx for new_idx, old_idx in enumerate(variant.kept_indices)}
-    addon_base_idx = len(variant.kept_indices)
-    addon_indices = [addon_base_idx + i for i in range(len(variant.addons))]
-
     new_strings: list[str] = []
     str_to_idx: dict[str, int] = {}
 
@@ -278,7 +350,7 @@ def build_butterfly_variant_nif(
             bo = 8 + 4 * ne + 8 + 12 + 36 + 8
             (nc,) = struct.unpack_from("<I", bdata, bo)
             old_children = struct.unpack_from(f"<{nc}i", bdata, bo + 4)
-            root_children = [old_to_new[c] for c in old_children if c in old_to_new] + addon_indices
+            root_children = [old_to_new[c] for c in old_children if c in old_to_new]
             new_data = pack_node_block(
                 name_idx=intern(variant.root_name),
                 extras=[old_to_new[variant.bsx_idx]],
@@ -292,7 +364,7 @@ def build_butterfly_variant_nif(
         elif old_idx == variant.bsx_idx:
             assert btype == "BSXFlags"
             old_nidx, _old_val = struct.unpack_from("<iI", bdata, 0)
-            new_blocks.append((btype, struct.pack("<iI", remap_str(old_nidx), variant.bsx_flags)))
+            new_blocks.append((btype, struct.pack("<iI", remap_str(old_nidx), 0x1)))  # Animated
         elif btype == "NiNode":
             old_nidx, ne = struct.unpack_from("<iI", bdata, 0)
             bo = 8 + 4 * ne
@@ -356,8 +428,14 @@ def build_butterfly_variant_nif(
                 *new_bones,
             )
             new_blocks.append((btype, new_data))
-        elif btype in ("NiSkinData", "NiSkinPartition", "BSShaderTextureSet"):
+        elif btype in ("NiSkinData", "NiSkinPartition"):
             new_blocks.append((btype, bdata))
+        elif btype == "BSShaderTextureSet":
+            paths = texture_paths(bdata)
+            paths[0] = variant.texture_path.encode("ascii")
+            paths[7] = b""  # Backlight mask
+            texture_set = struct.pack("<I", len(paths)) + b"".join(struct.pack("<I", len(p)) + p for p in paths)
+            new_blocks.append((btype, texture_set))
         elif btype == "BSLightingShaderProperty":
             out = bytearray(bdata)
             _st, old_nidx, ne = struct.unpack_from("<IiI", bdata, 0)
@@ -375,19 +453,6 @@ def build_butterfly_variant_nif(
             new_blocks.append((btype, bytes(out)))
         else:
             raise ValueError(f"Unexpected block type {btype} at old index {old_idx}")
-
-    for addon in variant.addons:
-        new_blocks.append(
-            (
-                "BSValueNode",
-                pack_bs_value_node(
-                    name_idx=intern(addon.name),
-                    pos=addon.pos,
-                    rot=addon.rot,
-                    value=addon.value,
-                ),
-            )
-        )
 
     return pack_sse_nif(new_blocks, new_strings, "BuildButterflyNif.py")
 
@@ -410,6 +475,7 @@ def verify_butterfly_nif(blob: bytes, variant: ButterflyVariant) -> list[str]:
         "NiControllerSequence",
         "NiTransformInterpolator",
         "bhkCollisionObject",
+        "BSValueNode",
     ):
         if forbidden in types:
             errors.append(f"{variant.filename}: forbidden block type present: {forbidden}")
@@ -430,15 +496,18 @@ def verify_butterfly_nif(blob: bytes, variant: ButterflyVariant) -> list[str]:
         or shaders[0][76:92] != expected_specular
     ):
         errors.append(f"{variant.filename}: invalid elemental shader material")
+    try:
+        (textures,) = [data for kind, data in parsed["blocks"] if kind == "BSShaderTextureSet"]
+        paths = texture_paths(textures)
+        if len(paths) != 9 or paths[0] != variant.texture_path.encode("ascii") or not paths[1] or paths[7]:
+            errors.append(f"{variant.filename}: invalid diffuse texture, normal map or backlight mask")
+    except (ValueError, struct.error) as error:
+        errors.append(f"{variant.filename}: invalid BSShaderTextureSet: {error}")
     bsx = [data for kind, data in parsed["blocks"] if kind == "BSXFlags"]
-    if len(bsx) != 1 or bsx[0][4:] != struct.pack("<I", variant.bsx_flags):
+    if len(bsx) != 1 or bsx[0][4:] != struct.pack("<I", 0x1):
         errors.append(f"{variant.filename}: invalid BSX flags")
-    if types.count("BSValueNode") != len(variant.addons):
-        errors.append(
-            f"{variant.filename}: expected {len(variant.addons)} BSValueNode blocks, found {types.count('BSValueNode')}"
-        )
     strings = set(parsed["strings"])
-    for req in (variant.root_name, BODY_BONE_NAME, WING_BONE_NAME) + tuple(a.name for a in variant.addons):
+    for req in (variant.root_name, BODY_BONE_NAME, WING_BONE_NAME):
         if req not in strings:
             errors.append(f"{variant.filename}: missing required node string '{req}'")
     if parsed["footer"] != struct.pack("<Ii", 1, 0):
@@ -446,11 +515,41 @@ def verify_butterfly_nif(blob: bytes, variant: ButterflyVariant) -> list[str]:
     return errors
 
 
+def check_butterfly_assets(
+    variant: ButterflyVariant,
+    mesh_dir: Path,
+    texture_dir: Path,
+    mesh_archive: Path,
+) -> list[str]:
+    mesh_path = mesh_dir / variant.filename
+    texture_path = texture_dir / variant.texture_name
+    missing = [f"Missing {path}" for path in (mesh_path, texture_path) if not path.is_file()]
+    if missing:
+        return missing
+    mesh = mesh_path.read_bytes()
+    texture = texture_path.read_bytes()
+    errors = verify_butterfly_nif(mesh, variant)
+    try:
+        dds_block_size(texture)
+        if mesh_archive.is_file():
+            source_mesh = parse_nif(read_file_from_bsa(mesh_archive, variant.source_nif_path))
+            if mesh != build_butterfly_variant_nif(variant, src_nif_parsed=source_mesh):
+                errors.append(f"{mesh_path} is out of sync with BuildButterflyNif.py")
+            if (mesh_archive.parent / variant.texture_archive).is_file() and texture != build_butterfly_variant_texture(
+                variant, source_mesh, mesh_archive.parent
+            ):
+                errors.append(f"{texture_path} is out of sync with BuildButterflyNif.py")
+    except (OSError, ValueError, struct.error) as error:
+        errors.append(f"Cannot verify {variant.root_name} assets: {error}")
+    return errors
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Build deterministic elemental butterfly SSE NIFs.")
-    parser.add_argument("--bsa", type=Path, default=DEFAULT_BSA, help="Path to Skyrim - Meshes0.bsa")
+    parser = argparse.ArgumentParser(description="Build deterministic elemental butterfly SSE NIFs and DDS textures.")
+    parser.add_argument("--bsa", type=Path, default=DEFAULT_BSA, help="Path to Skyrim - Meshes0.bsa, beside the texture archives")
     parser.add_argument("--output-dir", type=Path, default=MESH_OUT_DIR, help="Output directory for butterfly NIFs")
-    parser.add_argument("--check", action="store_true", help="Verify all 3 butterfly NIFs structure and BSA sync")
+    parser.add_argument("--texture-output-dir", type=Path, default=TEXTURE_OUT_DIR, help="Output directory for elemental DDS textures")
+    parser.add_argument("--check", action="store_true", help="Verify butterfly NIFs, DDS textures and BSA sync")
     parser.add_argument("--dump-tracks", action="store_true", help="Print extracted baked animation tracks as JSON")
     args = parser.parse_args()
 
@@ -461,56 +560,36 @@ def main() -> int:
         print(json.dumps(tracks, indent=2))
         return 0
 
-    has_bsa = args.bsa.is_file()
     if args.check:
         failed = False
         for variant in BUTTERFLY_VARIANTS:
-            out_path = args.output_dir / variant.filename
-            if not out_path.is_file():
-                print(f"[FAIL] Missing {out_path}", file=sys.stderr)
+            errors = check_butterfly_assets(variant, args.output_dir, args.texture_output_dir, args.bsa)
+            if errors:
+                for error in errors:
+                    print(f"[FAIL] {error}", file=sys.stderr)
                 failed = True
-                continue
-            actual = out_path.read_bytes()
-            errs = verify_butterfly_nif(actual, variant)
-            if errs:
-                for e in errs:
-                    print(f"[FAIL] {e}", file=sys.stderr)
-                failed = True
-                continue
-            if has_bsa:
-                expected = build_butterfly_variant_nif(variant, bsa_path=args.bsa)
-                if actual != expected:
-                    print(
-                        f"[FAIL] {out_path} is out of sync with tools/BuildButterflyNif.py "
-                        f"({len(actual)} vs {len(expected)} bytes)",
-                        file=sys.stderr,
-                    )
-                    failed = True
-                    continue
-            print(
-                f"[OK] {out_path} ({len(actual)} bytes, SSE user2=100, skinned BSTriShape, "
-                f"{len(variant.addons)} BSValueNode)"
-            )
+            else:
+                print(f"[OK] {variant.filename} and {variant.texture_name}")
         return 1 if failed else 0
 
-    if not has_bsa:
-        print(f"[FAIL] Source BSA not found: {args.bsa}", file=sys.stderr)
-        return 1
-
     args.output_dir.mkdir(parents=True, exist_ok=True)
+    args.texture_output_dir.mkdir(parents=True, exist_ok=True)
     for variant in BUTTERFLY_VARIANTS:
-        blob = build_butterfly_variant_nif(variant, bsa_path=args.bsa)
-        errs = verify_butterfly_nif(blob, variant)
-        if errs:
-            for e in errs:
-                print(f"[FAIL] {e}", file=sys.stderr)
+        try:
+            source_mesh = parse_nif(read_file_from_bsa(args.bsa, variant.source_nif_path))
+            mesh = build_butterfly_variant_nif(variant, src_nif_parsed=source_mesh)
+            texture = build_butterfly_variant_texture(variant, source_mesh, args.bsa.parent)
+        except (OSError, ValueError, struct.error) as error:
+            print(f"[FAIL] Cannot build {variant.root_name}: {error}", file=sys.stderr)
             return 1
-        out_path = args.output_dir / variant.filename
-        out_path.write_bytes(blob)
-        print(
-            f"Generated {out_path} ({len(blob)} bytes, SSE user2=100, skinned BSTriShape, "
-            f"{len(variant.addons)} BSValueNode)"
-        )
+        errors = verify_butterfly_nif(mesh, variant)
+        if errors:
+            for error in errors:
+                print(f"[FAIL] {error}", file=sys.stderr)
+            return 1
+        (args.output_dir / variant.filename).write_bytes(mesh)
+        (args.texture_output_dir / variant.texture_name).write_bytes(texture)
+        print(f"Generated {variant.filename} ({len(mesh)} bytes) and {variant.texture_name} ({len(texture)} bytes)")
     return 0
 
 

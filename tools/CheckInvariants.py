@@ -423,9 +423,15 @@ def check_butterfly_spells(blob: bytes, specs: tuple, errors: list[str]) -> None
             proj.get(b"MODL") != (spec.model + "\0").encode("ascii")
             or len(proj_data) != 92
             or struct.unpack_from("<HH", proj_data) != (0, 1)
-            or struct.unpack_from("<I", proj_data, 0x24)[0] != 0
+            or struct.unpack_from("<I", proj_data, 0x10)[0] != 0
+            or struct.unpack_from("<II", proj_data, 0x24) != (0, 0)
+            or struct.unpack_from("<I", proj_data, 0x58)[0] != 0x00088770  # L_NONCOLLIDABLE
         ):
-            errors.append(f"{spec.prefix}Proj must be a contact-explosion-free missile linking {spec.model}")
+            errors.append(f"{spec.prefix}Proj must be a noncollidable, unlit, silent missile linking {spec.model}")
+
+        cast_mgef = dict(records.get(spec.cast_mgef_fid, []))
+        if cast_mgef.get(b"SNDD") != struct.pack("<IIII", 1, spec.snd_charge, 3, spec.snd_release):
+            errors.append(f"{spec.prefix}Effect must use only charge and release sounds")
 
         cast_spel = dict(records.get(spec.cast_spel_fid, []))
         expected_cast_spit = struct.pack("<IIIfIIffI", 35, 1, 0, 0.35, 1, 2, 0.0, 0.0, 0x000C44BF)
@@ -444,35 +450,22 @@ def check_butterfly_spells(blob: bytes, specs: tuple, errors: list[str]) -> None
             or struct.unpack_from("<ii", det_data, 0x0C) != (20, spec.resist_av)
             or struct.unpack_from("<II", det_data, 0x50) != (1, 1)
             or not (struct.unpack_from("<I", det_data)[0] & (1 << 21))
+            or (struct.unpack_from("<I", det_data)[0] & (1 << 17)) != 0  # NoRecast
             or det_mgef.get(b"KWDA") != struct.pack("<I", spec.keyword)
         ):
             errors.append(f"{spec.prefix}DetonateEffect has incorrect Destruction Touch damage data")
 
 
-def check_butterfly_nifs(errors: list[str]) -> None:
+def check_butterfly_assets(errors: list[str]) -> None:
     generator = load_module("BuildButterflyNif.py", "firebird_build_butterfly")
     if generator is None:
         errors.append("Cannot import tools/BuildButterflyNif.py")
         return
 
-    bsa_available = generator.DEFAULT_BSA.is_file()
     for variant in generator.BUTTERFLY_VARIANTS:
-        nif_path = ROOT / "content" / "meshes" / "Firebird" / variant.filename
-        if not nif_path.is_file():
-            errors.append(
-                f"Missing content/meshes/Firebird/{variant.filename} (run 'python tools/BuildButterflyNif.py')"
-            )
-            continue
-        actual = nif_path.read_bytes()
-        for err in generator.verify_butterfly_nif(actual, variant):
-            errors.append(err)
-        if bsa_available:
-            expected = generator.build_butterfly_variant_nif(variant, bsa_path=generator.DEFAULT_BSA)
-            if actual != expected:
-                errors.append(
-                    f"content/meshes/Firebird/{variant.filename} is out of sync with tools/BuildButterflyNif.py "
-                    f"({len(actual)} vs {len(expected)} bytes)"
-                )
+        errors.extend(generator.check_butterfly_assets(
+            variant, generator.MESH_OUT_DIR, generator.TEXTURE_OUT_DIR, generator.DEFAULT_BSA
+        ))
 
     cfg_path = ROOT / "config" / "Firebird" / "Butterflies.json"
     if not cfg_path.is_file():
@@ -693,7 +686,7 @@ def main() -> int:
     check_esp_and_formid_sync(errors)
     check_hawk_nifs(errors)
     check_drake_nif(errors)
-    check_butterfly_nifs(errors)
+    check_butterfly_assets(errors)
     check_xmake_version(errors)
 
     if errors:
@@ -703,7 +696,7 @@ def main() -> int:
 
     print(
         f"[INVARIANT OK] Checked {len(files)} files: domain isolation, public C-ABI & Papyrus sync, "
-        f"UTF-8/EOL, PS5.1 ASCII, configs, ESP/FormID sync, hawk, Ember Drake, and butterfly NIFs, xmake version"
+        f"UTF-8/EOL, PS5.1 ASCII, configs, ESP/FormID sync, hawk and Ember Drake NIFs, butterfly NIFs/DDS, xmake version"
     )
     return 0
 

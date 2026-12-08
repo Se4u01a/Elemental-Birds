@@ -485,16 +485,16 @@ export namespace Firebird::Swarm
       return {};
     }
 
-    if (!state.armed && perchedCount >= threshold) {
+    if (!state.armed) {
+      if (perchedCount < threshold) {
+        return {};
+      }
       state.armed = true;
       state.countdown = 0.0f;
+    } else {
+      state.countdown += dt;
     }
 
-    if (!state.armed) {
-      return PerchGroupStep{ .armed = false, .detonateNow = false, .countdown = 0.0f };
-    }
-
-    state.countdown += dt;
     if (state.countdown >= delay) {
       state.Reset();
       return PerchGroupStep{ .armed = false, .detonateNow = true, .countdown = delay };
