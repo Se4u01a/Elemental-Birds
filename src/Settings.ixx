@@ -1,11 +1,13 @@
 module;
 
 #include "PCH.h"
+#include "GuardianForms.h"
 #include <mutex>
 
 export module Firebird.Settings;
 import Firebird.Config;
 import Firebird.FlightMath;
+import Firebird.Guardian;
 import Firebird.SpellMenu;
 
 export namespace Firebird
@@ -52,6 +54,15 @@ export namespace Firebird
     std::vector<SpellMenu::Entry>      spells{};
     std::uint64_t                     revision{ 0 };
   };
+
+  struct GuardianBinding
+  {
+    RE::EffectSetting* effect{};
+    RE::SpellItem* attack{};
+    RE::BGSProjectile* projectile{};
+  };
+
+  using GuardianBindings = std::array<GuardianBinding, GuardianForms::kSpells.size()>;
 
   class SettingsStore
   {
@@ -131,6 +142,12 @@ export namespace Firebird
         return;
       }
 
+      birdLimit_ = dataHandler->LookupForm<RE::TESGlobal>(GuardianForms::kBirdLimit, GuardianForms::kPlugin);
+      guardianBindings_ = {};
+      for (std::size_t i = 0; i < GuardianForms::kSpells.size(); ++i) {
+        guardianBindings_[i].projectile = dataHandler->LookupForm<RE::BGSProjectile>(
+          GuardianForms::kSpells[i].projectile, GuardianForms::kPlugin);
+      }
       const auto dir = ProfilesDir();
       std::error_code ec;
       if (!std::filesystem::exists(dir, ec) || !std::filesystem::is_directory(dir, ec)) {
@@ -251,6 +268,24 @@ export namespace Firebird
             }
           }
         }
+        for (std::size_t i = 0; i < GuardianForms::kSpells.size(); ++i) {
+          const auto& binding = GuardianForms::kSpells[i];
+          auto& guardian = guardianBindings_[i];
+          auto* enhancement = dataHandler->LookupForm<RE::SpellItem>(binding.enhancement, GuardianForms::kPlugin);
+          auto* effect = dataHandler->LookupForm<RE::EffectSetting>(binding.effect, GuardianForms::kPlugin);
+          auto* attack = dataHandler->LookupForm<RE::SpellItem>(binding.attack, GuardianForms::kPlugin);
+          const auto* attackEffect = attack ? attack->GetAVEffect() : nullptr;
+          const auto* projectile = attackEffect ? attackEffect->data.projectileBase : nullptr;
+          if (!enhancement || enhancement->IsDeleted() || !effect || effect->IsDeleted() ||
+              !attack || attack->IsDeleted() || !guardian.projectile || guardian.projectile->IsDeleted() ||
+              !projectile || !loadedProfiles.contains(projectile->GetFormID())) {
+            continue;
+          }
+          guardian.effect = effect;
+          guardian.attack = attack;
+          const char* name = enhancement->GetFullName();
+          spells.push_back({ enhancement->GetFormID(), projectile->GetFormID(), name ? name : "" });
+        }
       }
       SpellMenu::Finalize(spells);
       logger::info(
@@ -346,6 +381,17 @@ export namespace Firebird
       return limits_;
     }
 
+    [[nodiscard]] std::uint32_t BirdLimit() const noexcept
+    {
+      const auto global = birdLimit_ ? std::optional{ birdLimit_->value } : std::nullopt;
+      return Guardian::EffectiveBirdLimit(global, limits_.maxPlayerPatrols, limits_.maxActiveBirds);
+    }
+
+    [[nodiscard]] const GuardianBindings& Guardians() const noexcept
+    {
+      return guardianBindings_;
+    }
+
     [[nodiscard]] const ResolvedProfile* FindProfile(RE::FormID projectileBaseId) const noexcept
     {
       const auto it = profiles_.find(projectileBaseId);
@@ -410,6 +456,8 @@ export namespace Firebird
 
     mutable std::mutex                              mutex_;
     Config::GlobalLimits                            limits_{};
+    RE::TESGlobal*                                  birdLimit_{};
+    GuardianBindings                                guardianBindings_{};
     std::unordered_map<RE::FormID, ResolvedProfile> profiles_;
     std::vector<RE::FormID>                         profileOrder_;
     std::vector<SpellMenu::Entry>                   spells_;

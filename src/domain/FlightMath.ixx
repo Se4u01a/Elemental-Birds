@@ -145,15 +145,14 @@ export namespace Firebird::Flight
   }
 
   inline Vec3 ComputePlayerPatrolPoint(
-    const Vec3& projectilePosition, const Vec3& playerPosition, bool outdoors) noexcept
+    const Vec3& projectilePosition, const Vec3& playerPosition, bool outdoors, float orbitRadius = 1000.0f) noexcept
   {
-    constexpr float kOrbitRadius = 1000.0f;
     constexpr float kOutdoorHeight = 560.0f;
     constexpr float kIndoorHeight = 160.0f;
     const Vec3 fromPlayer{ projectilePosition.x - playerPosition.x, projectilePosition.y - playerPosition.y, 0.0f };
     const auto radial = fromPlayer.Normalized().value_or(Vec3{ 0.0f, 1.0f, 0.0f });
     // Lead the current bearing by 45 degrees so the projectile keeps circling.
-    constexpr float diagonal = kOrbitRadius * std::numbers::sqrt2_v<float> / 2.0f;
+    const float diagonal = orbitRadius * std::numbers::sqrt2_v<float> / 2.0f;
     const float height = outdoors ? kOutdoorHeight : kIndoorHeight;
     return playerPosition + Vec3{ (radial.x - radial.y) * diagonal, (radial.x + radial.y) * diagonal, height };
   }
@@ -230,7 +229,7 @@ export namespace Firebird::Flight
     return { mode == PlayerFlightMode::Patrol || hunt, hunt };
   }
 
-  class PlayerPatrolSlots
+  class BirdSlots
   {
   public:
     void Observe(std::uint32_t key, float age, bool waiting) noexcept
@@ -242,10 +241,13 @@ export namespace Firebird::Flight
       }
     }
 
-    [[nodiscard]] bool HasRoom(std::size_t maxPatrols, std::size_t total, std::size_t maxTotal) const noexcept
+    [[nodiscard]] bool HasRoom(
+      std::size_t maxBirds, std::size_t total, std::size_t maxTotal, std::size_t pending = 0) const noexcept
     {
-      return count_ < maxPatrols && total < maxTotal;
+      return count_ + pending < maxBirds && total + pending < maxTotal;
     }
+
+    [[nodiscard]] std::size_t Count() const noexcept { return count_; }
 
     [[nodiscard]] std::optional<std::uint32_t> KeyToRetire() const noexcept
     {

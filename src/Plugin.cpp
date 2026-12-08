@@ -5,6 +5,7 @@ import Firebird.Settings;
 import Firebird.SettingsMenu;
 import Firebird.SilhouettePool;
 import Firebird.ProjectileRuntime;
+import Firebird.GuardianRuntime;
 import Firebird.ProjectileHooks;
 import Firebird.ProjectileModes;
 
@@ -42,6 +43,7 @@ namespace
     Firebird::SettingsStore                      settings{};
     Firebird::Silhouettes::SilhouettePoolManager silhouettes{};
     Firebird::ProjectileRuntime                 projectiles{ settings };
+    Firebird::GuardianRuntime                   guardians{};
     PlayerTransitions                            playerTransitions{};
     double                                       gameTime{ 0.0 };
     bool                                         operational{ false };
@@ -67,6 +69,7 @@ namespace
       return;
     }
     plugin->silhouettes.Reset();
+    plugin->guardians.Reset();
     plugin->projectiles.Reset();
     Firebird::ProjectileHooks::PublishModes({});
     plugin->gameTime = 0.0;
@@ -133,6 +136,7 @@ namespace
         }
 
         plugin->projectiles.UpdateFrame(delta, plugin->gameTime, plugin->silhouettes, plugin->silhouetteHooksReady);
+        plugin->guardians.Update(delta, plugin->settings.Guardians(), plugin->projectiles);
       }
     }
 

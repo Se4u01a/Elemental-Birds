@@ -49,7 +49,7 @@ target("Firebird")
 target("Firebird.FlightMathTests")
     set_kind("binary")
     set_default(false)
-    add_files("src/domain/FlightMath.ixx", "src/domain/ProjectileModes.ixx", "tests/FlightMathTests.cpp")
+    add_files("src/domain/FlightMath.ixx", "src/domain/Guardian.ixx", "src/domain/ProjectileModes.ixx", "tests/FlightMathTests.cpp")
     add_cxxflags("/utf-8", "/Zc:preprocessor", "/W4", "/WX", {tools = "cl"})
 
 target("Firebird.CoverageTests")

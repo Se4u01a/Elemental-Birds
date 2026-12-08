@@ -214,7 +214,7 @@ def generated_magic_records(blob: bytes) -> dict[int, list[tuple[bytes, bytes]]]
         end = offset + size
         if size < 24 or end > len(blob):
             raise ValueError("invalid GRUP size")
-        if group in (b"SPEL", b"MGEF", b"PROJ"):
+        if group in (b"SPEL", b"MGEF", b"PROJ", b"GLOB"):
             record = offset + 24
             while record < end:
                 data_size, _, form_id = struct.unpack_from("<III", blob, record + 4)
@@ -302,6 +302,54 @@ def check_destruction_spells(blob: bytes, errors: list[str]) -> None:
         errors.append("EmberDrakeProj must link its rigged mesh and use the Firebird contact explosion")
 
 
+def check_guardian_spells(blob: bytes, bindings: tuple, limit: int, errors: list[str]) -> None:
+    records = generated_magic_records(blob)
+    global_fields = dict(records.get(limit, []))
+    if global_fields != {
+        b"EDID": b"FirebirdBirdLimit\0",
+        b"FNAM": b"l",
+        b"FLTV": struct.pack("<f", 6.0),
+    }:
+        errors.append("FirebirdBirdLimit must be a mutable integer global with default 6")
+
+    header = (ROOT / "src" / "GuardianForms.h").read_text(encoding="utf-8")
+    form_id = r"(0x[0-9A-Fa-f]+)"
+    values = re.findall(r"SpellBinding\{ " + ", ".join([form_id] * 4) + r" \}", header)
+    local_bindings = [tuple(int(value, 16) for value in row) for row in values]
+    if local_bindings != [tuple(fid & 0xFFFFFF for fid in row[:4]) for row in bindings] or (
+        f"kBirdLimit = 0x{limit & 0xFFFFFF:X};" not in header
+    ):
+        errors.append("GuardianForms.h is out of sync with FirebirdSpell.esp FormIDs")
+
+    for spell, effect, attack, projectile, prefix, _ in bindings:
+        fields = dict(records.get(spell, []))
+        data = dict(records.get(effect, [])).get(b"DATA", b"")
+        # A spell may have several EFID entries. Use its first main damage effect for the projectile.
+        attack_effect = next((value for tag, value in records.get(attack, []) if tag == b"EFID"), b"")
+        attack_data = dict(records.get(int.from_bytes(attack_effect, "little"), [])).get(b"DATA", b"")
+        expected_spit = struct.pack("<IIIfIIffI", 50, 1, 0, 0.35, 1, 0, 0.0, 0.0, 0x000C44BF)
+        if (
+            fields.get(b"SPIT") != expected_spit
+            or fields.get(b"EFID") != struct.pack("<I", effect)
+            or fields.get(b"EFIT") != struct.pack("<fII", 0.0, 0, 30)
+            or len(data) != 152
+            or struct.unpack_from("<I", data)[0] != 0xC00
+            or struct.unpack_from("<IiIIII", data, 0x40) != (1, -1, 0, 0, 1, 0)
+            or len(attack_data) != 152
+            or struct.unpack_from("<I", attack_data, 0x48)[0] not in records
+        ):
+            errors.append(f"{prefix} must be a 30-second self enhancement bound to a projectile spell")
+            continue
+
+        attack_projectile = struct.unpack_from("<I", attack_data, 0x48)[0]
+        projectile_fields = dict(records.get(projectile, []))
+        editor_id = projectile_fields.pop(b"EDID", None)
+        if projectile == attack_projectile or editor_id != f"{prefix}Proj\0".encode("ascii") or (
+            projectile_fields != {tag: value for tag, value in records[attack_projectile] if tag != b"EDID"}
+        ):
+            errors.append(f"{prefix} must use a distinct projectile with the original attack's visual and impact data")
+
+
 def check_esp_and_formid_sync(errors: list[str]) -> None:
     esp_path = ROOT / "content" / "FirebirdSpell.esp"
     build_esp = load_module("BuildEsp.py", "firebird_build_esp")
@@ -333,6 +381,7 @@ def check_esp_and_formid_sync(errors: list[str]) -> None:
         errors.append(f"content/FirebirdSpell.esp has FormVersion {form_ver}, expected 44")
 
     check_destruction_spells(actual_blob, errors)
+    check_guardian_spells(actual_blob, build_esp.GUARDIAN_SPELLS, build_esp.FID_GLOB_BIRD_LIMIT, errors)
 
     # Verify ESL local FormID range (0x800..0xFFF) and JSON <-> ESP FormID sync.
     exported: dict[str, tuple[str, int]] = build_esp.EXPORTED_FORMS

@@ -190,17 +190,17 @@ export namespace Firebird::Targeting
     return bestTarget ? bestTarget->GetHandle() : RE::ActorHandle{};
   }
 
-  inline RE::ActorHandle FindNearestPlayerCombatTarget(RE::Actor& player)
+  inline RE::ActorHandle FindNearestHostile(RE::Actor& caster, std::optional<float> radius = std::nullopt)
   {
     auto* tes = RE::TES::GetSingleton();
     if (!tes) {
       return {};
     }
 
-    const auto origin = player.GetPosition();
-    float closestDistanceSq = std::numeric_limits<float>::infinity();
+    const auto origin = caster.GetPosition();
+    float closestDistanceSq = radius ? *radius * *radius : std::numeric_limits<float>::infinity();
     RE::Actor* closest = nullptr;
-    tes->ForEachReference([&](RE::TESObjectREFR* ref) {
+    const auto consider = [&](RE::TESObjectREFR* ref) {
       if (!ref || ref->GetFormType() != RE::FormType::ActorCharacter) {
         return RE::BSContainer::ForEachResult::kContinue;
       }
@@ -210,14 +210,20 @@ export namespace Firebird::Targeting
         return RE::BSContainer::ForEachResult::kContinue;
       }
       const float distanceSq = origin.GetSquaredDistance(actor->GetPosition());
-      if (distanceSq < closestDistanceSq &&
-          IsValidTarget(actor, &player, Config::TargetMode::NearestHostile) &&
-          SharesLoadedArea(player, *actor)) {
+      if (std::isfinite(distanceSq) && distanceSq <= closestDistanceSq &&
+          (!closest || distanceSq < closestDistanceSq) &&
+          IsValidTarget(actor, &caster, Config::TargetMode::NearestHostile) &&
+          SharesLoadedArea(caster, *actor)) {
         closest = actor;
         closestDistanceSq = distanceSq;
       }
       return RE::BSContainer::ForEachResult::kContinue;
-    });
+    };
+    if (radius) {
+      tes->ForEachReferenceInRange(&caster, *radius, consider);
+    } else {
+      tes->ForEachReference(consider);
+    }
 
     return closest ? closest->GetHandle() : RE::ActorHandle{};
   }

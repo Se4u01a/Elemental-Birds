@@ -6,6 +6,7 @@
 #include <string_view>
 
 import Firebird.FlightMath;
+import Firebird.Guardian;
 import Firebird.ProjectileModes;
 
 namespace
@@ -307,7 +308,7 @@ namespace
 
   void TestPlayerPatrolSlots()
   {
-    F::PlayerPatrolSlots slots;
+    F::BirdSlots slots;
     for (std::uint32_t key = 1u; key <= 5u; ++key) {
       slots.Observe(key, static_cast<float>(key), true);
     }
@@ -316,16 +317,41 @@ namespace
     Check(!slots.HasRoom(6u, 6u, 16u) && slots.KeyToRetire() == 5u,
       "seventh player patrol replaces the oldest waiting one before an older attacker");
     Check(!slots.HasRoom(7u, 16u, 16u), "overall projectile limit also applies to patrol admission");
+    Check(!slots.HasRoom(7u, 6u, 16u, 1u), "a pending guardian reserves a place in the shared bird limit");
 
-    F::PlayerPatrolSlots attacking;
+    F::BirdSlots attacking;
     attacking.Observe(8u, 15.0f, false);
     attacking.Observe(7u, 15.0f, false);
     attacking.Observe(9u, 2.0f, false);
     Check(attacking.KeyToRetire() == 7u, "oldest attacker is chosen deterministically when none are waiting");
 
-    const F::PlayerPatrolSlots empty;
+    const F::BirdSlots empty;
     Check(!empty.HasRoom(6u, 16u, 16u) && !empty.KeyToRetire(),
       "other projectiles filling every slot cannot be retired to admit a patrol");
+  }
+
+  void TestGuardianCadenceAndLimit()
+  {
+    namespace G = Firebird::Guardian;
+    G::Cadence clock;
+    Check(!clock.Advance(10u, 0.0f) && !clock.Advance(10u, 2.95f),
+      "a new enhancement waits three seconds for its first guardian");
+    Check(clock.Advance(10u, 3.0f) && !clock.Advance(10u, 3.1f) && clock.Advance(10u, 6.0f),
+      "a live enhancement issues one guardian per three-second interval");
+    Check(clock.Advance(10u, 13.0f) && !clock.Advance(10u, 13.1f),
+      "a skipped interval can issue only one guardian on resumption");
+    Check(!clock.Advance(11u, 0.1f) && !clock.Advance(11u, 2.99f) && clock.Advance(11u, 3.1f),
+      "recasting the same enhancement starts a fresh interval");
+    clock = {};
+    Check(!clock.Advance(11u, 10.0f) && clock.Advance(11u, 12.0f),
+      "discovering an active enhancement after load does not replay past intervals");
+
+    Check(G::EffectiveBirdLimit(3.9f, 6u, 16u) == 3u && G::EffectiveBirdLimit(0.0f, 6u, 16u) == 1u,
+      "the live global selects whole bird slots and has a minimum of one");
+    Check(G::EffectiveBirdLimit(100.0f, 6u, 16u) == 16u &&
+            G::EffectiveBirdLimit(std::nullopt, 4u, 16u) == 4u &&
+            G::EffectiveBirdLimit(std::numeric_limits<float>::quiet_NaN(), 4u, 16u) == 4u,
+      "the global is bounded by the overall limit and invalid or missing values use the INI");
   }
 
   void TestPlayerPatrolThenAttack()
@@ -862,6 +888,7 @@ int main()
   TestExtendedFlightRange();
   TestPlayerFlightModes();
   TestPlayerPatrolSlots();
+  TestGuardianCadenceAndLimit();
   TestPlayerPatrolThenAttack();
   TestMeleeManeuveringAndEarlyBreakout();
   TestFireTrailDistanceCadence();
