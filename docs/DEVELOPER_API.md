@@ -211,6 +211,7 @@ void RegisterCustomProjectileBehavior(const FirebirdApiV1* api, std::uint32_t pr
     .GuardianOrbitRadius(420.0f)
     .PatrolOutdoorHeight(520.0f)
     .PatrolIndoorHeight(150.0f)
+    .PatrolReturnDistance(1800.0f)
     .IgnoreCollisionUntilImpact(/*enabled=*/true, /*enableDistance=*/140.0f)
     .Avoidance(/*enabled=*/true, /*navmeshEnabled=*/true, /*havokEnabled=*/true)
     .GroundSkim(/*minClearance=*/100.0f, /*diveDistance=*/260.0f)
@@ -523,6 +524,7 @@ EndFunction
         "guardianOrbitRadius": 450.0,
         "patrolOutdoorHeight": 560.0,
         "patrolIndoorHeight": 160.0,
+        "patrolReturnDistance": 1800.0,
         "ignoreCollisionUntilImpact": false,
         "collisionEnableDistance": 140.0
       },
@@ -584,6 +586,7 @@ EndFunction
 | `guardianOrbitRadius` | `flight` | `450.0` | `[80.0, 5000.0]` | Базовый радиус кружения стража вокруг заклинателя |
 | `patrolOutdoorHeight` | `flight` | `560.0` | `[0.0, 3000.0]` | Высота орбиты над игроком на открытом воздухе |
 | `patrolIndoorHeight` | `flight` | `160.0` | `[0.0, 1500.0]` | Высота орбиты над игроком в помещении |
+| `patrolReturnDistance` | `flight` | `1800.0` | `[0.0, 15000.0]` | Дистанция прямого возврата к игроку при дальнем облёте (временно отключает обход; `0` = выкл.) |
 | `ignoreCollisionUntilImpact` | `flight` | `false` | `bool` | Подавлять столкновения снаряда до непосредственного сближения с захваченной целью |
 | `collisionEnableDistance` | `flight` | `140.0` | `[30.0, 1000.0]` | Дистанция до цели, на которой коллизии снова включаются для взрыва/попадания |
 | `orbitRadius` | `guardians[]` | `null` (из `flight`) | `[80.0, 5000.0]` | Опциональный радиус кружения для конкретного стража |

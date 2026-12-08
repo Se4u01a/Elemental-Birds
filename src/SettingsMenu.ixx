@@ -434,6 +434,18 @@ export namespace Firebird::SettingsMenu
         "%.0f u",
         changed);
 
+      DrawSliderFloat(
+        ru,
+        "Дистанция прямого возврата к игроку (u)##patrolRetDist",
+        "Direct Return-to-Player Distance (u)##patrolRetDist",
+        "Если при облете препятствий в патруле птица улетает дальше этой дистанции от игрока, обход временно отключается и она летит по прямой обратно к игроку (0 = выкл.).",
+        "If a patrolling bird drifts farther than this distance while avoiding obstacles, avoidance yields and it flies straight back to the player (0 = disabled).",
+        cfg.flight.patrolReturnDistance,
+        0.0f,
+        15000.0f,
+        "%.0f u",
+        changed);
+
       if (g_menu.api.Checkbox(
             Loc(ru, "Отключить коллизии до подлета к цели##ignoreCol", "Disable Collisions Until Near Target##ignoreCol"),
             &cfg.flight.ignoreCollisionUntilImpact)) {

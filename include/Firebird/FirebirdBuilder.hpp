@@ -110,6 +110,7 @@ namespace Firebird::SDK
     ProfileBuilder& GuardianOrbitRadius(float units) { guardianOrbitRadius_ = units; return *this; }
     ProfileBuilder& PatrolOutdoorHeight(float units) { patrolOutdoorHeight_ = units; return *this; }
     ProfileBuilder& PatrolIndoorHeight(float units) { patrolIndoorHeight_ = units; return *this; }
+    ProfileBuilder& PatrolReturnDistance(float units) { patrolReturnDistance_ = units; return *this; }
     ProfileBuilder& IgnoreCollisionUntilImpact(bool enabled, float enableDistance = 140.0f)
     {
       ignoreCollisionUntilImpact_ = enabled;
@@ -248,6 +249,7 @@ namespace Firebird::SDK
       if (guardianOrbitRadius_) detail::AppendField(flight, flightFirst, "guardianOrbitRadius", detail::FormatNum(*guardianOrbitRadius_));
       if (patrolOutdoorHeight_) detail::AppendField(flight, flightFirst, "patrolOutdoorHeight", detail::FormatNum(*patrolOutdoorHeight_));
       if (patrolIndoorHeight_) detail::AppendField(flight, flightFirst, "patrolIndoorHeight", detail::FormatNum(*patrolIndoorHeight_));
+      if (patrolReturnDistance_) detail::AppendField(flight, flightFirst, "patrolReturnDistance", detail::FormatNum(*patrolReturnDistance_));
       if (ignoreCollisionUntilImpact_) detail::AppendField(flight, flightFirst, "ignoreCollisionUntilImpact", *ignoreCollisionUntilImpact_ ? "true" : "false");
       if (collisionEnableDistance_) detail::AppendField(flight, flightFirst, "collisionEnableDistance", detail::FormatNum(*collisionEnableDistance_));
       flight += "}";
@@ -387,6 +389,7 @@ namespace Firebird::SDK
     std::optional<float>                guardianOrbitRadius_;
     std::optional<float>                patrolOutdoorHeight_;
     std::optional<float>                patrolIndoorHeight_;
+    std::optional<float>                patrolReturnDistance_;
     std::optional<bool>                 ignoreCollisionUntilImpact_;
     std::optional<float>                collisionEnableDistance_;
     std::optional<bool>                 fireTrailEnabled_;

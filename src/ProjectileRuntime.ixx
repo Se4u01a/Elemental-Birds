@@ -435,6 +435,7 @@ export namespace Firebird
       if (patrolling) {
         const auto playerPos = caster->GetPosition();
         const Flight::Vec3 playerVec{ playerPos.x, playerPos.y, playerPos.z };
+        const bool outdoors = IsOutdoors(*caster);
         const float orbitRadius = guardian
           ? bird.guardianOrbitRadius.value_or(flightCfg.guardianOrbitRadius)
           : flightCfg.patrolOrbitRadius;
@@ -444,21 +445,44 @@ export namespace Firebird
         const float indoorHeight = guardian
           ? bird.guardianIndoorHeight.value_or(flightCfg.patrolIndoorHeight)
           : flightCfg.patrolIndoorHeight;
-        if (profile->config.avoidance.enabled &&
-            (profile->config.avoidance.havokEnabled || profile->config.avoidance.navmeshEnabled) &&
-            bird.navState.cachedSafePatrolPoint) {
+        const Flight::Vec3 returnAnchor = Flight::ComputePatrolReturnAnchor(
+          playerVec, outdoors, outdoorHeight, indoorHeight);
+        const bool nextReturning = Flight::EvaluatePatrolReturnToPlayer(
+          currentPos,
+          returnAnchor,
+          orbitRadius,
+          flightCfg.patrolReturnDistance,
+          bird.returningToPlayer);
+        if (nextReturning != bird.returningToPlayer) {
+          bird.navState.ClearPath();
+          bird.navState.cachedSafePatrolPoint.reset();
+          bird.steeringDir.reset();
+          bird.avoidingObstacle = false;
+          bird.urgentGroundPullUp = false;
+        }
+        bird.returningToPlayer = nextReturning;
+
+        if (bird.returningToPlayer) {
+          bird.patrolPoint = returnAnchor;
+          bird.steeringDir.reset();
+          bird.avoidingObstacle = false;
+          bird.urgentGroundPullUp = false;
+        } else if (profile->config.avoidance.enabled &&
+                   (profile->config.avoidance.havokEnabled || profile->config.avoidance.navmeshEnabled) &&
+                   bird.navState.cachedSafePatrolPoint) {
           bird.patrolPoint = *bird.navState.cachedSafePatrolPoint;
         } else {
           bird.patrolPoint = Flight::ComputePlayerPatrolPoint(
             currentPos,
             playerVec,
-            IsOutdoors(*caster),
+            outdoors,
             orbitRadius,
             outdoorHeight,
             indoorHeight,
             bird.navState.orbitDirection);
         }
       } else {
+        bird.returningToPlayer = false;
         bird.patrolPoint.reset();
         bird.navState.cachedSafePatrolPoint.reset();
       }
@@ -471,7 +495,7 @@ export namespace Firebird
 
       std::optional<Flight::Vec3> steerAimPoint = aimPoint ? aimPoint : bird.patrolPoint;
       bool allowSteerInLaunch = false;
-      if (profile->config.avoidance.enabled && bird.steeringDir) {
+      if (profile->config.avoidance.enabled && bird.steeringDir && !bird.returningToPlayer) {
         if (bird.controller.Phase() == Flight::FlightPhase::Homing) {
           if (hasLockedTarget) {
             const auto cachedTarget = bird.targetHandle.get();
@@ -501,8 +525,11 @@ export namespace Firebird
       if (bird.overrideSpeed) {
         stepFlightCfg.accelerateToSpeed = *bird.overrideSpeed;
       }
-      if (guardian && patrolling) {
+      if (guardian && patrolling && !bird.returningToPlayer) {
         stepFlightCfg.accelerateToSpeed = bird.guardianWaitingSpeed.value_or(Guardian::kWaitingSpeed);
+      }
+      if (bird.returningToPlayer) {
+        stepFlightCfg.turnRateDegPerSec *= std::max(1.35f, profile->config.avoidance.avoidanceTurnBoost);
       }
       if (bird.avoidingObstacle && profile->config.avoidance.enabled) {
         stepFlightCfg.turnRateDegPerSec *= profile->config.avoidance.avoidanceTurnBoost;
@@ -511,7 +538,7 @@ export namespace Firebird
         stepFlightCfg.turnRateDegPerSec = std::max(stepFlightCfg.turnRateDegPerSec, 320.0f);
       }
 
-      const bool urgentAvoidance = bird.avoidingObstacle || bird.urgentGroundPullUp;
+      const bool urgentAvoidance = bird.avoidingObstacle || bird.urgentGroundPullUp || bird.returningToPlayer;
       const auto step = bird.controller.Step(
         delta,
         currentPos,
@@ -706,6 +733,14 @@ export namespace Firebird
           if (bird.navTargetFormId != 0) {
             bird.navTargetFormId = 0;
             bird.navState.Reset();
+          }
+          if (bird.returningToPlayer) {
+            bird.navState.ClearPath();
+            bird.navState.cachedSafePatrolPoint.reset();
+            bird.steeringDir.reset();
+            bird.avoidingObstacle = false;
+            bird.urgentGroundPullUp = false;
+            continue;
           }
           if (bird.patrolPoint && shooter) {
             const auto casterPos = shooter->GetPosition();
@@ -1024,6 +1059,7 @@ export namespace Firebird
       bool                                    huntingForPlayer{ false };
       bool                                    hasBirdSlot{ false };
       bool                                    suppressCollisions{ false };
+      bool                                    returningToPlayer{ false };
     };
 
     static FirebirdFinishReason MapFinishReason(Flight::FinishReason reason) noexcept

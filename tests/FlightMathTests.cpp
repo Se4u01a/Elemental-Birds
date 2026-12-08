@@ -902,6 +902,20 @@ namespace
     Check(Near(cwHoriz, 240.0f, 0.5f) && (inPt.x - player.x) < 0.0f && (cwPt.x - player.x) > 0.0f,
       "reversed orbitDirection (-1) leads clockwise opposite to CCW (+1)");
 
+    // Patrol direct-return leash with hysteresis
+    const auto anchor = F::ComputePatrolReturnAnchor(player, true, 560.0f, 160.0f);
+    Check(Near(anchor.z - player.z, 560.0f, 0.5f), "outdoor return anchor uses outdoorHeight");
+    Check(!F::EvaluatePatrolReturnToPlayer(anchor + F::Vec3{ 2500.0f, 0.0f, 0.0f }, anchor, 1000.0f, 0.0f, false),
+      "patrolReturnDistance == 0 disables direct return leash");
+    Check(!F::EvaluatePatrolReturnToPlayer(anchor + F::Vec3{ 1200.0f, 0.0f, 0.0f }, anchor, 1000.0f, 1800.0f, false),
+      "bird within patrolReturnDistance stays in normal orbit");
+    Check(F::EvaluatePatrolReturnToPlayer(anchor + F::Vec3{ 1850.0f, 0.0f, 0.0f }, anchor, 1000.0f, 1800.0f, false),
+      "bird drifting beyond patrolReturnDistance latches direct straight return");
+    Check(F::EvaluatePatrolReturnToPlayer(anchor + F::Vec3{ 1200.0f, 0.0f, 0.0f }, anchor, 1000.0f, 1800.0f, true),
+      "direct return hysteresis keeps flying straight until back inside orbit envelope");
+    Check(!F::EvaluatePatrolReturnToPlayer(anchor + F::Vec3{ 800.0f, 0.0f, 0.0f }, anchor, 1000.0f, 1800.0f, true),
+      "direct return releases once bird returns cleanly inside orbit radius");
+
     // Pre-impact collision suppression contract
     Check(!F::ShouldSuppressCollision(false, false, std::nullopt, 140.0f),
       "collision suppression disabled never suppresses collisions");

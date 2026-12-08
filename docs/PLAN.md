@@ -46,6 +46,18 @@
   - Полный `.\tools\Dev.ps1 check` проходит с кодом 0 (инварианты, 5 наборов C++ unit-тестов, `Firebird.ValidateProfile`, `SpellFactoryTests.py`, `Firebird.dll` с `/W4 /WX`, `compile_commands.json`).
   - Игровая проверка режима «только NavMesh» и кружения у стен/под низким потолком зафиксирована в `TEST-38`.
 
+### 9.4. Дистанция прямого возврата к игроку при дальнем облёте (`flight.patrolReturnDistance`)
+
+- **Статус:** реализация, автотесты, инварианты и документация `DONE`. Игровая проверка отслеживается в `TEST-39`.
+- **Цель:** если патрулирующая птица или страж при обходе препятствий улетает от игрока дальше заданной дистанции, временно отключать облёт и возвращать птицу по прямой траектории обратно к игроку с гистерезисом до возвращения в радиус орбиты.
+- **Изменения:**
+  - Домен (`src/domain/FlightMath.ixx`, `Config.ixx`) и SDK (`include/Firebird/FirebirdBuilder.hpp`): добавлено поле `flight.patrolReturnDistance` (по умолчанию `1800.0` u, диапазон `[0..15000]`, `0` = выкл.), чистые функции `ComputePatrolReturnAnchor` и `EvaluatePatrolReturnToPlayer` (с гистерезисом отпускания `min(patrolReturnDistance * 0.65, max(orbitRadius * 0.85, 160))`) и сеттер `ProfileBuilder::PatrolReturnDistance`.
+  - Рантайм и меню (`src/ProjectileRuntime.ixx`, `src/SettingsMenu.ixx`): флаг `ActiveBird::returningToPlayer` при срабатывании направляет птицу строго к точке над игроком (минуя Havok/NavMesh обход и адаптивную орбиту), снимает ограничение `waitingSpeed` у стражей и ускоряет разворот; в `Firebird / Spells` добавлен слайдер «Дистанция прямого возврата к игроку (u)».
+  - Тесты: расширены `FlightMathTests`, `ConfigTests` и `ApiHeaderTests`.
+- **Критерии приёмки:**
+  - Полный `.\tools\Dev.ps1 check` проходит с кодом 0.
+  - Игровая проверка прямого возврата и гистерезиса зафиксирована в `TEST-39`.
+
 ---
 
 ## Этап 8 — Фабрика управляемых заклинаний и независимый SKSE-плагин

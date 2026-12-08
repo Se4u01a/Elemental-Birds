@@ -148,6 +148,7 @@ export namespace Firebird::Flight
   inline constexpr float kDefaultGuardianOrbitRadius = 450.0f;
   inline constexpr float kDefaultPatrolOutdoorHeight = 560.0f;
   inline constexpr float kDefaultPatrolIndoorHeight = 160.0f;
+  inline constexpr float kDefaultPatrolReturnDistance = 1800.0f;
   inline constexpr float kDefaultCollisionEnableDistance = 140.0f;
 
   inline Vec3 ComputePlayerPatrolPoint(
@@ -171,6 +172,45 @@ export namespace Firebird::Flight
       return playerPosition + Vec3{ (radial.x + radial.y) * diagonal, (-radial.x + radial.y) * diagonal, height };
     }
     return playerPosition + Vec3{ (radial.x - radial.y) * diagonal, (radial.x + radial.y) * diagonal, height };
+  }
+
+  [[nodiscard]] inline Vec3 ComputePatrolReturnAnchor(
+    const Vec3& playerPosition,
+    bool        outdoors,
+    float       outdoorHeight = kDefaultPatrolOutdoorHeight,
+    float       indoorHeight = kDefaultPatrolIndoorHeight) noexcept
+  {
+    const float safeOutdoor =
+      std::isfinite(outdoorHeight) && outdoorHeight >= 0.0f ? outdoorHeight : kDefaultPatrolOutdoorHeight;
+    const float safeIndoor =
+      std::isfinite(indoorHeight) && indoorHeight >= 0.0f ? indoorHeight : kDefaultPatrolIndoorHeight;
+    return { playerPosition.x, playerPosition.y, playerPosition.z + (outdoors ? safeOutdoor : safeIndoor) };
+  }
+
+  // Hysteresis leash for patrolling birds: once distance to the return anchor reaches
+  // `patrolReturnDistance`, latches direct straight-line return (bypassing avoidance) until
+  // the bird comes cleanly back inside its orbit envelope.
+  [[nodiscard]] inline bool EvaluatePatrolReturnToPlayer(
+    const Vec3& projectilePosition,
+    const Vec3& returnAnchor,
+    float       orbitRadius,
+    float       patrolReturnDistance,
+    bool        currentlyReturning) noexcept
+  {
+    if (!(patrolReturnDistance > 0.0f) || !std::isfinite(patrolReturnDistance)) {
+      return false;
+    }
+    const float dist = Distance(projectilePosition, returnAnchor);
+    if (!std::isfinite(dist)) {
+      return false;
+    }
+    if (!currentlyReturning) {
+      return dist >= patrolReturnDistance;
+    }
+    const float safeOrbit =
+      (std::isfinite(orbitRadius) && orbitRadius > 0.0f) ? orbitRadius : kDefaultPatrolOrbitRadius;
+    const float releaseDist = std::min(patrolReturnDistance * 0.65f, std::max(safeOrbit * 0.85f, 160.0f));
+    return dist > releaseDist;
   }
 
   [[nodiscard]] inline constexpr bool ShouldSuppressCollision(
@@ -330,6 +370,7 @@ export namespace Firebird::Flight
     float guardianOrbitRadius{ kDefaultGuardianOrbitRadius };
     float patrolOutdoorHeight{ kDefaultPatrolOutdoorHeight };
     float patrolIndoorHeight{ kDefaultPatrolIndoorHeight };
+    float patrolReturnDistance{ kDefaultPatrolReturnDistance };
     bool  ignoreCollisionUntilImpact{ false };
     float collisionEnableDistance{ kDefaultCollisionEnableDistance };
     PlayerFlightMode playerFlightMode{ PlayerFlightMode::Timed };

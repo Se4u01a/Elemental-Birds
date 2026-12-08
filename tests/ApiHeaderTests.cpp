@@ -176,6 +176,7 @@ namespace
       .GuardianOrbitRadius(320.0f)
       .PatrolOutdoorHeight(410.0f)
       .PatrolIndoorHeight(125.0f)
+      .PatrolReturnDistance(1550.0f)
       .IgnoreCollisionUntilImpact(true, 115.0f)
       .Avoidance(true, true, false)
       .GroundSkim(90.0f, 220.0f)
@@ -195,6 +196,7 @@ namespace
             g_mock.lastProfileJson.find("\"guardianOrbitRadius\": 320.0") != std::string::npos &&
             g_mock.lastProfileJson.find("\"patrolOutdoorHeight\": 410.0") != std::string::npos &&
             g_mock.lastProfileJson.find("\"patrolIndoorHeight\": 125.0") != std::string::npos &&
+            g_mock.lastProfileJson.find("\"patrolReturnDistance\": 1550.0") != std::string::npos &&
             g_mock.lastProfileJson.find("\"ignoreCollisionUntilImpact\": true") != std::string::npos &&
             g_mock.lastProfileJson.find("\"collisionEnableDistance\": 115.0") != std::string::npos &&
             g_mock.lastProfileJson.find("\"havokEnabled\": false") != std::string::npos,

@@ -862,6 +862,7 @@ namespace
         "guardianOrbitRadius": 310.0,
         "patrolOutdoorHeight": 420.0,
         "patrolIndoorHeight": 130.0,
+        "patrolReturnDistance": 1450.0,
         "ignoreCollisionUntilImpact": true,
         "collisionEnableDistance": 110.0
       },
@@ -896,6 +897,7 @@ namespace
     const auto& f = bundle->projectiles[0].flight;
     Check(Near(f.patrolOrbitRadius, 650.0f) && Near(f.guardianOrbitRadius, 310.0f) &&
             Near(f.patrolOutdoorHeight, 420.0f) && Near(f.patrolIndoorHeight, 130.0f) &&
+            Near(f.patrolReturnDistance, 1450.0f) &&
             f.ignoreCollisionUntilImpact && Near(f.collisionEnableDistance, 110.0f),
       "flight orbit and collision fields match JSON values");
     Check(bundle->projectiles[0].avoidance.enabled &&
@@ -917,6 +919,7 @@ namespace
       const auto& rf = (*reparsed)[0].flight;
       Check(Near(rf.patrolOrbitRadius, 650.0f) && Near(rf.guardianOrbitRadius, 310.0f) &&
               Near(rf.patrolOutdoorHeight, 420.0f) && Near(rf.patrolIndoorHeight, 130.0f) &&
+              Near(rf.patrolReturnDistance, 1450.0f) &&
               rf.ignoreCollisionUntilImpact && Near(rf.collisionEnableDistance, 110.0f),
         "serialization round-trip preserves all orbit and collision suppression settings");
       Check(!(*reparsed)[0].avoidance.havokEnabled && (*reparsed)[0].avoidance.navmeshEnabled,
@@ -928,6 +931,8 @@ namespace
       "rejects patrolOrbitRadius below 80");
     Check(!Cfg::ParseSingleProfileJson(R"({"flight":{"patrolOutdoorHeight":-5.0}})").has_value(),
       "rejects negative patrolOutdoorHeight");
+    Check(!Cfg::ParseSingleProfileJson(R"({"flight":{"patrolReturnDistance":-10.0}})").has_value(),
+      "rejects negative patrolReturnDistance");
     Check(!Cfg::ParseSingleProfileJson(R"({"flight":{"collisionEnableDistance":10.0}})").has_value(),
       "rejects collisionEnableDistance below 30");
     Check(!Cfg::ParseSingleProfileJson(R"({"flight":{"ignoreCollisionUntilImpact":"yes"}})").has_value(),

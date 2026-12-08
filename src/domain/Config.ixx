@@ -515,6 +515,8 @@ export namespace Firebird::Config
         if (!outdoorHeight) return std::unexpected(outdoorHeight.error());
         auto indoorHeight = ReadFloat(*flightObj, "patrolIndoorHeight", profile.flight.patrolIndoorHeight, 0.0f, 1500.0f);
         if (!indoorHeight) return std::unexpected(indoorHeight.error());
+        auto returnDist = ReadFloat(*flightObj, "patrolReturnDistance", profile.flight.patrolReturnDistance, 0.0f, 15000.0f);
+        if (!returnDist) return std::unexpected(returnDist.error());
         auto ignoreCollision = ReadBool(*flightObj, "ignoreCollisionUntilImpact", profile.flight.ignoreCollisionUntilImpact);
         if (!ignoreCollision) return std::unexpected(ignoreCollision.error());
         auto collisionDist = ReadFloat(*flightObj, "collisionEnableDistance", profile.flight.collisionEnableDistance, 30.0f, 1000.0f);
@@ -550,6 +552,7 @@ export namespace Firebird::Config
         profile.flight.guardianOrbitRadius = *guardianRadius;
         profile.flight.patrolOutdoorHeight = *outdoorHeight;
         profile.flight.patrolIndoorHeight = *indoorHeight;
+        profile.flight.patrolReturnDistance = *returnDist;
         profile.flight.ignoreCollisionUntilImpact = *ignoreCollision;
         profile.flight.collisionEnableDistance = *collisionDist;
       }
@@ -924,6 +927,7 @@ export namespace Firebird::Config
       out += ind4 + "\"guardianOrbitRadius\": " + Json::FormatFloat(p.flight.guardianOrbitRadius) + ",\n";
       out += ind4 + "\"patrolOutdoorHeight\": " + Json::FormatFloat(p.flight.patrolOutdoorHeight) + ",\n";
       out += ind4 + "\"patrolIndoorHeight\": " + Json::FormatFloat(p.flight.patrolIndoorHeight) + ",\n";
+      out += ind4 + "\"patrolReturnDistance\": " + Json::FormatFloat(p.flight.patrolReturnDistance) + ",\n";
       out += ind4 + "\"ignoreCollisionUntilImpact\": " + (p.flight.ignoreCollisionUntilImpact ? "true" : "false") + ",\n";
       out += ind4 + "\"collisionEnableDistance\": " + Json::FormatFloat(p.flight.collisionEnableDistance) + "\n";
       out += ind2 + "},\n";
