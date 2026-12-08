@@ -495,7 +495,7 @@ export namespace Firebird::PluginApi
     inline const FirebirdApiV1 g_table{
       .structSize = sizeof(FirebirdApiV1),
       .apiVersion = FIREBIRD_API_VERSION,
-      .pluginVersion = "0.1.0",
+      .pluginVersion = "0.2.0",
       .RegisterProfileJson = &RegisterProfileJson,
       .PatchProfileJson = &PatchProfileJson,
       .UnregisterProfile = &UnregisterProfile,

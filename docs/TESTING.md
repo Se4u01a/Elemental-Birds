@@ -47,7 +47,7 @@ powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 build -Diagnostics
 # Деплой в MO2 (включая 3 hawk NIF, EmberDrake NIF и scripts/source/FirebirdAPI.psc)
 powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 deploy
 
-# Сборка релизного архива (dist/Firebird-0.1.0-Release.zip)
+# Сборка релизного архива (dist/Firebird-0.2.0-Release.zip)
 powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 package
 ```
 

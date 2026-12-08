@@ -270,7 +270,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
     return false;
   }
 
-  logger::info("Firebird 0.1.0 loading");
+  logger::info("Firebird 0.2.0 loading");
   SKSE::Init(a_skse, { .log = false, .trampoline = true, .trampolineSize = 256 });
 
   plugin = std::make_unique<PluginState>();
@@ -297,6 +297,6 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
   serialization->SetUniqueID(0x46425244);  // FBRD; transient runtime state is never written to saves.
   serialization->SetRevertCallback(OnRevert);
 
-  logger::info("Firebird 0.1.0 initialized; awaiting DataLoaded/InputLoaded");
+  logger::info("Firebird 0.2.0 initialized; awaiting DataLoaded/InputLoaded");
   return true;
 }

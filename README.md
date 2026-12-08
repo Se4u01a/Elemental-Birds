@@ -29,7 +29,7 @@ Firebird предоставляет открытый ABI-стабильный AP
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 deploy
    ```
-   (или установите собранный архив `dist/Firebird-0.1.0-Release.zip`, создаваемый командой `.\tools\Dev.ps1 package`).
+   (или установите собранный архив `dist/Firebird-0.2.0-Release.zip`, создаваемый командой `.\tools\Dev.ps1 package`).
 2. Активируйте мод `Firebird` и ESL-плагин `FirebirdSpell.esp` в Mod Organizer 2 (при уже открытом MO2 нажмите `F5`).
 3. В игре откройте консоль (`~`) и добавьте нужное заклинание:
    ```text

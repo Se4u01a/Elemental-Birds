@@ -118,7 +118,7 @@ namespace
     FirebirdApiV1 api{};
     api.structSize = sizeof(FirebirdApiV1);
     api.apiVersion = FIREBIRD_API_VERSION;
-    api.pluginVersion = "0.1.0";
+    api.pluginVersion = "0.2.0";
     api.RegisterProfileJson = &MockRegisterProfileJson;
     api.PatchProfileJson = &MockPatchProfileJson;
     api.RegisterGuardian = &MockRegisterGuardian;

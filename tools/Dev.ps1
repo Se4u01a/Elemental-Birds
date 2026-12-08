@@ -167,13 +167,37 @@ function Run-Package {
 
     $pluginsDir = Join-Path $stage "SKSE\Plugins"
     $jsonDir = Join-Path $pluginsDir "Firebird"
-    $null = New-Item -ItemType Directory -Force -Path $pluginsDir, $jsonDir
+    $scriptsDir = Join-Path $stage "Scripts"
+    $scriptsSrcDir = Join-Path $scriptsDir "Source"
+    $sdkIncludeDir = Join-Path $stage "SDK\include\Firebird"
+    $sdkRootDir = Join-Path $stage "SDK"
+    $null = New-Item -ItemType Directory -Force -Path $pluginsDir, $jsonDir, $scriptsSrcDir, $sdkIncludeDir
 
     Copy-Item -LiteralPath $dll -Destination $pluginsDir -Force
     Copy-Item -LiteralPath (Join-Path $ProjectRoot "config\Firebird.ini") -Destination $pluginsDir -Force
     Get-ChildItem -LiteralPath (Join-Path $ProjectRoot "config\Firebird") -Filter "*.json" -File | ForEach-Object {
         Copy-Item -LiteralPath $_.FullName -Destination $jsonDir -Force
     }
+
+    $psc = Join-Path $ProjectRoot "scripts\source\FirebirdAPI.psc"
+    if (Test-Path -LiteralPath $psc) {
+        Copy-Item -LiteralPath $psc -Destination $scriptsSrcDir -Force
+        $papyrusc = "D:\Games\SkyrimTools\scripts\papyrus\papyrusc.py"
+        if (Test-Path -LiteralPath $papyrusc) {
+            Invoke-Step "Compiling FirebirdAPI.psc to PEX" {
+                python $papyrusc compile $psc -o $scriptsDir
+            }
+        }
+    }
+
+    Get-ChildItem -LiteralPath (Join-Path $ProjectRoot "include\Firebird") -File | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination $sdkIncludeDir -Force
+    }
+    $devApiDoc = Join-Path $ProjectRoot "docs\DEVELOPER_API.md"
+    if (Test-Path -LiteralPath $devApiDoc) {
+        Copy-Item -LiteralPath $devApiDoc -Destination $sdkRootDir -Force
+    }
+
     Copy-Item -LiteralPath (Join-Path $ProjectRoot "README.md") -Destination $stage -Force
 
     $esp = Join-Path $ProjectRoot "content\FirebirdSpell.esp"

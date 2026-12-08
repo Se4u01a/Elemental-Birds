@@ -21,7 +21,7 @@ option_end()
 includes(get_config("commonlib"))
 
 set_project("Firebird")
-set_version("0.1.0")
+set_version("0.2.0")
 set_config("skyrim_se", true)
 set_config("skyrim_ae", true)
 set_config("skyrim_vr", true)
