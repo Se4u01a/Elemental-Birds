@@ -20,6 +20,19 @@
   - Экспорт `Firebird_GetApiV1` подтверждён в таблице экспортов `Firebird.dll`, а `scripts/source/FirebirdAPI.psc` проходит проверку `papyrusc.py --check`.
   - Игровая проверка патчей, Papyrus и SKSE Messaging зафиксирована в `TEST-36`.
 
+### 9.2. Настраиваемая орбита над игроком, подавление коллизий до момента попадания и гарантия `ActorCause` для `Hazard`
+
+- **Статус:** реализация, автотесты, инварианты и документация `DONE`. Игровая проверка отслеживается в `TEST-37`.
+- **Цель:** вынести радиус и высоту кружения над игроком (улица/помещение) в JSON, SKSE Menu Framework и C++ Builder SDK; добавить опциональное подавление столкновений снаряда до непосредственного сближения с целью (чтобы птицы не взрывались о стены/деревья/землю во время патруля и подлёта); гарантировать установку `ActorCause` для запущенных снарядов и `RE::Hazard`, если движок не назначил его сам.
+- **Изменения:**
+  - Чистый домен (`src/domain/`): в `FlightMath.ixx` добавлены поля `patrolOrbitRadius` (`1000.0`, `[80..5000]`), `guardianOrbitRadius` (`450.0`, `[80..5000]`), `patrolOutdoorHeight` (`560.0`, `[0..3000]`), `patrolIndoorHeight` (`160.0`, `[0..1500]`), `ignoreCollisionUntilImpact` (`false`), `collisionEnableDistance` (`140.0`, `[30..1000]`) и чистая функция `ShouldSuppressCollision`; в `Guardian.ixx` добавлены границы `kMinOrbitRadius`/`kMaxOrbitRadius`/`kMinWaitingSpeed`/`kMaxWaitingSpeed`; в `ProjectileModes.ixx` снимок расширен lock-free флагом `ignoreCollisions` (`ProjectileModeView`); в `Config.ixx` добавлены разбор/валидация/сериализация 6 полей `flight` и 4 опциональных переопределений в `guardians[]` (`orbitRadius`, `waitingSpeed`, `outdoorHeight`, `indoorHeight`).
+  - Рантайм SKSE (`src/`): в `ProjectileHooks.ixx` установлен vtable-хук `MissileProjectile::HandleHits` (SE/AE `0xBE`, VR `0xBF`, возвращает `true` при `ignoreCollisions`), добавлен хелпер `EnsureActorCause` (наследование `preferredSource -> caster -> RE::malloc<RE::ActorCause>` с `actorCauseID = -1`) и страховочный vtable-хук `Hazard::Initialize` (SE/AE `0xA2`, VR `0xA3`, выставляет `ActorCause` от `ownerActor`, если он пуст); в `ProjectileRuntime.ixx` проброшены параметры орбиты, расчёт `suppressCollisions` и вызовы `EnsureActorCause` при `FlushFireTrail`, `LaunchGuardian`, `LaunchGuided` и `TryTrack`; в `SettingsMenu.ixx` добавлена секция «Кружение над игроком и коллизии» / «Orbit Around Player & Collisions» в `Firebird / Spells`; в `include/Firebird/FirebirdBuilder.hpp` добавлены fluent-сеттеры `ProfileBuilder`.
+  - Тесты: `TestConfigurablePatrolOrbitAndCollisionSuppression` (`FlightMathTests`), `TestOrbitAndCollisionConfigRoundTrip` (`ConfigTests`) и расширение `TestProfileBuilder` (`ApiHeaderTests`).
+- **Критерии приёмки:**
+  - Обратная совместимость: при отсутствии новых полей в JSON используются прежние значения по умолчанию (`1000` / `450` / `560` / `160` / `false` / `140`).
+  - Полный `.\tools\Dev.ps1 check` проходит с кодом 0 (инварианты, 5 наборов C++ unit-тестов, `Firebird.ValidateProfile`, `SpellFactoryTests.py`, `Firebird.dll` с `/W4 /WX`, `compile_commands.json`).
+  - Игровая проверка кружения, подавления коллизий до момента взрыва и `ActorCause` у `Hazard` зафиксирована в `TEST-37`.
+
 ---
 
 ## Этап 8 — Фабрика управляемых заклинаний и независимый SKSE-плагин

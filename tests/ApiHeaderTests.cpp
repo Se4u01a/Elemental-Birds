@@ -172,6 +172,11 @@ namespace
       .Speed(750.0f)
       .SearchRadius(2400.0f)
       .PlayerFlightMode(FirebirdPlayerFlightMode_Patrol)
+      .PatrolOrbitRadius(620.0f)
+      .GuardianOrbitRadius(320.0f)
+      .PatrolOutdoorHeight(410.0f)
+      .PatrolIndoorHeight(125.0f)
+      .IgnoreCollisionUntilImpact(true, 115.0f)
       .Avoidance(true, true)
       .GroundSkim(90.0f, 220.0f)
       .FireTrail("FirebirdSpell.esp|0x810", 140.0f, 0)
@@ -186,6 +191,13 @@ namespace
       "ProfileBuilder serializes turnRateDegPerSec");
     Check(g_mock.lastProfileJson.find("\"playerFlightMode\": \"Patrol\"") != std::string::npos,
       "ProfileBuilder serializes playerFlightMode");
+    Check(g_mock.lastProfileJson.find("\"patrolOrbitRadius\": 620.0") != std::string::npos &&
+            g_mock.lastProfileJson.find("\"guardianOrbitRadius\": 320.0") != std::string::npos &&
+            g_mock.lastProfileJson.find("\"patrolOutdoorHeight\": 410.0") != std::string::npos &&
+            g_mock.lastProfileJson.find("\"patrolIndoorHeight\": 125.0") != std::string::npos &&
+            g_mock.lastProfileJson.find("\"ignoreCollisionUntilImpact\": true") != std::string::npos &&
+            g_mock.lastProfileJson.find("\"collisionEnableDistance\": 115.0") != std::string::npos,
+      "ProfileBuilder serializes orbit radius/height and pre-impact collision suppression");
     Check(g_mock.lastProfileJson.find("\"nodeAnimations\"") != std::string::npos,
       "ProfileBuilder serializes nodeAnimations");
 

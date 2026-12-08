@@ -48,6 +48,13 @@ export namespace Firebird::Flight
   {
     std::uint32_t formId{};
     float         gravityScale{ 1.0f };
+    bool          ignoreCollisions{ false };
+  };
+
+  struct ProjectileModeView
+  {
+    float gravityScale{ 1.0f };
+    bool  ignoreCollisions{ false };
   };
 
   // One main-thread writer. Worker hooks get a coherent value or use the engine default.
@@ -62,12 +69,13 @@ export namespace Firebird::Flight
         const auto& entry = entries[i];
         const auto packed = (std::uint64_t{ entry.formId } << 32) | std::bit_cast<std::uint32_t>(entry.gravityScale);
         slots_[i].store(packed);
+        flags_[i].store(entry.ignoreCollisions ? kFlagIgnoreCollisions : 0u);
       }
       count_.store(static_cast<std::uint32_t>(count));
       revision_.fetch_add(1);
     }
 
-    [[nodiscard]] std::optional<float> FindGravityScale(std::uint32_t formId) const noexcept
+    [[nodiscard]] std::optional<ProjectileModeView> FindMode(std::uint32_t formId) const noexcept
     {
       const auto revision = revision_.load();
       if (formId == 0 || (revision & 1u) != 0) {
@@ -76,18 +84,36 @@ export namespace Firebird::Flight
       const auto count = count_.load();
       for (std::uint32_t i = 0; i < count; ++i) {
         const auto packed = slots_[i].load();
-        if (static_cast<std::uint32_t>(packed >> 32) == formId && revision_.load() == revision) {
-          return std::bit_cast<float>(static_cast<std::uint32_t>(packed));
+        if (static_cast<std::uint32_t>(packed >> 32) == formId) {
+          const auto flags = flags_[i].load();
+          if (revision_.load() == revision) {
+            return ProjectileModeView{
+              .gravityScale = std::bit_cast<float>(static_cast<std::uint32_t>(packed)),
+              .ignoreCollisions = (flags & kFlagIgnoreCollisions) != 0u
+            };
+          }
+          return std::nullopt;
         }
       }
       return std::nullopt;
     }
 
+    [[nodiscard]] std::optional<float> FindGravityScale(std::uint32_t formId) const noexcept
+    {
+      if (const auto mode = FindMode(formId)) {
+        return mode->gravityScale;
+      }
+      return std::nullopt;
+    }
+
   private:
+    static constexpr std::uint32_t kFlagIgnoreCollisions = 1u << 0;
+
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
     static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
 
     std::array<std::atomic<std::uint64_t>, kMaxActiveBirds> slots_{};
+    std::array<std::atomic<std::uint32_t>, kMaxActiveBirds> flags_{};
     std::atomic<std::uint64_t> revision_{ 0 };
     std::atomic<std::uint32_t> count_{ 0 };
   };

@@ -106,6 +106,16 @@ namespace Firebird::SDK
     ProfileBuilder& MeleeEngageDistance(float units) { meleeEngageDistance_ = units; return *this; }
     ProfileBuilder& MeleeTurnMultiplier(float mult) { meleeTurnMultiplier_ = mult; return *this; }
     ProfileBuilder& MeleeMinSpeed(float unitsPerSec) { meleeMinSpeed_ = unitsPerSec; return *this; }
+    ProfileBuilder& PatrolOrbitRadius(float units) { patrolOrbitRadius_ = units; return *this; }
+    ProfileBuilder& GuardianOrbitRadius(float units) { guardianOrbitRadius_ = units; return *this; }
+    ProfileBuilder& PatrolOutdoorHeight(float units) { patrolOutdoorHeight_ = units; return *this; }
+    ProfileBuilder& PatrolIndoorHeight(float units) { patrolIndoorHeight_ = units; return *this; }
+    ProfileBuilder& IgnoreCollisionUntilImpact(bool enabled, float enableDistance = 140.0f)
+    {
+      ignoreCollisionUntilImpact_ = enabled;
+      collisionEnableDistance_ = enableDistance;
+      return *this;
+    }
 
     ProfileBuilder& PlayerFlightMode(FirebirdPlayerFlightMode mode)
     {
@@ -227,6 +237,12 @@ namespace Firebird::SDK
       if (meleeEngageDistance_) detail::AppendField(flight, flightFirst, "meleeEngageDistance", detail::FormatNum(*meleeEngageDistance_));
       if (meleeTurnMultiplier_) detail::AppendField(flight, flightFirst, "meleeTurnMultiplier", detail::FormatNum(*meleeTurnMultiplier_));
       if (meleeMinSpeed_) detail::AppendField(flight, flightFirst, "meleeMinSpeed", detail::FormatNum(*meleeMinSpeed_));
+      if (patrolOrbitRadius_) detail::AppendField(flight, flightFirst, "patrolOrbitRadius", detail::FormatNum(*patrolOrbitRadius_));
+      if (guardianOrbitRadius_) detail::AppendField(flight, flightFirst, "guardianOrbitRadius", detail::FormatNum(*guardianOrbitRadius_));
+      if (patrolOutdoorHeight_) detail::AppendField(flight, flightFirst, "patrolOutdoorHeight", detail::FormatNum(*patrolOutdoorHeight_));
+      if (patrolIndoorHeight_) detail::AppendField(flight, flightFirst, "patrolIndoorHeight", detail::FormatNum(*patrolIndoorHeight_));
+      if (ignoreCollisionUntilImpact_) detail::AppendField(flight, flightFirst, "ignoreCollisionUntilImpact", *ignoreCollisionUntilImpact_ ? "true" : "false");
+      if (collisionEnableDistance_) detail::AppendField(flight, flightFirst, "collisionEnableDistance", detail::FormatNum(*collisionEnableDistance_));
       flight += "}";
       if (!flightFirst) {
         detail::AppendField(out, rootFirst, "flight", flight);
@@ -359,6 +375,12 @@ namespace Firebird::SDK
     std::optional<float>                meleeEngageDistance_;
     std::optional<float>                meleeTurnMultiplier_;
     std::optional<float>                meleeMinSpeed_;
+    std::optional<float>                patrolOrbitRadius_;
+    std::optional<float>                guardianOrbitRadius_;
+    std::optional<float>                patrolOutdoorHeight_;
+    std::optional<float>                patrolIndoorHeight_;
+    std::optional<bool>                 ignoreCollisionUntilImpact_;
+    std::optional<float>                collisionEnableDistance_;
     std::optional<bool>                 fireTrailEnabled_;
     std::optional<std::string>          fireTrailSpell_;
     std::optional<float>                fireTrailStep_;

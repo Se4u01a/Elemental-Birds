@@ -207,6 +207,11 @@ void RegisterCustomProjectileBehavior(const FirebirdApiV1* api, std::uint32_t pr
     .Speed(1350.0f)
     .MeleeEngageDistance(280.0f)
     .MeleeTurnMultiplier(1.75f)
+    .PatrolOrbitRadius(900.0f)
+    .GuardianOrbitRadius(420.0f)
+    .PatrolOutdoorHeight(520.0f)
+    .PatrolIndoorHeight(150.0f)
+    .IgnoreCollisionUntilImpact(/*enabled=*/true, /*enableDistance=*/140.0f)
     .Avoidance(/*enabled=*/true, /*navmeshEnabled=*/true)
     .GroundSkim(/*minClearance=*/100.0f, /*diveDistance=*/260.0f)
     .FireTrail("FirebirdSpell.esp|0x000810", /*stepDistance=*/140.0f, /*maxDrops=*/0u)
@@ -513,7 +518,13 @@ EndFunction
         "searchRadius": 3000.0,
         "turnRateDegPerSec": 140.0,
         "accelerateToSpeed": 1350.0,
-        "playerFlightMode": "Patrol"
+        "playerFlightMode": "Patrol",
+        "patrolOrbitRadius": 1000.0,
+        "guardianOrbitRadius": 450.0,
+        "patrolOutdoorHeight": 560.0,
+        "patrolIndoorHeight": 160.0,
+        "ignoreCollisionUntilImpact": false,
+        "collisionEnableDistance": 140.0
       },
       "avoidance": {
         "enabled": true,
@@ -554,11 +565,30 @@ EndFunction
       "guardianProjectile": null,
       "quotaGlobal": null,
       "spawnInterval": 2.5,
-      "enemyRadius": 1600.0
+      "enemyRadius": 1600.0,
+      "orbitRadius": 380.0,
+      "waitingSpeed": 620.0,
+      "outdoorHeight": 420.0,
+      "indoorHeight": 140.0
     }
   ]
 }
 ```
+
+#### Параметры кружения над игроком и подавления коллизий в `flight` и `guardians[]`
+
+| Поле | Раздел | По умолчанию | Диапазон | Назначение |
+|---|---|---|---|---|
+| `patrolOrbitRadius` | `flight` | `1000.0` | `[80.0, 5000.0]` | Радиус кружения патрульной птицы вокруг игрока (игровые единицы) |
+| `guardianOrbitRadius` | `flight` | `450.0` | `[80.0, 5000.0]` | Базовый радиус кружения стража вокруг заклинателя |
+| `patrolOutdoorHeight` | `flight` | `560.0` | `[0.0, 3000.0]` | Высота орбиты над игроком на открытом воздухе |
+| `patrolIndoorHeight` | `flight` | `160.0` | `[0.0, 1500.0]` | Высота орбиты над игроком в помещении |
+| `ignoreCollisionUntilImpact` | `flight` | `false` | `bool` | Подавлять столкновения снаряда до непосредственного сближения с захваченной целью |
+| `collisionEnableDistance` | `flight` | `140.0` | `[30.0, 1000.0]` | Дистанция до цели, на которой коллизии снова включаются для взрыва/попадания |
+| `orbitRadius` | `guardians[]` | `null` (из `flight`) | `[80.0, 5000.0]` | Опциональный радиус кружения для конкретного стража |
+| `waitingSpeed` | `guardians[]` | `null` (`650.0`) | `[100.0, 5000.0]` | Опциональная скорость ожидания стража на орбите |
+| `outdoorHeight` | `guardians[]` | `null` (из `flight`) | `[0.0, 3000.0]` | Опциональная высота кружения стража на улице |
+| `indoorHeight` | `guardians[]` | `null` (из `flight`) | `[0.0, 1500.0]` | Опциональная высота кружения стража в помещении |
 
 ### 7.2. Декларативные обратимые патчи форм (`Data/SKSE/Plugins/Firebird/patches/*.json`)
 

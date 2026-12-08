@@ -192,6 +192,9 @@ export namespace Firebird
       if (!launched) {
         return GuidedLaunchStatus::LaunchFailed;
       }
+      if (const auto launchedProj = launched.get()) {
+        ProjectileHooks::EnsureActorCause(*launchedProj, nullptr, caster);
+      }
 
       PendingGuidedLaunch pending{};
       pending.projectile = launched;
@@ -241,12 +244,19 @@ export namespace Firebird
       RE::ProjectileHandle launched;
       RE::Projectile::Launch(&launched, launch);
       if (launched) {
+        if (const auto launchedProj = launched.get()) {
+          ProjectileHooks::EnsureActorCause(*launchedProj, nullptr, caster);
+        }
         pendingGuardians_.push_back({
           launched,
           caster.GetHandle(),
           binding.effect->GetFormID(),
           base->GetFormID(),
-          binding.enemyRadius
+          binding.enemyRadius,
+          binding.orbitRadius,
+          binding.waitingSpeed,
+          binding.outdoorHeight,
+          binding.indoorHeight
         });
       }
     }
@@ -294,7 +304,11 @@ export namespace Firebird
       std::size_t count = 0;
       for (const auto& [_, bird] : birds_) {
         if (const auto* profile = settings_.FindProfile(bird.projectileBaseId)) {
-          entries[count++] = { bird.projectileFormId, profile->config.flight.gravityScale };
+          entries[count++] = {
+            bird.projectileFormId,
+            profile->config.flight.gravityScale,
+            bird.suppressCollisions
+          };
         }
       }
       return entries.first(count);
@@ -420,12 +434,31 @@ export namespace Firebird
       }
       if (patrolling) {
         const auto playerPos = caster->GetPosition();
+        const float orbitRadius = guardian
+          ? bird.guardianOrbitRadius.value_or(flightCfg.guardianOrbitRadius)
+          : flightCfg.patrolOrbitRadius;
+        const float outdoorHeight = guardian
+          ? bird.guardianOutdoorHeight.value_or(flightCfg.patrolOutdoorHeight)
+          : flightCfg.patrolOutdoorHeight;
+        const float indoorHeight = guardian
+          ? bird.guardianIndoorHeight.value_or(flightCfg.patrolIndoorHeight)
+          : flightCfg.patrolIndoorHeight;
         bird.patrolPoint = Flight::ComputePlayerPatrolPoint(
-          currentPos, { playerPos.x, playerPos.y, playerPos.z }, IsOutdoors(*caster),
-          guardian ? Guardian::kOrbitRadius : 1000.0f);
+          currentPos,
+          { playerPos.x, playerPos.y, playerPos.z },
+          IsOutdoors(*caster),
+          orbitRadius,
+          outdoorHeight,
+          indoorHeight);
       } else {
         bird.patrolPoint.reset();
       }
+
+      bird.suppressCollisions = Flight::ShouldSuppressCollision(
+        flightCfg.ignoreCollisionUntilImpact,
+        hasLockedTarget,
+        trueTargetDist,
+        flightCfg.collisionEnableDistance);
 
       std::optional<Flight::Vec3> steerAimPoint = aimPoint ? aimPoint : bird.patrolPoint;
       bool allowSteerInLaunch = false;
@@ -460,7 +493,7 @@ export namespace Firebird
         stepFlightCfg.accelerateToSpeed = *bird.overrideSpeed;
       }
       if (guardian && patrolling) {
-        stepFlightCfg.accelerateToSpeed = Guardian::kWaitingSpeed;
+        stepFlightCfg.accelerateToSpeed = bird.guardianWaitingSpeed.value_or(Guardian::kWaitingSpeed);
       }
       if (bird.avoidingObstacle && profile->config.avoidance.enabled) {
         stepFlightCfg.turnRateDegPerSec *= profile->config.avoidance.avoidanceTurnBoost;
@@ -561,6 +594,9 @@ export namespace Firebird
         launchData.parentCell = cell;
         RE::ProjectileHandle launched{};
         RE::Projectile::Launch(&launched, launchData);
+        if (const auto dropped = launched.get()) {
+          ProjectileHooks::EnsureActorCause(*dropped, projectile.get(), *shooter);
+        }
 #ifdef FIREBIRD_DIAGNOSTICS
         logger::debug(
           "Firebird: fireTrail drop {} spell={:08X} cell={:08X} at ({:.1f}, {:.1f}, {:.1f})",
@@ -881,6 +917,10 @@ export namespace Firebird
       RE::FormID           effect{};
       RE::FormID           profile{};
       float                enemyRadius{ Guardian::kEnemyRadius };
+      std::optional<float> orbitRadius{};
+      std::optional<float> waitingSpeed{};
+      std::optional<float> outdoorHeight{};
+      std::optional<float> indoorHeight{};
     };
 
     struct PendingGuidedLaunch
@@ -904,6 +944,10 @@ export namespace Firebird
       RE::FormID                              guardianEffect{};
       RE::FormID                              lastNotifiedTargetId{};
       float                                   guardianEnemyRadius{ Guardian::kEnemyRadius };
+      std::optional<float>                    guardianOrbitRadius{};
+      std::optional<float>                    guardianWaitingSpeed{};
+      std::optional<float>                    guardianOutdoorHeight{};
+      std::optional<float>                    guardianIndoorHeight{};
       std::optional<float>                    overrideTurnRateDegPerSec{};
       std::optional<float>                    overrideSpeed{};
       std::optional<Flight::PlayerFlightMode> overrideFlightMode{};
@@ -925,6 +969,7 @@ export namespace Firebird
       bool                                    skyCast{ false };
       bool                                    huntingForPlayer{ false };
       bool                                    hasBirdSlot{ false };
+      bool                                    suppressCollisions{ false };
     };
 
     static FirebirdFinishReason MapFinishReason(Flight::FinishReason reason) noexcept
@@ -1338,6 +1383,15 @@ export namespace Firebird
       bird.projectileBaseId = profileId;
       bird.guardianEffect = guardian ? pending->effect : 0;
       bird.guardianEnemyRadius = guardian ? pending->enemyRadius : Guardian::kEnemyRadius;
+      if (guardian) {
+        bird.guardianOrbitRadius = pending->orbitRadius;
+        bird.guardianWaitingSpeed = pending->waitingSpeed;
+        bird.guardianOutdoorHeight = pending->outdoorHeight;
+        bird.guardianIndoorHeight = pending->indoorHeight;
+      }
+      if (caster) {
+        ProjectileHooks::EnsureActorCause(*projectile, nullptr, *caster);
+      }
       if (hasGuidedLaunch) {
         bird.overrideTurnRateDegPerSec = guidedIt->overrideTurnRateDegPerSec;
         bird.overrideSpeed = guidedIt->overrideSpeed;
@@ -1378,8 +1432,9 @@ export namespace Firebird
         }
       }
 
-      const auto initialMotion = guardian && initialVel.Length() > Guardian::kWaitingSpeed
-        ? launchFwd * Guardian::kWaitingSpeed : initialVel;
+      const float guardianWaitSpeed = bird.guardianWaitingSpeed.value_or(Guardian::kWaitingSpeed);
+      const auto initialMotion = guardian && initialVel.Length() > guardianWaitSpeed
+        ? launchFwd * guardianWaitSpeed : initialVel;
       const auto init = bird.controller.Initialize(initialMotion, initParams);
       if (init.Finished()) {
         if (hasGuidedLaunch) {
@@ -1403,6 +1458,15 @@ export namespace Firebird
       bird.navState.Reset();
       bird.fireTrail.Reset(spawnPos);
       bird.ghostCadence.Reset();
+      std::optional<float> initialTargetDist{};
+      if (const auto target = bird.targetHandle.get()) {
+        initialTargetDist = Flight::Distance(spawnPos, Targeting::ComputeAimPoint(target.get()));
+      }
+      bird.suppressCollisions = Flight::ShouldSuppressCollision(
+        initParams.ignoreCollisionUntilImpact,
+        initialTargetDist.has_value(),
+        initialTargetDist,
+        initParams.collisionEnableDistance);
       ApplyMotion(projectile, init.velocity, init.direction, init.angles);
 
       [[maybe_unused]] const bool isSkyCast = bird.skyCast;

@@ -15,7 +15,11 @@ export namespace Firebird::Guardian
   inline constexpr float kEnemyRadius = 1200.0f;
   inline constexpr float kMaxEnemyRadius = 30000.0f;
   inline constexpr float kOrbitRadius = 450.0f;
+  inline constexpr float kMinOrbitRadius = 80.0f;
+  inline constexpr float kMaxOrbitRadius = 5000.0f;
   inline constexpr float kWaitingSpeed = 450.0f;
+  inline constexpr float kMinWaitingSpeed = 100.0f;
+  inline constexpr float kMaxWaitingSpeed = 5000.0f;
 
   class Cadence
   {

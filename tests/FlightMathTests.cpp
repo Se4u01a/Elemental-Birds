@@ -879,6 +879,59 @@ namespace
     });
     Check(pointBlankMelee.IsBetterThan(farForward), "point-blank melee hostile beats distant forward target");
   }
+
+  void TestConfigurablePatrolOrbitAndCollisionSuppression()
+  {
+    // Custom orbit radius and heights (outdoor and indoor)
+    const F::Vec3 player{ 100.0f, 200.0f, 50.0f };
+    const F::Vec3 bird{ 100.0f, 500.0f, 300.0f };
+
+    const auto outPt = F::ComputePlayerPatrolPoint(bird, player, true, 320.0f, 720.0f, 110.0f);
+    const float outHoriz = std::hypot(outPt.x - player.x, outPt.y - player.y);
+    Check(Near(outHoriz, 320.0f, 0.5f), "outdoor patrol uses custom orbitRadius");
+    Check(Near(outPt.z - player.z, 720.0f, 0.5f), "outdoor patrol uses custom outdoorHeight");
+
+    const auto inPt = F::ComputePlayerPatrolPoint(bird, player, false, 240.0f, 720.0f, 115.0f);
+    const float inHoriz = std::hypot(inPt.x - player.x, inPt.y - player.y);
+    Check(Near(inHoriz, 240.0f, 0.5f), "indoor patrol uses custom orbitRadius");
+    Check(Near(inPt.z - player.z, 115.0f, 0.5f), "indoor patrol uses custom indoorHeight");
+
+    // Pre-impact collision suppression contract
+    Check(!F::ShouldSuppressCollision(false, false, std::nullopt, 140.0f),
+      "collision suppression disabled never suppresses collisions");
+    Check(!F::ShouldSuppressCollision(false, true, 900.0f, 140.0f),
+      "collision suppression disabled allows distant collisions");
+    Check(F::ShouldSuppressCollision(true, false, std::nullopt, 140.0f),
+      "collision suppression enabled suppresses collisions while patrolling without target");
+    Check(F::ShouldSuppressCollision(true, true, 450.0f, 140.0f),
+      "collision suppression enabled suppresses collisions while target is beyond enable distance");
+    Check(!F::ShouldSuppressCollision(true, true, 140.0f, 140.0f),
+      "collision suppression re-enables collisions at exact enable distance boundary");
+    Check(!F::ShouldSuppressCollision(true, true, 65.0f, 140.0f),
+      "collision suppression re-enables collisions inside enable distance before impact");
+
+    // Lock-free ProjectileModeSnapshot publishes ignoreCollisions alongside gravityScale
+    F::ProjectileModeSnapshot snapshot;
+    const F::ProjectileMode modes[] = {
+      { 0xAA01u, 0.0f, true },
+      { 0xAA02u, 0.5f, false }
+    };
+    snapshot.Publish(modes);
+    const auto m1 = snapshot.FindMode(0xAA01u);
+    const auto m2 = snapshot.FindMode(0xAA02u);
+    Check(m1.has_value() && Near(m1->gravityScale, 0.0f) && m1->ignoreCollisions,
+      "ProjectileModeSnapshot publishes ignoreCollisions=true coherently");
+    Check(m2.has_value() && Near(m2->gravityScale, 0.5f) && !m2->ignoreCollisions,
+      "ProjectileModeSnapshot publishes ignoreCollisions=false coherently");
+
+    const F::ProjectileMode updated[] = { { 0xAA01u, 0.0f, false } };
+    snapshot.Publish(updated);
+    const auto m1After = snapshot.FindMode(0xAA01u);
+    Check(m1After.has_value() && !m1After->ignoreCollisions,
+      "ProjectileModeSnapshot reflects collision re-enable before impact");
+    Check(!snapshot.FindMode(0xAA02u).has_value(),
+      "ProjectileModeSnapshot drops entries removed from active set");
+  }
 }
 
 int main()
@@ -907,6 +960,7 @@ int main()
   TestSmoothHomingRampAndLaunchGroundSkim();
   TestProgressiveProximityHomingCannotMiss();
   TestTargetPriorityCombatAndForwardCone();
+  TestConfigurablePatrolOrbitAndCollisionSuppression();
 
   if (failures != 0) {
     std::fprintf(stderr, "FlightMathTests: %d failure(s)\n", failures);

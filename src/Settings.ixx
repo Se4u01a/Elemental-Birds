@@ -57,14 +57,18 @@ export namespace Firebird
 
   struct GuardianBinding
   {
-    RE::EffectSetting* effect{};
-    RE::SpellItem*     attack{};
-    RE::SpellItem*     enhancement{};
-    RE::BGSProjectile* projectile{};
-    RE::TESGlobal*     quotaGlobal{};
-    float              spawnInterval{ Guardian::kSpawnInterval };
-    float              enemyRadius{ Guardian::kEnemyRadius };
-    bool               fromRuntimeApi{ false };
+    RE::EffectSetting*   effect{};
+    RE::SpellItem*       attack{};
+    RE::SpellItem*       enhancement{};
+    RE::BGSProjectile*   projectile{};
+    RE::TESGlobal*       quotaGlobal{};
+    float                spawnInterval{ Guardian::kSpawnInterval };
+    float                enemyRadius{ Guardian::kEnemyRadius };
+    std::optional<float> orbitRadius{};
+    std::optional<float> waitingSpeed{};
+    std::optional<float> outdoorHeight{};
+    std::optional<float> indoorHeight{};
+    bool                 fromRuntimeApi{ false };
   };
 
   using GuardianBindings = std::vector<GuardianBinding>;
@@ -345,6 +349,10 @@ export namespace Firebird
           resolved.quotaGlobal = quotaGlobal;
           resolved.spawnInterval = gCfg.spawnInterval;
           resolved.enemyRadius = gCfg.enemyRadius;
+          resolved.orbitRadius = gCfg.orbitRadius;
+          resolved.waitingSpeed = gCfg.waitingSpeed;
+          resolved.outdoorHeight = gCfg.outdoorHeight;
+          resolved.indoorHeight = gCfg.indoorHeight;
           UpsertGuardian(loadedGuardians, resolved);
         }
       }

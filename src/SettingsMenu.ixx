@@ -382,6 +382,81 @@ export namespace Firebird::SettingsMenu
         5000.0f,
         "%.0f u/s",
         changed);
+
+      g_menu.api.Spacing();
+      g_menu.api.SeparatorText(Loc(ru, "Кружение над игроком и коллизии", "Orbit Around Player & Collisions"));
+
+      DrawSliderFloat(
+        ru,
+        "Радиус кружения патруля (u)##patrolOrbit",
+        "Patrol Orbit Radius (u)##patrolOrbit",
+        "Радиус круга над игроком для обычных птиц в режиме патруля (70 u ~= 1 м).",
+        "Orbit radius above the player for standard Patrol projectiles (70 u ~= 1 m).",
+        cfg.flight.patrolOrbitRadius,
+        80.0f,
+        5000.0f,
+        "%.0f u",
+        changed);
+
+      DrawSliderFloat(
+        ru,
+        "Радиус кружения стража (u)##guardianOrbit",
+        "Guardian Orbit Radius (u)##guardianOrbit",
+        "Радиус круга над заклинателем для птиц-стражей, пока они ждут цель.",
+        "Orbit radius around the caster for Guardian birds while waiting for an enemy.",
+        cfg.flight.guardianOrbitRadius,
+        80.0f,
+        5000.0f,
+        "%.0f u",
+        changed);
+
+      DrawSliderFloat(
+        ru,
+        "Высота кружения на улице (u)##patrolOutdoorH",
+        "Outdoor Orbit Height (u)##patrolOutdoorH",
+        "Высота кружения над ногами игрока на открытой местности.",
+        "Orbit altitude above the player's feet in exterior cells.",
+        cfg.flight.patrolOutdoorHeight,
+        0.0f,
+        3000.0f,
+        "%.0f u",
+        changed);
+
+      DrawSliderFloat(
+        ru,
+        "Высота кружения в помещении (u)##patrolIndoorH",
+        "Indoor Orbit Height (u)##patrolIndoorH",
+        "Высота кружения над ногами игрока в интерьерах и подземельях.",
+        "Orbit altitude above the player's feet in interior cells.",
+        cfg.flight.patrolIndoorHeight,
+        0.0f,
+        1500.0f,
+        "%.0f u",
+        changed);
+
+      if (g_menu.api.Checkbox(
+            Loc(ru, "Отключить коллизии до подлета к цели##ignoreCol", "Disable Collisions Until Near Target##ignoreCol"),
+            &cfg.flight.ignoreCollisionUntilImpact)) {
+        changed = true;
+      }
+      Tooltip(
+        ru,
+        "Птица не взрывается при касании стен, деревьев и земли во время патруля и подлета; коллизии включаются только перед самой целью.",
+        "Prevents premature explosions against walls, trees, and terrain during patrol and approach; re-enables collisions right before impact with the locked target.");
+
+      g_menu.api.BeginDisabled(!cfg.flight.ignoreCollisionUntilImpact);
+      DrawSliderFloat(
+        ru,
+        "Дистанция включения коллизий (u)##colEnableDist",
+        "Collision Enable Distance (u)##colEnableDist",
+        "На этой дистанции до захваченной цели коллизии включаются обратно для штатного попадания и взрыва.",
+        "Distance to the locked target at which collisions are re-enabled for impact and explosion.",
+        cfg.flight.collisionEnableDistance,
+        30.0f,
+        1000.0f,
+        "%.0f u",
+        changed);
+      g_menu.api.EndDisabled();
     }
 
     inline void DrawAvoidance(bool ru, Navigation::AvoidanceParams& a, bool& changed)

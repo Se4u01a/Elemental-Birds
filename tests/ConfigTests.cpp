@@ -848,6 +848,80 @@ namespace
     Check(!drake.wingAnimation.params.enabled && drake.nodeAnimations.size() == 7,
       "Ember Drake uses its dedicated seven-track clip");
   }
+
+  void TestOrbitAndCollisionConfigRoundTrip()
+  {
+    constexpr std::string_view kJson = R"json({
+  "schemaVersion": 2,
+  "projectiles": [
+    {
+      "projectile": "FirebirdSpell.esp|0x000800",
+      "flight": {
+        "playerFlightMode": "Patrol",
+        "patrolOrbitRadius": 650.0,
+        "guardianOrbitRadius": 310.0,
+        "patrolOutdoorHeight": 420.0,
+        "patrolIndoorHeight": 130.0,
+        "ignoreCollisionUntilImpact": true,
+        "collisionEnableDistance": 110.0
+      }
+    }
+  ],
+  "guardians": [
+    {
+      "enhancementEffect": "FirebirdSpell.esp|0x0008A1",
+      "attackSpell": "FirebirdSpell.esp|0x000803",
+      "spawnInterval": 2.5,
+      "enemyRadius": 1500.0,
+      "orbitRadius": 280.0,
+      "waitingSpeed": 520.0,
+      "outdoorHeight": 390.0,
+      "indoorHeight": 120.0
+    }
+  ]
+})json";
+
+    const auto bundle = Cfg::ParseProfileBundleJson(kJson);
+    Check(bundle.has_value(), "parses orbit and collision suppression fields in schema v2 bundle");
+    if (!bundle) {
+      std::fprintf(stderr, "  orbit/collision parse error: %s\n", bundle.error().message.c_str());
+      return;
+    }
+    Check(bundle->projectiles.size() == 1 && bundle->guardians.size() == 1, "bundle has 1 projectile and 1 guardian");
+    const auto& f = bundle->projectiles[0].flight;
+    Check(Near(f.patrolOrbitRadius, 650.0f) && Near(f.guardianOrbitRadius, 310.0f) &&
+            Near(f.patrolOutdoorHeight, 420.0f) && Near(f.patrolIndoorHeight, 130.0f) &&
+            f.ignoreCollisionUntilImpact && Near(f.collisionEnableDistance, 110.0f),
+      "flight orbit and collision fields match JSON values");
+
+    const auto& g = bundle->guardians[0];
+    Check(g.orbitRadius && Near(*g.orbitRadius, 280.0f) &&
+            g.waitingSpeed && Near(*g.waitingSpeed, 520.0f) &&
+            g.outdoorHeight && Near(*g.outdoorHeight, 390.0f) &&
+            g.indoorHeight && Near(*g.indoorHeight, 120.0f),
+      "guardian optional orbit and altitude overrides parse cleanly");
+
+    const std::string serialized = Cfg::SerializeProfilesJson(bundle->projectiles);
+    const auto reparsed = Cfg::ParseProfilesJson(serialized);
+    Check(reparsed.has_value() && reparsed->size() == 1, "serialized orbit/collision profile reparses");
+    if (reparsed && reparsed->size() == 1) {
+      const auto& rf = (*reparsed)[0].flight;
+      Check(Near(rf.patrolOrbitRadius, 650.0f) && Near(rf.guardianOrbitRadius, 310.0f) &&
+              Near(rf.patrolOutdoorHeight, 420.0f) && Near(rf.patrolIndoorHeight, 130.0f) &&
+              rf.ignoreCollisionUntilImpact && Near(rf.collisionEnableDistance, 110.0f),
+        "serialization round-trip preserves all orbit and collision suppression settings");
+    }
+
+    // Reject out-of-range values
+    Check(!Cfg::ParseSingleProfileJson(R"({"flight":{"patrolOrbitRadius":10.0}})").has_value(),
+      "rejects patrolOrbitRadius below 80");
+    Check(!Cfg::ParseSingleProfileJson(R"({"flight":{"patrolOutdoorHeight":-5.0}})").has_value(),
+      "rejects negative patrolOutdoorHeight");
+    Check(!Cfg::ParseSingleProfileJson(R"({"flight":{"collisionEnableDistance":10.0}})").has_value(),
+      "rejects collisionEnableDistance below 30");
+    Check(!Cfg::ParseSingleProfileJson(R"({"flight":{"ignoreCollisionUntilImpact":"yes"}})").has_value(),
+      "rejects non-boolean ignoreCollisionUntilImpact");
+  }
 }
 
 int main()
@@ -867,6 +941,7 @@ int main()
   TestGlobalIniParsing();
   TestProductionFirebirdSpellJson();
   TestProductionEmberDrakeJson();
+  TestOrbitAndCollisionConfigRoundTrip();
 
   if (failures != 0) {
     std::fprintf(stderr, "ConfigTests: %d failure(s)\n", failures);

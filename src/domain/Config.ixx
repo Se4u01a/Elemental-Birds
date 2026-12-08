@@ -117,6 +117,10 @@ export namespace Firebird::Config
     std::optional<FormSpec> quotaGlobal{};
     float                   spawnInterval{ Guardian::kSpawnInterval };
     float                   enemyRadius{ Guardian::kEnemyRadius };
+    std::optional<float>    orbitRadius{};
+    std::optional<float>    waitingSpeed{};
+    std::optional<float>    outdoorHeight{};
+    std::optional<float>    indoorHeight{};
   };
 
   struct ProfileBundle
@@ -503,6 +507,18 @@ export namespace Firebird::Config
         if (!meleeTurn) return std::unexpected(meleeTurn.error());
         auto meleeMinSpd = ReadFloat(*flightObj, "meleeMinSpeed", profile.flight.meleeMinSpeed, 100.0f, 5000.0f);
         if (!meleeMinSpd) return std::unexpected(meleeMinSpd.error());
+        auto patrolRadius = ReadFloat(*flightObj, "patrolOrbitRadius", profile.flight.patrolOrbitRadius, 80.0f, 5000.0f);
+        if (!patrolRadius) return std::unexpected(patrolRadius.error());
+        auto guardianRadius = ReadFloat(*flightObj, "guardianOrbitRadius", profile.flight.guardianOrbitRadius, 80.0f, 5000.0f);
+        if (!guardianRadius) return std::unexpected(guardianRadius.error());
+        auto outdoorHeight = ReadFloat(*flightObj, "patrolOutdoorHeight", profile.flight.patrolOutdoorHeight, 0.0f, 3000.0f);
+        if (!outdoorHeight) return std::unexpected(outdoorHeight.error());
+        auto indoorHeight = ReadFloat(*flightObj, "patrolIndoorHeight", profile.flight.patrolIndoorHeight, 0.0f, 1500.0f);
+        if (!indoorHeight) return std::unexpected(indoorHeight.error());
+        auto ignoreCollision = ReadBool(*flightObj, "ignoreCollisionUntilImpact", profile.flight.ignoreCollisionUntilImpact);
+        if (!ignoreCollision) return std::unexpected(ignoreCollision.error());
+        auto collisionDist = ReadFloat(*flightObj, "collisionEnableDistance", profile.flight.collisionEnableDistance, 30.0f, 1000.0f);
+        if (!collisionDist) return std::unexpected(collisionDist.error());
 
         if (const auto tmIt = flightObj->find("targetMode"); tmIt != flightObj->end()) {
           const auto* tmStr = tmIt->second.AsString();
@@ -530,6 +546,12 @@ export namespace Firebird::Config
         profile.flight.meleeEngageDistance = *meleeDist;
         profile.flight.meleeTurnMultiplier = *meleeTurn;
         profile.flight.meleeMinSpeed = *meleeMinSpd;
+        profile.flight.patrolOrbitRadius = *patrolRadius;
+        profile.flight.guardianOrbitRadius = *guardianRadius;
+        profile.flight.patrolOutdoorHeight = *outdoorHeight;
+        profile.flight.patrolIndoorHeight = *indoorHeight;
+        profile.flight.ignoreCollisionUntilImpact = *ignoreCollision;
+        profile.flight.collisionEnableDistance = *collisionDist;
       }
 
       if (const auto fireIt = entry.find("fireTrail"); fireIt != entry.end()) {
@@ -827,6 +849,26 @@ export namespace Firebird::Config
       auto radius = ReadFloat(obj, "enemyRadius", g.enemyRadius, 0.0f, Guardian::kMaxEnemyRadius);
       if (!radius) return std::unexpected(radius.error());
 
+      const auto readOptionalFloat = [&](std::string_view key, float minVal, float maxVal)
+        -> std::expected<std::optional<float>, ConfigError> {
+        const auto it = obj.find(key);
+        if (it == obj.end() || it->second.IsNull()) {
+          return std::optional<float>{};
+        }
+        auto val = ReadFloat(obj, key, minVal, minVal, maxVal);
+        if (!val) return std::unexpected(val.error());
+        return std::optional<float>{ *val };
+      };
+
+      auto orbitRad = readOptionalFloat("orbitRadius", Guardian::kMinOrbitRadius, Guardian::kMaxOrbitRadius);
+      if (!orbitRad) return std::unexpected(orbitRad.error());
+      auto waitSpd = readOptionalFloat("waitingSpeed", Guardian::kMinWaitingSpeed, Guardian::kMaxWaitingSpeed);
+      if (!waitSpd) return std::unexpected(waitSpd.error());
+      auto outHeight = readOptionalFloat("outdoorHeight", 0.0f, 3000.0f);
+      if (!outHeight) return std::unexpected(outHeight.error());
+      auto inHeight = readOptionalFloat("indoorHeight", 0.0f, 1500.0f);
+      if (!inHeight) return std::unexpected(inHeight.error());
+
       g.enhancementEffect = std::move(*effect);
       g.attackSpell = std::move(*attack);
       g.enhancementSpell = std::move(*enhancement);
@@ -834,6 +876,10 @@ export namespace Firebird::Config
       g.quotaGlobal = std::move(*quota);
       g.spawnInterval = *interval;
       g.enemyRadius = *radius;
+      g.orbitRadius = *orbitRad;
+      g.waitingSpeed = *waitSpd;
+      g.outdoorHeight = *outHeight;
+      g.indoorHeight = *inHeight;
       return g;
     }
 
@@ -870,7 +916,13 @@ export namespace Firebird::Config
       out += ind4 + "\"accelerateToSpeed\": " + Json::FormatFloat(p.flight.accelerateToSpeed) + ",\n";
       out += ind4 + "\"meleeEngageDistance\": " + Json::FormatFloat(p.flight.meleeEngageDistance) + ",\n";
       out += ind4 + "\"meleeTurnMultiplier\": " + Json::FormatFloat(p.flight.meleeTurnMultiplier) + ",\n";
-      out += ind4 + "\"meleeMinSpeed\": " + Json::FormatFloat(p.flight.meleeMinSpeed) + "\n";
+      out += ind4 + "\"meleeMinSpeed\": " + Json::FormatFloat(p.flight.meleeMinSpeed) + ",\n";
+      out += ind4 + "\"patrolOrbitRadius\": " + Json::FormatFloat(p.flight.patrolOrbitRadius) + ",\n";
+      out += ind4 + "\"guardianOrbitRadius\": " + Json::FormatFloat(p.flight.guardianOrbitRadius) + ",\n";
+      out += ind4 + "\"patrolOutdoorHeight\": " + Json::FormatFloat(p.flight.patrolOutdoorHeight) + ",\n";
+      out += ind4 + "\"patrolIndoorHeight\": " + Json::FormatFloat(p.flight.patrolIndoorHeight) + ",\n";
+      out += ind4 + "\"ignoreCollisionUntilImpact\": " + (p.flight.ignoreCollisionUntilImpact ? "true" : "false") + ",\n";
+      out += ind4 + "\"collisionEnableDistance\": " + Json::FormatFloat(p.flight.collisionEnableDistance) + "\n";
       out += ind2 + "},\n";
 
       out += ind2 + "\"fireTrail\": {\n";

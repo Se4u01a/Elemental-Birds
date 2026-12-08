@@ -144,17 +144,44 @@ export namespace Firebird::Flight
     return samplePosition;
   }
 
+  inline constexpr float kDefaultPatrolOrbitRadius = 1000.0f;
+  inline constexpr float kDefaultGuardianOrbitRadius = 450.0f;
+  inline constexpr float kDefaultPatrolOutdoorHeight = 560.0f;
+  inline constexpr float kDefaultPatrolIndoorHeight = 160.0f;
+  inline constexpr float kDefaultCollisionEnableDistance = 140.0f;
+
   inline Vec3 ComputePlayerPatrolPoint(
-    const Vec3& projectilePosition, const Vec3& playerPosition, bool outdoors, float orbitRadius = 1000.0f) noexcept
+    const Vec3& projectilePosition,
+    const Vec3& playerPosition,
+    bool        outdoors,
+    float       orbitRadius = kDefaultPatrolOrbitRadius,
+    float       outdoorHeight = kDefaultPatrolOutdoorHeight,
+    float       indoorHeight = kDefaultPatrolIndoorHeight) noexcept
   {
-    constexpr float kOutdoorHeight = 560.0f;
-    constexpr float kIndoorHeight = 160.0f;
+    const float safeRadius = std::isfinite(orbitRadius) && orbitRadius > 0.0f ? orbitRadius : kDefaultPatrolOrbitRadius;
+    const float safeOutdoor = std::isfinite(outdoorHeight) && outdoorHeight >= 0.0f ? outdoorHeight : kDefaultPatrolOutdoorHeight;
+    const float safeIndoor = std::isfinite(indoorHeight) && indoorHeight >= 0.0f ? indoorHeight : kDefaultPatrolIndoorHeight;
     const Vec3 fromPlayer{ projectilePosition.x - playerPosition.x, projectilePosition.y - playerPosition.y, 0.0f };
     const auto radial = fromPlayer.Normalized().value_or(Vec3{ 0.0f, 1.0f, 0.0f });
     // Lead the current bearing by 45 degrees so the projectile keeps circling.
-    const float diagonal = orbitRadius * std::numbers::sqrt2_v<float> / 2.0f;
-    const float height = outdoors ? kOutdoorHeight : kIndoorHeight;
+    const float diagonal = safeRadius * std::numbers::sqrt2_v<float> / 2.0f;
+    const float height = outdoors ? safeOutdoor : safeIndoor;
     return playerPosition + Vec3{ (radial.x - radial.y) * diagonal, (radial.x + radial.y) * diagonal, height };
+  }
+
+  [[nodiscard]] inline constexpr bool ShouldSuppressCollision(
+    bool                 ignoreCollisionUntilImpact,
+    bool                 hasLockedTarget,
+    std::optional<float> targetDistance,
+    float                collisionEnableDistance) noexcept
+  {
+    if (!ignoreCollisionUntilImpact) {
+      return false;
+    }
+    if (!hasLockedTarget || !targetDistance) {
+      return true;
+    }
+    return !(*targetDistance <= collisionEnableDistance);
   }
 
   // Rotates unit vector `current` toward unit vector `desired` by at most `maxTurnRad`.
@@ -295,6 +322,12 @@ export namespace Firebird::Flight
     float meleeEngageDistance{ 260.0f };
     float meleeTurnMultiplier{ 1.60f };
     float meleeMinSpeed{ 620.0f };
+    float patrolOrbitRadius{ kDefaultPatrolOrbitRadius };
+    float guardianOrbitRadius{ kDefaultGuardianOrbitRadius };
+    float patrolOutdoorHeight{ kDefaultPatrolOutdoorHeight };
+    float patrolIndoorHeight{ kDefaultPatrolIndoorHeight };
+    bool  ignoreCollisionUntilImpact{ false };
+    float collisionEnableDistance{ kDefaultCollisionEnableDistance };
     PlayerFlightMode playerFlightMode{ PlayerFlightMode::Timed };
   };
 
