@@ -967,11 +967,11 @@ export namespace Firebird::Config
         auto& s = profile.swarm;
         auto count = ReadUint(*swarmObj, "count", s.count, Swarm::kMinSwarmCount, Swarm::kMaxSwarmCount);
         if (!count) return std::unexpected(count.error());
-        auto spreadYaw = ReadFloat(*swarmObj, "spreadYawDeg", s.spreadYawDeg, 0.0f, 180.0f);
+        auto spreadYaw = ReadFloat(*swarmObj, "spreadYawDeg", s.spreadYawDeg, 0.0f, Swarm::kMaxSpreadYawDeg);
         if (!spreadYaw) return std::unexpected(spreadYaw.error());
         auto spreadPitch = ReadFloat(*swarmObj, "spreadPitchDeg", s.spreadPitchDeg, 0.0f, 90.0f);
         if (!spreadPitch) return std::unexpected(spreadPitch.error());
-        auto spawnRadius = ReadFloat(*swarmObj, "spawnOffsetRadius", s.spawnOffsetRadius, 0.0f, 120.0f);
+        auto spawnRadius = ReadFloat(*swarmObj, "spawnOffsetRadius", s.spawnOffsetRadius, 0.0f, Swarm::kMaxSpawnOffsetRadius);
         if (!spawnRadius) return std::unexpected(spawnRadius.error());
         auto speedJitter = ReadFloat(*swarmObj, "speedJitter", s.speedJitter, 0.0f, 0.4f);
         if (!speedJitter) return std::unexpected(speedJitter.error());

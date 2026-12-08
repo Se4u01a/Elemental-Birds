@@ -1002,9 +1002,17 @@ namespace
         "translate nodeAnimations preserve state filters and vec3 samples");
     }
 
+    // 360-degree surround swarm and extended spawnOffsetRadius accepted; out-of-range rejected
+    const auto surround = Cfg::ParseSingleProfileJson(R"({"swarm":{"count":12,"spreadYawDeg":360.0,"spawnOffsetRadius":110.0}})");
+    Check(surround.has_value() && surround->swarm.count == 12u &&
+            Near(surround->swarm.spreadYawDeg, 360.0f) && Near(surround->swarm.spawnOffsetRadius, 110.0f),
+      "accepts 360-degree surround swarm and 110u spawnOffsetRadius");
+
     // Invalid swarm/perch/translate configs rejected
     Check(!Cfg::ParseSingleProfileJson(R"({"swarm":{"count":0}})").has_value(), "rejects swarm.count == 0");
     Check(!Cfg::ParseSingleProfileJson(R"({"swarm":{"count":99}})").has_value(), "rejects swarm.count > 16");
+    Check(!Cfg::ParseSingleProfileJson(R"({"swarm":{"spreadYawDeg":361.0}})").has_value(), "rejects spreadYawDeg > 360");
+    Check(!Cfg::ParseSingleProfileJson(R"({"swarm":{"spawnOffsetRadius":241.0}})").has_value(), "rejects spawnOffsetRadius > 240");
     Check(!Cfg::ParseSingleProfileJson(R"({"swarm":{"flutterAmplitude":-5.0}})").has_value(), "rejects negative flutterAmplitude");
     Check(!Cfg::ParseSingleProfileJson(R"({"swarm":{"flutterFrequencyHz":9.0}})").has_value(), "rejects flutterFrequencyHz > 6.0");
     Check(!Cfg::ParseSingleProfileJson(R"({"perch":{"detonateCount":0}})").has_value(), "rejects perch.detonateCount == 0");
@@ -1037,11 +1045,15 @@ namespace
         const auto& prof = (*parsed)[i];
         Check(prof.projectile == Cfg::FormSpec{ "FirebirdSpell.esp", expectedProj[i] },
           "butterfly profile projectile FormID matches BuildEsp.py");
-        Check(prof.swarm.count == 5u && prof.swarm.flutterAmplitude >= 80.0f && prof.swarm.flutterFrequencyHz >= 1.0f,
-          "butterfly profile spawns 5 butterflies per cast with chaotic flutter enabled");
-        Check(prof.perch.params.enabled && prof.perch.params.detonateCount == 5u &&
+        Check(prof.swarm.count == 12u && Near(prof.swarm.spreadYawDeg, 360.0f) &&
+                Near(prof.swarm.spawnOffsetRadius, 110.0f) && prof.swarm.flutterAmplitude >= 80.0f,
+          "butterfly profile spawns 12 butterflies in a 360-degree cloud with chaotic flutter");
+        Check(prof.flight.playerFlightMode == Firebird::Flight::PlayerFlightMode::Patrol &&
+                prof.flight.accelerateToSpeed <= 260.0f && !prof.ghostTrail.enabled,
+          "butterfly profile orbits slowly in Patrol mode with ghostTrail disabled by default");
+        Check(prof.perch.params.enabled && prof.perch.params.detonateCount == 3u &&
                 Near(prof.perch.params.detonateDelay, 1.0f),
-          "butterfly profile perches and detonates after 1.0s at 5 stacks");
+          "butterfly profile perches and detonates after 1.0s at 3 stacks");
         Check(prof.perch.detonateSpell == Cfg::FormSpec{ "FirebirdSpell.esp", expectedSpell[i] } &&
                 prof.perch.detonateExplosion == Cfg::FormSpec{ "FirebirdSpell.esp", expectedExpl[i] },
           "butterfly profile links elemental detonation spell and explosion");

@@ -484,11 +484,15 @@ def check_butterfly_nifs(errors: list[str]) -> None:
         if len(profiles) != len(generator.BUTTERFLY_VARIANTS):
             errors.append(f"Butterflies.json must define {len(generator.BUTTERFLY_VARIANTS)} profiles")
         for idx, profile in enumerate(profiles):
-            if profile.get("swarm", {}).get("count") != 5:
-                errors.append(f"Butterflies.json projectiles[{idx}] must default to swarm.count == 5")
+            if profile.get("swarm", {}).get("count") != 12:
+                errors.append(f"Butterflies.json projectiles[{idx}] must default to swarm.count == 12")
+            if profile.get("flight", {}).get("playerFlightMode") != "Patrol":
+                errors.append(f"Butterflies.json projectiles[{idx}] must default to flight.playerFlightMode == Patrol")
+            if profile.get("ghostTrail", {}).get("enabled") is not False:
+                errors.append(f"Butterflies.json projectiles[{idx}] must disable ghostTrail by default")
             perch = profile.get("perch", {})
-            if not perch.get("enabled") or perch.get("detonateCount") != 5:
-                errors.append(f"Butterflies.json projectiles[{idx}] must enable perch detonation with detonateCount == 5")
+            if not perch.get("enabled") or perch.get("detonateCount") != 3:
+                errors.append(f"Butterflies.json projectiles[{idx}] must enable perch detonation with detonateCount == 3")
             tracks = profile.get("nodeAnimations", [])
             state_nodes = {(t.get("state"), t.get("node"), t.get("channel")) for t in tracks}
             for st in ("flight", "perched", "armed"):

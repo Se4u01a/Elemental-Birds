@@ -1126,6 +1126,77 @@ namespace
     Check(wave1 >= 0.83f && wave1 <= 1.17f && wave2 >= 0.83f && wave2 <= 1.17f && !Near(wave1, wave2, 1.0e-4f),
       "ComputeSwarmSpeedWave produces bounded asynchronous speed surges per butterfly");
   }
+
+  void TestAmbientSwarmCloudAndPacedPerch()
+  {
+    // Given a 12-butterfly 360-degree surround swarm with 3-stack perch detonation
+    // When launching siblings around the caster and querying ambient orbit & staggered engagement
+    // Then butterflies span all 4 quadrants around the caster, orbit in mixed directions, and peel off in waves of 3
+    Sw::SwarmParams sp{};
+    sp.count = 12u;
+    sp.spreadYawDeg = 360.0f;
+    sp.spreadPitchDeg = 28.0f;
+    sp.spawnOffsetRadius = 110.0f;
+    sp.speedJitter = 0.24f;
+    sp.flutterAmplitude = 95.0f;
+    sp.flutterFrequencyHz = 1.35f;
+
+    const F::Vec3 casterChest{ 500.0f, -300.0f, 120.0f };
+    const F::EulerAngles baseAngles{ 0.0f, 0.3f };
+    constexpr std::uint32_t kSeed = 0x91E10DA5u;
+
+    bool hasPosX = false;
+    bool hasNegX = false;
+    bool hasPosY = false;
+    bool hasNegY = false;
+    bool hasCW = false;
+    bool hasCCW = false;
+    bool radialValid = true;
+    for (std::uint32_t i = 1u; i < sp.count; ++i) {
+      const auto plan = Sw::ComputeSiblingLaunch(i, sp.count, casterChest, baseAngles, sp, kSeed);
+      const float dx = plan.origin.x - casterChest.x;
+      const float dy = plan.origin.y - casterChest.y;
+      const float r = std::hypot(dx, dy);
+      if (dx > 15.0f) hasPosX = true;
+      if (dx < -15.0f) hasNegX = true;
+      if (dy > 15.0f) hasPosY = true;
+      if (dy < -15.0f) hasNegY = true;
+      if (r < 50.0f || r > 150.0f) {
+        radialValid = false;
+      }
+      const auto env = Sw::ComputeSwarmAmbientOrbit(plan.flightSeed, 2.5f, 170.0f, 125.0f, 110.0f);
+      if (env.orbitDirection > 0) hasCW = true;
+      if (env.orbitDirection < 0) hasCCW = true;
+      Check(env.orbitRadius >= 60.0f && env.orbitRadius <= 320.0f &&
+              env.outdoorHeight >= 45.0f && env.indoorHeight >= 40.0f,
+        "ComputeSwarmAmbientOrbit stays within safe organic bounds");
+    }
+    Check(hasPosX && hasNegX && hasPosY && hasNegY && radialValid,
+      "360-degree swarm spawns butterflies in a full surround cloud around caster");
+    Check(hasCW && hasCCW,
+      "ambient swarm butterflies mix clockwise and counter-clockwise orbit directions");
+
+    // Staggered engagement waves for 12 butterflies with detonateCount = 3
+    const float w0 = Sw::ComputeSwarmEngageCooldown(0u, 12u, 3u, kSeed);
+    const float w1 = Sw::ComputeSwarmEngageCooldown(3u, 12u, 3u, kSeed);
+    const float w2 = Sw::ComputeSwarmEngageCooldown(6u, 12u, 3u, kSeed);
+    const float w3 = Sw::ComputeSwarmEngageCooldown(9u, 12u, 3u, kSeed);
+    Check(w0 >= 0.5f && w0 < w1 && w1 < w2 && w2 < w3 && w3 <= 7.5f,
+      "ComputeSwarmEngageCooldown staggers butterflies into periodic waves of detonateCount");
+
+    const float reengage = Sw::ComputeSwarmReengageCooldown(kSeed, 1u);
+    Check(reengage >= 1.10f && reengage <= 2.65f,
+      "ComputeSwarmReengageCooldown returns bounded re-engage pause");
+
+    // 3-stack perch detonation triggers at exactly 3 butterflies after 1.0s
+    Sw::PerchGroupState stack{};
+    const auto two = Sw::StepPerchGroup(stack, 2u, 3u, 1.0f, 0.5f);
+    Check(!two.armed && !two.detonateNow, "2 perched butterflies do not arm a 3-stack detonation");
+    const auto three = Sw::StepPerchGroup(stack, 3u, 3u, 1.0f, 0.6f);
+    Check(three.armed && !three.detonateNow, "3 perched butterflies arm the 1.0s countdown");
+    const auto det = Sw::StepPerchGroup(stack, 3u, 3u, 1.0f, 0.45f);
+    Check(det.detonateNow && !stack.armed, "3-stack perched group detonates cleanly after 1.0s");
+  }
 }
 
 int main()
@@ -1158,6 +1229,7 @@ int main()
   TestBakedTranslationAndClockOnly();
   TestSwarmFanAndPerchDetonation();
   TestChaoticSwarmScatterAndFlutter();
+  TestAmbientSwarmCloudAndPacedPerch();
 
   if (failures != 0) {
     std::fprintf(stderr, "FlightMathTests: %d failure(s)\n", failures);

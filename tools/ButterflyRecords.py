@@ -131,8 +131,9 @@ BUTTERFLY_SPECS: tuple[ButterflyElementSpec, ...] = (
         snd_release=VANILLA_SND_RELEASE,
         detonate_damage=120.0,
         cast_desc=(
-            "Releases a swarm of 5 homing fire butterflies that perch on enemies. "
-            "When 5 fire butterflies land on the same target, they detonate in flames 1 second later."
+            "Summons a cloud of 12 fire butterflies around the caster that flutter slowly and "
+            "periodically perch on nearby enemies. When 3 fire butterflies land on the same target, "
+            "they detonate in flames 1 second later."
         ),
         detonate_desc="Ignites in a burst of fire for <mag> points of fire damage.",
     ),
@@ -168,8 +169,9 @@ BUTTERFLY_SPECS: tuple[ButterflyElementSpec, ...] = (
         snd_release=VANILLA_SND_FROST_RELEASE,
         detonate_damage=120.0,
         cast_desc=(
-            "Releases a swarm of 5 homing frost butterflies that perch on enemies. "
-            "When 5 frost butterflies land on the same target, they shatter in a freezing blast 1 second later."
+            "Summons a cloud of 12 frost butterflies around the caster that flutter slowly and "
+            "periodically perch on nearby enemies. When 3 frost butterflies land on the same target, "
+            "they shatter in a freezing blast 1 second later."
         ),
         detonate_desc="Shatters in a blast of frost for <mag> points of frost damage to Health and Stamina.",
         extra_det_effects=((VANILLA_MGEF_FROST_SLOW_CONTACT, 50.0, 0, 5),),
@@ -206,8 +208,9 @@ BUTTERFLY_SPECS: tuple[ButterflyElementSpec, ...] = (
         snd_release=VANILLA_SND_SHOCK_RELEASE,
         detonate_damage=120.0,
         cast_desc=(
-            "Releases a swarm of 5 homing lightning butterflies that perch on enemies. "
-            "When 5 lightning butterflies land on the same target, they discharge in a shock blast 1 second later."
+            "Summons a cloud of 12 lightning butterflies around the caster that flutter slowly and "
+            "periodically perch on nearby enemies. When 3 lightning butterflies land on the same target, "
+            "they discharge in a shock blast 1 second later."
         ),
         detonate_desc=(
             "Discharges in a burst of lightning for <mag> points of shock damage to Health and half that to Magicka."
@@ -231,7 +234,7 @@ def build_butterfly_records(spec: ButterflyElementSpec) -> tuple[bytes, bytes, b
                 flags=0,  # No contact explosion: butterflies perch and detonate as a group
                 proj_type=0x0001,  # kMissile
                 gravity=0.0,
-                speed=620.0,
+                speed=240.0,
                 proj_range=12000.0,
                 light=spec.proj_light,
                 explosion=0,

@@ -112,12 +112,14 @@ export namespace Firebird::Targeting
     return { pos.x, pos.y, pos.z + height * 0.6f };
   }
 
-  inline RE::ActorHandle FindTarget(
+  template <class AcceptFn>
+  inline RE::ActorHandle FindTargetFiltered(
     RE::Projectile*     projectile,
     RE::Actor*          caster,
     Config::TargetMode  mode,
     float               searchRadius,
-    const Flight::Vec3& forwardDir = {})
+    const Flight::Vec3& forwardDir,
+    AcceptFn&&          acceptCandidate)
   {
     if (!projectile || searchRadius <= 0.0f) {
       return {};
@@ -134,7 +136,8 @@ export namespace Firebird::Targeting
     // Fast path for NPC casters already locked onto a valid combat target.
     if (caster && !caster->IsPlayerRef()) {
       if (const auto combatTarget = caster->GetActorRuntimeData().currentCombatTarget.get()) {
-        if (IsValidTarget(combatTarget.get(), caster, mode, origin, radiusSq)) {
+        if (IsValidTarget(combatTarget.get(), caster, mode, origin, radiusSq) &&
+            acceptCandidate(*combatTarget)) {
           return combatTarget->GetHandle();
         }
       }
@@ -151,7 +154,7 @@ export namespace Firebird::Targeting
         return RE::BSContainer::ForEachResult::kContinue;
       }
       auto* actor = ref->As<RE::Actor>();
-      if (!IsValidTarget(actor, caster, mode, origin, radiusSq)) {
+      if (!IsValidTarget(actor, caster, mode, origin, radiusSq) || !acceptCandidate(*actor)) {
         return RE::BSContainer::ForEachResult::kContinue;
       }
 
@@ -188,6 +191,22 @@ export namespace Firebird::Targeting
     });
 
     return bestTarget ? bestTarget->GetHandle() : RE::ActorHandle{};
+  }
+
+  inline RE::ActorHandle FindTarget(
+    RE::Projectile*     projectile,
+    RE::Actor*          caster,
+    Config::TargetMode  mode,
+    float               searchRadius,
+    const Flight::Vec3& forwardDir = {})
+  {
+    return FindTargetFiltered(
+      projectile,
+      caster,
+      mode,
+      searchRadius,
+      forwardDir,
+      [](const RE::Actor&) noexcept { return true; });
   }
 
   inline RE::ActorHandle FindNearestHostile(RE::Actor& caster, std::optional<float> radius = std::nullopt)

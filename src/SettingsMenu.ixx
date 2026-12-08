@@ -492,11 +492,11 @@ export namespace Firebird::SettingsMenu
         ru,
         "Угол веера роя (град)##swarmYaw",
         "Swarm Fan Spread (deg)##swarmYaw",
-        "Горизонтальный разброс веера при пуске роя.",
-        "Horizontal fan spread angle when launching a swarm.",
+        "Горизонтальный разброс при пуске роя (300..360 град = круговое облако вокруг кастера).",
+        "Horizontal spread when launching a swarm (300..360 deg = full 360 surround cloud around caster).",
         cfg.swarm.spreadYawDeg,
         0.0f,
-        180.0f,
+        Swarm::kMaxSpreadYawDeg,
         "%.0f deg",
         changed);
       g_menu.api.EndDisabled();

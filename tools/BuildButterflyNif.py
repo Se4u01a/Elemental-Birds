@@ -9,8 +9,10 @@ Extracts vanilla skinned butterfly/moth meshes directly from Skyrim - Meshes0.bs
 Strips BSBehaviorGraphExtraData, NiControllerManager (and its animation blocks), and
 bhkCollisionObject while preserving the authentic 2-bone NiSkinInstance + NiSkinData +
 NiSkinPartition deformation. Normalizes the two animated bone names across all 3 NIFs
-to 'ButterflyBody' and 'ButterflyWingFlap', applies elemental emissive glow, and attaches
-elemental BSValueNode particle trails (AddOnNode05 / AddOnNode15 / AddOnNode33).
+to 'ButterflyBody' and 'ButterflyWingFlap', applies calibrated elemental emissive glow
+matching FirebirdHawk/FrostBirdHawk/LightningBirdHawk with Double_Sided enabled and
+Back_Lighting cleared, and attaches elemental BSValueNode particle trails
+(AddOnNode05 / AddOnNode15 / AddOnNode33).
 
 Also provides deterministic keyframe extraction from the vanilla NiTransformData tracks
 (FlightLoop + LandingLoop) for baking into config/Firebird/Butterflies.json.
@@ -40,6 +42,9 @@ from BuildHawkNif import (
 
 BODY_BONE_NAME = "ButterflyBody"
 WING_BONE_NAME = "ButterflyWingFlap"
+
+SHADER_FLAG2_DOUBLE_SIDED = 1 << 4      # 0x00000010 (wings visible from below & above)
+SHADER_FLAG2_BACK_LIGHTING = 1 << 27    # 0x08000000 (cleared to match BuildHawkNif lighting)
 
 
 @dataclass(frozen=True)
@@ -72,12 +77,12 @@ BUTTERFLY_VARIANTS: tuple[ButterflyVariant, ...] = (
         filename="FireButterfly.nif",
         root_name="FireButterfly",
         source_nif_path=r"meshes\critters\moths\crittermothmonarch.nif",
-        scale=1.25,
+        scale=1.05,
         bsx_flags=0x00000011,  # Animated | AddOn
-        emissive_color=(1.00, 0.48, 0.08),
-        emissive_mult=3.40,
-        specular_color=(1.00, 0.72, 0.25),
-        specular_strength=1.50,
+        emissive_color=(1.00, 0.24, 0.02),
+        emissive_mult=2.50,
+        specular_color=(1.00, 0.50, 0.12),
+        specular_strength=1.55,
         addons=(AddonSpec("AddOnNode05", 5, (0.0, -4.0, 0.0), IDENTITY_ROT),),
         kept_indices=(0, 2, 23, 24, 28, 29, 30, 31, 32, 33, 34),
         wrapper_idx=23,
@@ -94,12 +99,12 @@ BUTTERFLY_VARIANTS: tuple[ButterflyVariant, ...] = (
         filename="FrostButterfly.nif",
         root_name="FrostButterfly",
         source_nif_path=r"meshes\critters\moths\crittermothblue.nif",
-        scale=1.05,
+        scale=0.78,
         bsx_flags=0x00000011,  # Animated | AddOn
-        emissive_color=(0.30, 0.85, 1.00),
-        emissive_mult=2.85,
+        emissive_color=(0.25, 0.85, 1.00),
+        emissive_mult=3.50,
         specular_color=(0.75, 0.96, 1.00),
-        specular_strength=1.40,
+        specular_strength=1.50,
         addons=(AddonSpec("AddOnNode15", 15, (0.0, -4.0, 0.0), ADDON15_ROT),),
         kept_indices=(0, 2, 23, 24, 28, 29, 30, 31, 32, 33, 34),
         wrapper_idx=23,
@@ -116,11 +121,11 @@ BUTTERFLY_VARIANTS: tuple[ButterflyVariant, ...] = (
         filename="LightningButterfly.nif",
         root_name="LightningButterfly",
         source_nif_path=r"meshes\dlc01\critters\ancestormoth.nif",
-        scale=1.50,
+        scale=1.45,
         bsx_flags=0x00000011,  # Animated | AddOn
-        emissive_color=(0.52, 0.72, 1.00),
-        emissive_mult=3.35,
-        specular_color=(0.82, 0.88, 1.00),
+        emissive_color=(0.36, 0.52, 1.00),
+        emissive_mult=2.80,
+        specular_color=(0.78, 0.86, 1.00),
         specular_strength=1.60,
         addons=(AddonSpec("AddOnNode33", 33, (0.0, -3.0, 0.0), IDENTITY_ROT),),
         kept_indices=(0, 2, 22, 23, 24, 25, 26, 27, 31, 32, 33),
@@ -361,8 +366,10 @@ def build_butterfly_variant_nif(
             struct.pack_into("<i", out, 12, -1)  # controller = -1
             (old_texset,) = struct.unpack_from("<i", bdata, 40)
             struct.pack_into("<i", out, 40, old_to_new[old_texset] if old_texset >= 0 else -1)
-            (flags1,) = struct.unpack_from("<I", out, 16)
-            struct.pack_into("<I", out, 16, flags1 | SHADER_FLAG_OWN_EMIT)
+            flags1, flags2 = struct.unpack_from("<II", out, 16)
+            flags1 |= SHADER_FLAG_OWN_EMIT
+            flags2 = (flags2 | SHADER_FLAG2_DOUBLE_SIDED) & ~SHADER_FLAG2_BACK_LIGHTING
+            struct.pack_into("<II", out, 16, flags1, flags2)
             struct.pack_into("<4f", out, 44, *variant.emissive_color, variant.emissive_mult)
             struct.pack_into("<4f", out, 76, *variant.specular_color, variant.specular_strength)
             new_blocks.append((btype, bytes(out)))
@@ -417,6 +424,8 @@ def verify_butterfly_nif(blob: bytes, variant: ButterflyVariant) -> list[str]:
         len(shaders) != 1
         or len(shaders[0]) != 100
         or not (struct.unpack_from("<I", shaders[0], 16)[0] & SHADER_FLAG_OWN_EMIT)
+        or not (struct.unpack_from("<I", shaders[0], 20)[0] & SHADER_FLAG2_DOUBLE_SIDED)
+        or (struct.unpack_from("<I", shaders[0], 20)[0] & SHADER_FLAG2_BACK_LIGHTING) != 0
         or shaders[0][44:60] != expected_emission
         or shaders[0][76:92] != expected_specular
     ):

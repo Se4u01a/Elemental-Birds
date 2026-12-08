@@ -82,6 +82,24 @@
   - Хаотичный полёт и анимация (`src/domain/Swarm.ixx`, `Config.ixx`, `ProjectileRuntime.ixx`, `ProjectileAnimation.ixx`, `SettingsMenu.ixx`, `include/Firebird/FirebirdBuilder.hpp`, `config/Firebird/Butterflies.json`): добавлены параметры `swarm.flutterAmplitude` (`[0..300]`, по умолчанию `105` у бабочек) и `swarm.flutterFrequencyHz` (`[0.2..6.0]`, по умолчанию `1.45`); по-кастовый детерминированный `castSeed` ломает зеркальную симметрию веера (`spreadYawDeg = 75`, `spreadPitchDeg = 32`, `spawnOffsetRadius = 28`, `speedJitter = 0.22`), разводит по времени выход в наведение (`launchDelayOffset` `0.04..0.32` с) и скорости взмахов крыльев (`animationSpeedScale` `0.86..1.16`); во время `Homing` добавлено 3D-порхание `ComputeSwarmFlutterOffset` (гладко затухающее к 0 при подлёте к `attachDistance`) и асинхронные пульсации скорости `ComputeSwarmSpeedWave`.
   - Тесты: `TestChaoticSwarmScatterAndFlutter` (`FlightMathTests`), round-trip и валидация `flutterAmplitude`/`flutterFrequencyHz` (`ConfigTests`), `ProfileBuilder::Swarm` (`ApiHeaderTests`).
 
+### 9.5c. Переработка бабочек в медленное облако из 12 штук, стихийные цвета без артефактов, защита от удвоения и триггер от 3 бабочек
+
+- **Статус:** реализация, автотесты, инварианты, деплой в MO2 и документация `DONE`. Игровая проверка отслеживается в `TEST-40`.
+- **Цель:** устранить визуальные артефакты (размазанные жёлтые «двойники» от `SmoothPhantom` на мешах без `NiAlphaProperty`), выровнять стихийную палитру всех трёх бабочек с ястребами (`Firebird`/`FrostBird`/`LightningBird`), устранить редкое удвоение количества бабочек после каста и переработать геймплей в призыв облака из 12 медленно кружащих вокруг игрока бабочек, которые поочерёдно слетаются и садятся на врагов, детонируя при 3 севших бабочках через `1.0` с.
+- **Изменения:**
+  - Материалы, флаги и масштабы NIF (`tools/BuildButterflyNif.py` -> `content/meshes/Firebird/{Fire,Frost,Lightning}Butterfly.nif`): откалиброваны `emissive`/`specular` по реальным средним RGB текстур из BSA (огонь — насыщенный оранжево-красный без выжженного жёлтого, мороз — ледяной голубой, молния — яркий сине-фиолетовый без белого засвечивания), нормализованы масштабы (`1.05` / `0.78` / `1.45`), принудительно выставлен `SHADER_FLAG2_DOUBLE_SIDED` (`0x10`) и снят `SHADER_FLAG2_BACK_LIGHTING` (`0x08000000`) с проверкой в `verify_butterfly_nif`.
+  - Устранение визуальных артефактов и 2x-удвоения (`config/Firebird/Butterflies.json`, `src/ProjectileRuntime.ixx`): по умолчанию отключён `ghostTrail` (`enabled: false`); `knownSwarmSiblings_` расширена в `swarmBurstHandled_` и фиксирует хендлы **как первичного снаряда, так и всех сиблингов** до их гибели; в `StepProjectile()` добавлено восстановление скорости для живых снарядов с `perch.enabled || playerFlight.keepFlying` при кратковременном падении скорости ниже `minSpeedThreshold`.
+  - Облако из 12 бабочек и дозированная посадка на 3 стака (`src/domain/Swarm.ixx`, `Config.ixx`, `Targeting.ixx`, `ProjectileRuntime.ixx`, `SettingsMenu.ixx`, `tools/ButterflyRecords.py`, `content/FirebirdSpell.esp`, `config/Firebird/Butterflies.json`, `config/Firebird.ini`, `tools/CheckInvariants.py`):
+    - Расширены лимиты `spreadYawDeg` до `360°` и `spawnOffsetRadius` до `240` u (`ComputeSiblingLaunch` при `spreadYawDeg >= 300°` распределяет бабочек в 360°-облако вокруг груди игрока); добавлены чистые функции `ComputeSwarmAmbientOrbit`, `ComputeSwarmEngageCooldown`, `ComputeSwarmReengageCooldown`.
+    - В `Targeting.ixx` добавлен предикат `FindTargetFiltered(...)` для фильтрации уже насыщенных целей (`committedCount < detonateCount`).
+    - Бабочки роя выведены из общего слота ястребов `FirebirdBirdLimit` (`6`), получили собственный лимит `36` на кастера (3 полных каста) и мягкое вытеснение старейшей свободной бабочки при достижении `MaxActiveBirds = 64`.
+    - В `Butterflies.json`: `playerFlightMode: "Patrol"`, `swarm.count = 12`, `spreadYawDeg = 360`, `spawnOffsetRadius = 110`, `accelerateToSpeed = 225` (`PROJ.speed = 240`), `patrolOrbitRadius = 170`, `patrolOutdoorHeight = 125`, `patrolIndoorHeight = 110`, `patrolReturnDistance = 650`, `perch.detonateCount = 3`, поочерёдный выпуск к врагам с интервалом `0.30` с и ускорением на догоне (`1.55x` к врагу / `1.90x` при возврате к игроку).
+  - Тесты: добавлен `TestAmbientSwarmCloudAndPacedPerch` (`FlightMathTests`), обновлены `ConfigTests` и `CheckInvariants.py`.
+- **Критерии приёмки:**
+  - `python tools/BuildButterflyNif.py --check`, `python tools/BuildEsp.py --check` и полный `.\tools\Dev.ps1 check` проходят с кодом 0.
+  - Файлы в MO2 `SBORKA` сверены по SHA-256 и прошли `Firebird.ValidateProfile.exe`.
+  - Игровая проверка зафиксирована в `TEST-40`.
+
 ---
 
 ## Этап 8 — Фабрика управляемых заклинаний и независимый SKSE-плагин

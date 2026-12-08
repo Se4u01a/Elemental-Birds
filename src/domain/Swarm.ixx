@@ -12,6 +12,9 @@ export namespace Firebird::Swarm
 {
   inline constexpr std::uint32_t kMinSwarmCount = 1u;
   inline constexpr std::uint32_t kMaxSwarmCount = 16u;
+  inline constexpr float         kMaxSpreadYawDeg = 360.0f;
+  inline constexpr float         kMaxSpawnOffsetRadius = 240.0f;
+  inline constexpr float         kSurroundSpreadThresholdDeg = 300.0f;
   inline constexpr float         kDefaultSpreadYawDeg = 38.0f;
   inline constexpr float         kDefaultSpreadPitchDeg = 14.0f;
   inline constexpr float         kDefaultSpawnOffsetRadius = 18.0f;
@@ -59,6 +62,14 @@ export namespace Firebird::Swarm
     std::uint32_t       flightSeed{ 0u };
   };
 
+  struct AmbientOrbitEnvelope
+  {
+    float       orbitRadius{ 170.0f };
+    float       outdoorHeight{ 125.0f };
+    float       indoorHeight{ 110.0f };
+    std::int8_t orbitDirection{ 1 };
+  };
+
   [[nodiscard]] inline std::uint32_t HashMix(std::uint32_t x) noexcept
   {
     x ^= x >> 16;
@@ -82,9 +93,10 @@ export namespace Firebird::Swarm
     return HashUnitFloat(seed, salt) * 2.0f - 1.0f;
   }
 
-  // Computes deterministic fan launch pose for siblingIndex in [1 .. totalCount - 1].
+  // Computes deterministic launch pose for siblingIndex in [1 .. totalCount - 1].
   // Sibling 0 is the engine-spawned primary projectile at baseAngles.
-  // When seed == 0, produces a clean symmetric fan; when seed != 0, adds organic chaotic scatter.
+  // When spreadYawDeg >= 300 deg, spawns a 360-degree ambient surround cloud around baseOrigin.
+  // Otherwise, spawns a forward fan (symmetric when seed == 0, organically scattered when seed != 0).
   [[nodiscard]] inline SiblingLaunchPlan ComputeSiblingLaunch(
     std::uint32_t              siblingIndex,
     std::uint32_t              totalCount,
@@ -96,6 +108,63 @@ export namespace Firebird::Swarm
     const std::uint32_t count = std::clamp(totalCount, kMinSwarmCount, kMaxSwarmCount);
     const std::uint32_t idx = std::min(siblingIndex, count - 1u);
 
+    const std::uint32_t siblingSeed = seed != 0u ? HashMix(seed ^ (idx * 0x9E3779B9u + 0x27D4EB2Du)) : 0u;
+    const bool chaotic = siblingSeed != 0u;
+
+    const float clampedSpreadYaw = std::clamp(params.spreadYawDeg, 0.0f, kMaxSpreadYawDeg);
+    const float pitchSpreadRad = std::clamp(params.spreadPitchDeg, 0.0f, 90.0f) * Flight::kDegToRad;
+    const float radius = std::clamp(params.spawnOffsetRadius, 0.0f, kMaxSpawnOffsetRadius);
+    const float jitterAmp = std::clamp(params.speedJitter, 0.0f, 0.4f);
+
+    const float phaseOffset = chaotic
+      ? HashUnitFloat(siblingSeed, 7u)
+      : (count > 0u ? static_cast<float>(idx) / static_cast<float>(count) : 0.0f);
+    const float animSpeedScale = chaotic ? (0.86f + 0.30f * HashUnitFloat(siblingSeed, 8u)) : 1.0f;
+    const float launchDelayOffset = chaotic ? (0.04f + 0.28f * HashUnitFloat(siblingSeed, 9u)) : 0.0f;
+
+    if (clampedSpreadYaw >= kSurroundSpreadThresholdDeg) {
+      const float angleStep = Flight::kTwoPi / static_cast<float>(count);
+      float azimuth = baseAngles.yaw + angleStep * static_cast<float>(idx);
+      if (chaotic) {
+        azimuth += HashSignedFloat(siblingSeed, 1u) * angleStep * 0.42f;
+      }
+      azimuth = Flight::WrapAngle(azimuth);
+
+      const float radialDist = chaotic
+        ? radius * (0.55f + 0.70f * HashUnitFloat(siblingSeed, 3u))
+        : radius;
+      const float zOffset = chaotic
+        ? (-15.0f + 100.0f * HashUnitFloat(siblingSeed, 4u))
+        : (15.0f + 22.0f * static_cast<float>(idx % 3u));
+
+      const float tangentSign = (chaotic ? (HashSignedFloat(siblingSeed, 5u) >= 0.0f) : (idx % 2u == 0u)) ? 1.0f : -1.0f;
+      const float headingJitter = chaotic ? (HashSignedFloat(siblingSeed, 2u) * 0.35f) : 0.0f;
+      const float yaw = Flight::WrapAngle(azimuth + tangentSign * 0.85f + headingJitter);
+
+      const float pitchLift = chaotic
+        ? (-pitchSpreadRad * 0.25f + HashSignedFloat(siblingSeed, 10u) * pitchSpreadRad * 0.75f)
+        : (-pitchSpreadRad * 0.20f);
+      const float pitch = std::clamp(pitchLift, -Flight::kHalfPi + 0.08f, Flight::kHalfPi - 0.08f);
+
+      const float speedMult = chaotic
+        ? std::clamp(1.0f + HashSignedFloat(siblingSeed, 6u) * jitterAmp, 0.6f, 1.4f)
+        : std::clamp(1.0f + ((idx % 2u == 0u) ? 1.0f : -1.0f) * jitterAmp * 0.6f, 0.6f, 1.4f);
+
+      return SiblingLaunchPlan{
+        .origin = {
+          baseOrigin.x + std::sin(azimuth) * radialDist,
+          baseOrigin.y + std::cos(azimuth) * radialDist,
+          baseOrigin.z + zOffset
+        },
+        .angles = { pitch, yaw },
+        .speedMultiplier = speedMult,
+        .animationPhaseOffset = phaseOffset,
+        .animationSpeedScale = animSpeedScale,
+        .launchDelayOffset = launchDelayOffset,
+        .flightSeed = siblingSeed
+      };
+    }
+
     // Map sibling indices 1..N-1 symmetrically around 0 (primary stays centered at 0).
     // Example for count = 5: primary=0, siblings -> -1.0, -0.5, +0.5, +1.0.
     float signedSlot = 0.0f;
@@ -106,17 +175,13 @@ export namespace Firebird::Swarm
       signedSlot = sign * (static_cast<float>(pairRank) / std::max(maxPairs, 1.0f));
     }
 
-    const std::uint32_t siblingSeed = seed != 0u ? HashMix(seed ^ (idx * 0x9E3779B9u + 0x27D4EB2Du)) : 0u;
-    const bool chaotic = siblingSeed != 0u;
-
-    const float halfYawRad = 0.5f * std::clamp(params.spreadYawDeg, 0.0f, 180.0f) * Flight::kDegToRad;
+    const float halfYawRad = 0.5f * std::clamp(clampedSpreadYaw, 0.0f, 180.0f) * Flight::kDegToRad;
     float yawOffset = signedSlot * halfYawRad;
     if (chaotic) {
       yawOffset += HashSignedFloat(siblingSeed, 1u) * halfYawRad * 0.38f;
     }
 
     // Gentle upward arc on outer siblings (Skyrim pitch: negative pitches UP), with vertical scatter when seeded.
-    const float pitchSpreadRad = std::clamp(params.spreadPitchDeg, 0.0f, 90.0f) * Flight::kDegToRad;
     float arcLift = -pitchSpreadRad * (0.25f + 0.65f * std::abs(signedSlot));
     if (chaotic) {
       arcLift += HashSignedFloat(siblingSeed, 2u) * pitchSpreadRad * 0.65f;
@@ -130,7 +195,6 @@ export namespace Firebird::Swarm
     const float fwdY = std::cos(baseAngles.yaw);
     const float rightX = std::cos(baseAngles.yaw);
     const float rightY = -std::sin(baseAngles.yaw);
-    const float radius = std::clamp(params.spawnOffsetRadius, 0.0f, 120.0f);
     float lateral = signedSlot * radius;
     float vertical = (0.35f + 0.45f * (1.0f - std::abs(signedSlot))) * radius * 0.65f;
     float forward = 0.0f;
@@ -140,7 +204,6 @@ export namespace Firebird::Swarm
       forward = HashSignedFloat(siblingSeed, 5u) * radius * 0.50f;
     }
 
-    const float jitterAmp = std::clamp(params.speedJitter, 0.0f, 0.4f);
     float speedMult = 1.0f;
     if (chaotic) {
       speedMult = std::clamp(1.0f + HashSignedFloat(siblingSeed, 6u) * jitterAmp, 0.6f, 1.4f);
@@ -149,12 +212,6 @@ export namespace Firebird::Swarm
       const float jitterScale = 0.45f + 0.55f * std::abs(signedSlot);
       speedMult = std::clamp(1.0f + jitterSign * jitterAmp * jitterScale, 0.6f, 1.4f);
     }
-
-    const float phaseOffset = chaotic
-      ? HashUnitFloat(siblingSeed, 7u)
-      : (count > 0u ? static_cast<float>(idx) / static_cast<float>(count) : 0.0f);
-    const float animSpeedScale = chaotic ? (0.86f + 0.30f * HashUnitFloat(siblingSeed, 8u)) : 1.0f;
-    const float launchDelayOffset = chaotic ? (0.04f + 0.28f * HashUnitFloat(siblingSeed, 9u)) : 0.0f;
 
     return SiblingLaunchPlan{
       .origin = {
@@ -169,6 +226,61 @@ export namespace Firebird::Swarm
       .launchDelayOffset = launchDelayOffset,
       .flightSeed = siblingSeed
     };
+  }
+
+  // Per-butterfly ambient patrol orbit around the caster: independent CW/CCW direction,
+  // varied orbit radius with gentle breathing, and varied height drift.
+  [[nodiscard]] inline AmbientOrbitEnvelope ComputeSwarmAmbientOrbit(
+    std::uint32_t seed,
+    float         elapsedSec,
+    float         baseOrbitRadius,
+    float         baseOutdoorHeight,
+    float         baseIndoorHeight) noexcept
+  {
+    const std::uint32_t s = seed != 0u ? seed : 0x51A7BEEFu;
+    const float t = std::isfinite(elapsedSec) ? std::max(0.0f, elapsedSec) : 0.0f;
+
+    const std::int8_t dir = (HashMix(s ^ 0xA53C9E21u) & 1u) == 0u ? 1 : -1;
+    const float radiusScale = 0.62f + 0.76f * HashUnitFloat(s, 31u);
+    const float breathHz = 0.14f + 0.18f * HashUnitFloat(s, 32u);
+    const float breathPhase = HashUnitFloat(s, 33u) * Flight::kTwoPi;
+    const float breathScale = 1.0f + 0.18f * std::sin(t * Flight::kTwoPi * breathHz + breathPhase);
+
+    const float heightBias = HashSignedFloat(s, 34u) * 42.0f;
+    const float heightHz = 0.18f + 0.22f * HashUnitFloat(s, 35u);
+    const float heightPhase = HashUnitFloat(s, 36u) * Flight::kTwoPi;
+    const float heightDrift = 24.0f * std::sin(t * Flight::kTwoPi * heightHz + heightPhase);
+
+    return AmbientOrbitEnvelope{
+      .orbitRadius = std::clamp(baseOrbitRadius * radiusScale * breathScale, 60.0f, 5000.0f),
+      .outdoorHeight = std::clamp(baseOutdoorHeight + heightBias + heightDrift, 45.0f, 3000.0f),
+      .indoorHeight = std::clamp(baseIndoorHeight + heightBias * 0.65f + heightDrift * 0.65f, 40.0f, 1500.0f),
+      .orbitDirection = dir
+    };
+  }
+
+  // Initial staggered engagement cooldown so swarm butterflies peel off periodically in waves
+  // of detonateCount rather than diving onto enemies all at once.
+  [[nodiscard]] inline float ComputeSwarmEngageCooldown(
+    std::uint32_t siblingIndex,
+    std::uint32_t totalCount,
+    std::uint32_t detonateCount,
+    std::uint32_t seed) noexcept
+  {
+    const std::uint32_t groupSize = std::max(1u, detonateCount);
+    const std::uint32_t idx = std::min(siblingIndex, std::max(1u, totalCount) - 1u);
+    const std::uint32_t wave = idx / groupSize;
+    const std::uint32_t slotInWave = idx % groupSize;
+    const std::uint32_t s = seed != 0u ? seed : HashMix(idx + 0x1B873593u);
+    const float jitter = 0.28f * HashUnitFloat(s, 40u);
+    return 0.55f + static_cast<float>(wave) * 1.80f + static_cast<float>(slotInWave) * 0.35f + jitter;
+  }
+
+  // Cooldown before an unperched butterfly seeks another enemy after its previous target died/invalidated.
+  [[nodiscard]] inline float ComputeSwarmReengageCooldown(std::uint32_t seed, std::uint32_t attempt) noexcept
+  {
+    const std::uint32_t s = seed != 0u ? seed : 0x51A7BEEFu;
+    return 1.10f + 1.50f * HashUnitFloat(s, 41u + attempt);
   }
 
   // Smooth multi-frequency 3D butterfly weave perpendicular to the flight direction + vertical bob.
