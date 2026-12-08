@@ -21,6 +21,8 @@ export namespace Firebird
 
     RE::FormID                projectileFormId{};
     RE::FormID                fireTrailSpellFormId{};
+    RE::FormID                perchDetonateSpellFormId{};
+    RE::FormID                perchDetonateExplosionFormId{};
     std::filesystem::path     sourceFile{};
     Config::ProjectileProfile config{};
 
@@ -260,6 +262,20 @@ export namespace Firebird
               resolved.config.fireTrail.enabled = false;
             }
           }
+          if (resolved.config.perch.detonateSpell) {
+            resolved.perchDetonateSpellFormId = ResolvePerchDetonateSpell(
+              dataHandler,
+              *resolved.config.perch.detonateSpell,
+              resolved.projectileFormId,
+              resolved.config.perch.params.enabled);
+          }
+          if (resolved.config.perch.detonateExplosion) {
+            resolved.perchDetonateExplosionFormId = ResolvePerchDetonateExplosion(
+              dataHandler,
+              *resolved.config.perch.detonateExplosion,
+              resolved.projectileFormId,
+              resolved.config.perch.params.enabled);
+          }
 
           if (resolved.config.ghostTrail.poolSlots > currentLimits.slotsPerProjectile) {
             resolved.config.ghostTrail.poolSlots = currentLimits.slotsPerProjectile;
@@ -414,6 +430,20 @@ export namespace Firebird
           resolved.config.fireTrail.enabled = false;
         }
       }
+      if (resolved.config.perch.detonateSpell && dataHandler) {
+        resolved.perchDetonateSpellFormId = ResolvePerchDetonateSpell(
+          dataHandler,
+          *resolved.config.perch.detonateSpell,
+          projectileFormId,
+          resolved.config.perch.params.enabled);
+      }
+      if (resolved.config.perch.detonateExplosion && dataHandler) {
+        resolved.perchDetonateExplosionFormId = ResolvePerchDetonateExplosion(
+          dataHandler,
+          *resolved.config.perch.detonateExplosion,
+          projectileFormId,
+          resolved.config.perch.params.enabled);
+      }
 
       {
         std::scoped_lock lock{ mutex_ };
@@ -461,12 +491,36 @@ export namespace Firebird
         patched->fireTrail.enabled = false;
       }
 
+      RE::FormID perchSpellId = it->second.perchDetonateSpellFormId;
+      if (patched->perch.detonateSpell && dataHandler) {
+        perchSpellId = ResolvePerchDetonateSpell(
+          dataHandler,
+          *patched->perch.detonateSpell,
+          projectileFormId,
+          patched->perch.params.enabled);
+      } else if (!patched->perch.detonateSpell) {
+        perchSpellId = 0;
+      }
+
+      RE::FormID perchExplId = it->second.perchDetonateExplosionFormId;
+      if (patched->perch.detonateExplosion && dataHandler) {
+        perchExplId = ResolvePerchDetonateExplosion(
+          dataHandler,
+          *patched->perch.detonateExplosion,
+          projectileFormId,
+          patched->perch.params.enabled);
+      } else if (!patched->perch.detonateExplosion) {
+        perchExplId = 0;
+      }
+
       {
         std::scoped_lock lock{ mutex_ };
         if (patched->ghostTrail.poolSlots > limits_.slotsPerProjectile) {
           patched->ghostTrail.poolSlots = limits_.slotsPerProjectile;
         }
         it->second.fireTrailSpellFormId = fireTrailId;
+        it->second.perchDetonateSpellFormId = perchSpellId;
+        it->second.perchDetonateExplosionFormId = perchExplId;
         it->second.SetConfig(std::move(*patched));
         ++revision_;
       }
@@ -609,6 +663,8 @@ export namespace Firebird
       updated.projectile = resolved.config.projectile;
       updated.fireTrail.spell = resolved.config.fireTrail.spell;
       updated.fireTrail.enabled = updated.fireTrail.enabled && resolved.fireTrailSpellFormId != 0;
+      updated.perch.detonateSpell = resolved.config.perch.detonateSpell;
+      updated.perch.detonateExplosion = resolved.config.perch.detonateExplosion;
       updated.ghostTrail.poolSlots = std::min(updated.ghostTrail.poolSlots, limits_.slotsPerProjectile);
 
       const auto& file = resolved.sourceFile;
@@ -840,6 +896,46 @@ export namespace Firebird
         return 0;
       }
       return spellForm->GetFormID();
+    }
+
+    static RE::FormID ResolvePerchDetonateSpell(
+      RE::TESDataHandler*     dataHandler,
+      const Config::FormSpec& spellSpec,
+      RE::FormID              projectileFormId,
+      bool                    warnIfMissing)
+    {
+      auto* spellForm = dataHandler->LookupForm<RE::SpellItem>(spellSpec.localFormId, spellSpec.plugin);
+      if (!spellForm || spellForm->IsDeleted()) {
+        if (warnIfMissing) {
+          logger::warn(
+            "Firebird: perch detonateSpell '{}|0x{:06X}' not found for projectile {:08X}",
+            spellSpec.plugin,
+            spellSpec.localFormId,
+            projectileFormId);
+        }
+        return 0;
+      }
+      return spellForm->GetFormID();
+    }
+
+    static RE::FormID ResolvePerchDetonateExplosion(
+      RE::TESDataHandler*     dataHandler,
+      const Config::FormSpec& explSpec,
+      RE::FormID              projectileFormId,
+      bool                    warnIfMissing)
+    {
+      auto* explForm = dataHandler->LookupForm<RE::BGSExplosion>(explSpec.localFormId, explSpec.plugin);
+      if (!explForm || explForm->IsDeleted()) {
+        if (warnIfMissing) {
+          logger::warn(
+            "Firebird: perch detonateExplosion '{}|0x{:06X}' not found for projectile {:08X}",
+            explSpec.plugin,
+            explSpec.localFormId,
+            projectileFormId);
+        }
+        return 0;
+      }
+      return explForm->GetFormID();
     }
 
     mutable std::mutex                              mutex_;

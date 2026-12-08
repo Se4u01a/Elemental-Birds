@@ -8,10 +8,12 @@
 import Firebird.FlightMath;
 import Firebird.Guardian;
 import Firebird.ProjectileModes;
+import Firebird.Swarm;
 
 namespace
 {
   namespace F = Firebird::Flight;
+  namespace Sw = Firebird::Swarm;
 
   int failures = 0;
 
@@ -952,6 +954,115 @@ namespace
     Check(!snapshot.FindMode(0xAA02u).has_value(),
       "ProjectileModeSnapshot drops entries removed from active set");
   }
+
+  void TestBakedTranslationAndClockOnly()
+  {
+    constexpr std::array scalarKeys{ -10.0f, 0.0f, 10.0f, 0.0f };
+    Check(Near(F::SampleBakedScalar(0.0f, 1.0f, scalarKeys), -10.0f) &&
+            Near(F::SampleBakedScalar(0.125f, 1.0f, scalarKeys), -5.0f) &&
+            Near(F::SampleBakedScalar(0.5f, 1.0f, scalarKeys), 10.0f) &&
+            Near(F::SampleBakedScalar(1.0f, 1.0f, scalarKeys), -10.0f),
+      "SampleBakedScalar interpolates linearly and wraps across loop boundary");
+
+    constexpr std::array singleKey{ 7.5f };
+    Check(Near(F::SampleBakedScalar(0.37f, 2.0f, singleKey), 7.5f),
+      "SampleBakedScalar supports 1-key constant hold pose");
+
+    constexpr std::array vecKeys{
+      F::Vec3{ 0.0f, 0.0f, 0.0f },
+      F::Vec3{ 4.0f, -2.0f, 6.0f }
+    };
+    const auto mid = F::SampleBakedTranslation(0.25f, 1.0f, vecKeys);
+    Check(Near(mid.x, 2.0f) && Near(mid.y, -1.0f) && Near(mid.z, 3.0f),
+      "SampleBakedTranslation interpolates 3D vectors linearly");
+
+    Check(Near(F::SampleNodeScalar(0.25f, 1.0f, 8.0f, 2.0f), 10.0f) &&
+            Near(F::SampleNodeScalar(0.75f, 1.0f, 8.0f, 2.0f), -6.0f),
+      "SampleNodeScalar oscillates symmetrically around bias");
+
+    F::FlightParams params{};
+    F::FlightController ctrl;
+    ctrl.Initialize({ 0.0f, 600.0f, 0.0f }, params);
+    ctrl.AdvanceClockOnly(0.45f);
+    ctrl.AdvanceClockOnly(0.30f);
+    Check(Near(ctrl.Elapsed(), 0.75f), "AdvanceClockOnly accumulates elapsed time for perched animations");
+  }
+
+  void TestSwarmFanAndPerchDetonation()
+  {
+    // Given swarm count = 5 with yaw spread 42 deg and speedJitter 0.12
+    // When computing sibling launch plans 1..4 around baseAngles = {0, 0}
+    // Then siblings fan out symmetrically (-21, -10.5, +10.5, +21 deg), offset laterally, and stagger animation phase
+    Sw::SwarmParams sp{};
+    sp.count = 5u;
+    sp.spreadYawDeg = 42.0f;
+    sp.spreadPitchDeg = 14.0f;
+    sp.spawnOffsetRadius = 18.0f;
+    sp.speedJitter = 0.12f;
+
+    const F::Vec3 origin{ 100.0f, 200.0f, 120.0f };
+    const F::EulerAngles baseAngles{ 0.0f, 0.0f };
+    const auto s1 = Sw::ComputeSiblingLaunch(1, 5, origin, baseAngles, sp);
+    const auto s2 = Sw::ComputeSiblingLaunch(2, 5, origin, baseAngles, sp);
+    const auto s3 = Sw::ComputeSiblingLaunch(3, 5, origin, baseAngles, sp);
+    const auto s4 = Sw::ComputeSiblingLaunch(4, 5, origin, baseAngles, sp);
+
+    Check(Near(s1.angles.yaw, -s2.angles.yaw, 1.0e-3f) && Near(s3.angles.yaw, -s4.angles.yaw, 1.0e-3f),
+      "swarm sibling yaw angles are symmetric pairs around primary heading");
+    Check(std::abs(s3.angles.yaw) > std::abs(s1.angles.yaw) && Near(s4.angles.yaw, 21.0f * F::kDegToRad, 1.0e-3f),
+      "outer siblings span full half-spread yaw");
+    Check(s1.angles.pitch < 0.0f && s3.angles.pitch < s1.angles.pitch,
+      "outer siblings lift gently upward on launch");
+    Check(s1.origin.x < origin.x && s2.origin.x > origin.x && s3.origin.x < s1.origin.x && s4.origin.x > s2.origin.x,
+      "siblings spread laterally without overlapping at spawn");
+    Check(Near(s1.animationPhaseOffset, 0.2f) && Near(s4.animationPhaseOffset, 0.8f),
+      "siblings receive evenly staggered wing animation phase offsets");
+    Check(s1.speedMultiplier < 1.0f && s2.speedMultiplier > 1.0f,
+      "speedJitter alternates sibling speeds cleanly");
+
+    // Bone and fallback perch poses push butterflies outward onto surface
+    const auto bonePose = Sw::ComputeBonePerchPose(
+      0, F::Vec3{ 115.0f, 200.0f, 160.0f }, F::Vec3{ 100.0f, 200.0f, 100.0f }, 0.0f, 14.0f);
+    Check(Near(bonePose.position.x, 129.0f, 0.2f) && Near(bonePose.position.y, 200.0f, 0.2f),
+      "ComputeBonePerchPose offsets outward along radial normal from actor center");
+
+    const auto fb0 = Sw::ComputeFallbackPerchPose(0, { 0.0f, 0.0f, 0.0f }, 0.0f, 120.0f, 22.0f, 14.0f);
+    const auto fb1 = Sw::ComputeFallbackPerchPose(1, { 0.0f, 0.0f, 0.0f }, 0.0f, 120.0f, 22.0f, 14.0f);
+    Check(Near(std::hypot(fb0.position.x, fb0.position.y), 36.0f, 0.2f) &&
+            F::Distance(fb0.position, fb1.position) > 20.0f,
+      "ComputeFallbackPerchPose distributes perched slots around actor body without overlap");
+
+    // Perch group threshold (5 butterflies -> arm -> 1.0s countdown -> detonate + reset)
+    Sw::PerchGroupState group{};
+    const auto below = Sw::StepPerchGroup(group, 4u, 5u, 1.0f, 0.5f);
+    Check(!below.armed && !below.detonateNow && !group.armed,
+      "fewer than 5 perched butterflies do not arm detonation");
+
+    const auto armed1 = Sw::StepPerchGroup(group, 5u, 5u, 1.0f, 0.4f);
+    Check(armed1.armed && !armed1.detonateNow && Near(armed1.countdown, 0.4f),
+      "reaching 5 perched butterflies arms the 1.0s countdown");
+
+    const auto armed2 = Sw::StepPerchGroup(group, 5u, 5u, 1.0f, 0.5f);
+    Check(armed2.armed && !armed2.detonateNow && Near(armed2.countdown, 0.9f),
+      "countdown accumulates cleanly without premature detonation");
+
+    const auto boom = Sw::StepPerchGroup(group, 5u, 5u, 1.0f, 0.15f);
+    Check(boom.detonateNow && !boom.armed && !group.armed && Near(group.countdown, 0.0f),
+      "detonates at >= 1.0s and resets group state");
+
+    // Independent element stacks on same enemy do not interfere
+    Sw::PerchGroupState fireGroup{};
+    Sw::PerchGroupState frostGroup{};
+    (void)Sw::StepPerchGroup(fireGroup, 5u, 5u, 1.0f, 0.5f);
+    const auto frostStep = Sw::StepPerchGroup(frostGroup, 3u, 5u, 1.0f, 0.5f);
+    Check(fireGroup.armed && !frostGroup.armed && !frostStep.armed,
+      "separate element perch groups track thresholds independently");
+
+    // Losing all perched butterflies cancels armed countdown
+    const auto canceled = Sw::StepPerchGroup(fireGroup, 0u, 5u, 1.0f, 0.1f);
+    Check(!canceled.armed && !canceled.detonateNow && !fireGroup.armed,
+      "zero perched butterflies resets an armed group cleanly");
+  }
 }
 
 int main()
@@ -981,6 +1092,8 @@ int main()
   TestProgressiveProximityHomingCannotMiss();
   TestTargetPriorityCombatAndForwardCone();
   TestConfigurablePatrolOrbitAndCollisionSuppression();
+  TestBakedTranslationAndClockOnly();
+  TestSwarmFanAndPerchDetonation();
 
   if (failures != 0) {
     std::fprintf(stderr, "FlightMathTests: %d failure(s)\n", failures);

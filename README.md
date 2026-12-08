@@ -1,6 +1,6 @@
 # Firebird
 
-SKSE-плагин для **Skyrim SE 1.5.97 / AE 1.6.1170 / VR 1.4.15** (единая DLL на `CommonLibSSE-NG`, C++23 модули `.ixx`): три стихийных донаводящихся анимированных ястреба (**Firebird** — огонь, **FrostBird** — мороз, **LightningBird** — молнии), **Ember Drake**, три стихийных усиления-стража, живые настройки в SKSE Menu Framework и **публичный Developer API v1** (C-ABI, header-only C++ Builder SDK, Papyrus API и живой обратимый редактор заклинаний).
+SKSE-плагин для **Skyrim SE 1.5.97 / AE 1.6.1170 / VR 1.4.15** (единая DLL на `CommonLibSSE-NG`, C++23 модули `.ixx`): три стихийных донаводящихся анимированных ястреба (**Firebird** — огонь, **FrostBird** — мороз, **LightningBird** — молнии), **Ember Drake**, три стихийных усиления-стража, три стихийных роя бабочек (**Fire Butterflies**, **Frost Butterflies**, **Lightning Butterflies**), живые настройки в SKSE Menu Framework и **публичный Developer API v1** (C-ABI, header-only C++ Builder SDK, Papyrus API и живой обратимый редактор заклинаний).
 
 Полная спецификация: [`docs/SPEC.md`](docs/SPEC.md). Руководство для разработчиков SKSE-плагинов и модмейкеров: [`docs/DEVELOPER_API.md`](docs/DEVELOPER_API.md).
 
@@ -8,7 +8,7 @@ SKSE-плагин для **Skyrim SE 1.5.97 / AE 1.6.1170 / VR 1.4.15** (еди�
 
 Общий SKSE-плагин и пакет заклинаний Firebird можно установить отдельно. Фабрика v1 собирает внешний мод из описания заклинания и модели. Пример Arc Ring включает навигацию, доворот, запечённую анимацию и шлейф. [Сборка своего заклинания](docs/SPELL_API.md).
 
-Пакет Firebird содержит три стихийных снаряда, Ember Drake и три усиления со стражами. Текущее состояние и результаты проверки описаны в [STATUS.md](docs/STATUS.md). [Дорожная карта](docs/PLAN.md).
+Пакет Firebird содержит три стихийных ястреба, Ember Drake, три усиления со стражами и три стихийных роя бабочек. Текущее состояние и результаты проверки описаны в [STATUS.md](docs/STATUS.md). [Дорожная карта](docs/PLAN.md).
 
 Огненный ястреб светится золотисто-оранжевым и рассыпает искры за хвостом. В стандартном режиме `SmoothPhantom` три силуэта движутся за каждой птицей по её траектории и затухают после попадания.
 
@@ -49,6 +49,11 @@ Firebird предоставляет открытый ABI-стабильный AP
    help "Frost Guardian" 4 SPEL
    help "Lightning Guardian" 4 SPEL
    player.addspell <FormID_нужного_усиления>
+
+   help "Fire Butterflies" 4 SPEL
+   help "Frost Butterflies" 4 SPEL
+   help "Lightning Butterflies" 4 SPEL
+   player.addspell <FormID_нужного_роя_бабочек>
    ```
 4. При установленном **SKSE Menu Framework** нажмите горячую клавишу меню (по умолчанию F1) и откройте **Firebird → Spells**. Выберите заклинание по его игровому имени. Настройте полет, обход препятствий, анимацию или шлейф, затем нажмите **Применить и сохранить**. Внешние заклинания с загруженным JSON-профилем появляются в списке автоматически. Размер пула силуэтов и общий предел трекинга задаются в `Firebird.ini`.
 5. Лог плагина: `%USERPROFILE%\Documents\My Games\Skyrim Special Edition\SKSE\Firebird.log`.
@@ -64,6 +69,8 @@ Firebird, FrostBird и LightningBird относятся к Разрушению 
 Игровая переменная `FirebirdBirdLimit` задаёт общий лимит стражей всех стихий и патрульных птиц игрока. По умолчанию он равен 6. Например, `set FirebirdBirdLimit to 4` меняет лимит на 4. При полной квоте такт усиления пропускается, а новый ручной каст патрульной птицы сначала освобождает место старейшей ожидающей. Верхняя граница задана `MaxActiveBirds` в `Firebird.ini`. При отсутствии игровой переменной используется `MaxPlayerPatrols`.
 
 Наземные пятна появляются под пройденным маршрутом птицы, повторяя его повороты и спуски. Каждая стихия оставляет свой эффект на поверхности, где он постепенно угасает.
+
+**Fire Butterflies**, **Frost Butterflies** и **Lightning Butterflies** — три стихийных роя бабочек (Разрушение уровня «Ученик», 35 маны) с запечённой ванильной анимацией взмахов и полётного покачивания (`config/Firebird/Butterflies.json`). Один каст выпускает веер из 5 бабочек, которые наводятся на врагов и садятся на них; при накоплении 5 бабочек одной стихии на одном враге (стеки разных стихий считаются независимо) они учащённо дрожат и через 1 секунду детонируют стихийным взрывом. Параметры роя и посадки настраиваются в **Firebird → Spells**, JSON (`swarm` / `perch`) и `FirebirdBuilder.hpp`.
 
 **Ember Drake** — прототип огненного мини-дракона размером с ястреба. Его собственный цикл анимации управляет корпусом, двумя секциями каждого крыла и двумя суставами хвоста. У модели удлинённая шея, широкие перепончатые крылья, светящиеся глаза и искры в полёте. Для обновления прежней установки нужны вместе `FirebirdSpell.esp`, `EmberDrake.nif` и дорожки в `EmberDrake.json`. Заклинание использует наведение, огненный взрыв, наземный след и перки Разрушения Firebird.
 
@@ -103,9 +110,10 @@ powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 test
 # Только авто-инварианты (< 1 с)
 powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 invariants
 
-# Проверка детерминированных ассетов (4 NIF и ESP)
+# Проверка детерминированных ассетов (7 NIF и ESP)
 python .\tools\BuildHawkNif.py --check
 python .\tools\BuildDrakeNif.py --check
+python .\tools\BuildButterflyNif.py --check
 python .\tools\BuildEsp.py --check
 
 # Сборка диагностической версии с подробными DEBUG-логами

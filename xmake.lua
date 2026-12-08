@@ -49,7 +49,7 @@ target("Firebird")
 target("Firebird.FlightMathTests")
     set_kind("binary")
     set_default(false)
-    add_files("src/domain/FlightMath.ixx", "src/domain/Guardian.ixx", "src/domain/ProjectileModes.ixx", "tests/FlightMathTests.cpp")
+    add_files("src/domain/FlightMath.ixx", "src/domain/Guardian.ixx", "src/domain/ProjectileModes.ixx", "src/domain/Swarm.ixx", "tests/FlightMathTests.cpp")
     add_cxxflags("/utf-8", "/Zc:preprocessor", "/W4", "/WX", {tools = "cl"})
 
 target("Firebird.CoverageTests")
@@ -75,6 +75,7 @@ target("Firebird.ConfigTests")
         "src/domain/Json.ixx",
         "src/domain/Navigation.ixx",
         "src/domain/ProjectileModes.ixx",
+        "src/domain/Swarm.ixx",
         "src/domain/Config.ixx",
         "src/domain/SpellMenu.ixx",
         "src/domain/SpellPatch.ixx",
@@ -101,6 +102,7 @@ target("Firebird.ValidateProfile")
         "src/domain/Json.ixx",
         "src/domain/Navigation.ixx",
         "src/domain/ProjectileModes.ixx",
+        "src/domain/Swarm.ixx",
         "src/domain/Config.ixx",
         "tools/ValidateProfile.cpp"
     )

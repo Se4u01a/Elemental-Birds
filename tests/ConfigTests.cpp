@@ -938,6 +938,112 @@ namespace
     Check(!Cfg::ParseSingleProfileJson(R"({"flight":{"ignoreCollisionUntilImpact":"yes"}})").has_value(),
       "rejects non-boolean ignoreCollisionUntilImpact");
   }
+
+  void TestSwarmPerchAndTranslateNodeAnimations()
+  {
+    constexpr std::string_view kJson = R"json({
+  "projectiles": [
+    {
+      "projectile": "FirebirdSpell.esp|0x0008B0",
+      "swarm": {
+        "count": 5,
+        "spreadYawDeg": 42.0,
+        "spreadPitchDeg": 14.0,
+        "spawnOffsetRadius": 18.0,
+        "speedJitter": 0.12
+      },
+      "perch": {
+        "enabled": true,
+        "attachDistance": 64.0,
+        "surfaceOffset": 14.0,
+        "maxPerchTime": 15.0,
+        "detonateCount": 5,
+        "detonateDelay": 1.0,
+        "detonateRadius": 320.0,
+        "detonateSpell": "FirebirdSpell.esp|0x0008B4",
+        "detonateExplosion": "FirebirdSpell.esp|0x000801"
+      },
+      "nodeAnimations": [
+        { "node": "ButterflyWingFlap", "channel": "translate", "state": "flight", "axis": "Z", "frequencyHz": 3.745, "samples": [-10.0, 0.0, 10.0] },
+        { "node": "ButterflyWingFlap", "channel": "translate", "state": "perched", "axis": "Z", "frequencyHz": 0.45, "samples": [10.0, 7.5] },
+        { "node": "ButterflyWingFlap", "channel": "translate", "state": "armed", "axis": "Z", "frequencyHz": 11.0, "samples": [-10.0, 10.0] },
+        { "node": "ButterflyBody", "channel": "translate", "state": "flight", "frequencyHz": 0.151, "samplesVec3": [[0.0, -0.45, 1.06], [2.5, -0.5, -2.0]] }
+      ]
+    }
+  ]
+})json";
+
+    const auto parsed = Cfg::ParseProfilesJson(kJson);
+    Check(parsed.has_value() && parsed->size() == 1, "parses swarm, perch, and state-filtered translate nodeAnimations");
+    if (!parsed || parsed->size() != 1) {
+      return;
+    }
+    const auto serialized = Cfg::SerializeProfilesJson(*parsed);
+    const auto reparsed = Cfg::ParseProfilesJson(serialized);
+    Check(reparsed.has_value() && reparsed->size() == 1, "round-trip serialization of swarm/perch/translate tracks parses");
+    if (reparsed && reparsed->size() == 1) {
+      const auto& p = reparsed->front();
+      Check(p.swarm.count == 5u && Near(p.swarm.spreadYawDeg, 42.0f) && Near(p.swarm.speedJitter, 0.12f),
+        "swarm parameters survive round-trip");
+      Check(p.perch.params.enabled && p.perch.params.detonateCount == 5u &&
+              Near(p.perch.params.detonateDelay, 1.0f) && Near(p.perch.params.detonateRadius, 320.0f) &&
+              p.perch.detonateSpell == Cfg::FormSpec{ "FirebirdSpell.esp", 0x8B4u } &&
+              p.perch.detonateExplosion == Cfg::FormSpec{ "FirebirdSpell.esp", 0x801u },
+        "perch parameters and FormSpecs survive round-trip");
+      Check(p.nodeAnimations.size() == 4 &&
+              p.nodeAnimations[0].channel == Cfg::NodeAnimationChannel::Translate &&
+              p.nodeAnimations[0].state == Cfg::NodeAnimationState::Flight &&
+              p.nodeAnimations[1].state == Cfg::NodeAnimationState::Perched &&
+              p.nodeAnimations[2].state == Cfg::NodeAnimationState::Armed &&
+              p.nodeAnimations[3].samplesVec3.size() == 2,
+        "translate nodeAnimations preserve state filters and vec3 samples");
+    }
+
+    // Invalid swarm/perch/translate configs rejected
+    Check(!Cfg::ParseSingleProfileJson(R"({"swarm":{"count":0}})").has_value(), "rejects swarm.count == 0");
+    Check(!Cfg::ParseSingleProfileJson(R"({"swarm":{"count":99}})").has_value(), "rejects swarm.count > 16");
+    Check(!Cfg::ParseSingleProfileJson(R"({"perch":{"detonateCount":0}})").has_value(), "rejects perch.detonateCount == 0");
+    Check(!Cfg::ParseSingleProfileJson(R"({"nodeAnimations":[{"node":"B","channel":"translate","samples":[1,2],"amplitude":3}]})").has_value(),
+      "rejects translate nodeAnimation specifying multiple value sources");
+    Check(!Cfg::ParseSingleProfileJson(R"({"nodeAnimations":[{"node":"B","channel":"translate","state":"flight","samples":[1]},{"node":"B","channel":"translate","state":"flight","samples":[2]}]})").has_value(),
+      "rejects duplicate (node, channel, state) in nodeAnimations");
+  }
+
+  void TestProductionButterfliesJson()
+  {
+    std::ifstream in(FindBundledProfile("Butterflies.json"), std::ios::binary);
+    Check(static_cast<bool>(in), "opens production config/Firebird/Butterflies.json");
+    if (!in) {
+      return;
+    }
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const auto parsed = Cfg::ParseProfilesJson(text);
+    Check(parsed.has_value(), "production Butterflies.json parses cleanly");
+    if (!parsed) {
+      std::fprintf(stderr, "  error: %s\n", parsed.error().message.c_str());
+      return;
+    }
+    Check(parsed->size() == 3, "production Butterflies.json defines 3 elemental butterfly profiles");
+    if (parsed->size() == 3) {
+      constexpr std::array<std::uint32_t, 3> expectedProj{ 0x8B0u, 0x8C0u, 0x8D0u };
+      constexpr std::array<std::uint32_t, 3> expectedSpell{ 0x8B4u, 0x8C4u, 0x8D4u };
+      constexpr std::array<std::uint32_t, 3> expectedExpl{ 0x801u, 0x861u, 0x871u };
+      for (std::size_t i = 0; i < 3; ++i) {
+        const auto& prof = (*parsed)[i];
+        Check(prof.projectile == Cfg::FormSpec{ "FirebirdSpell.esp", expectedProj[i] },
+          "butterfly profile projectile FormID matches BuildEsp.py");
+        Check(prof.swarm.count == 5u, "butterfly profile spawns 5 butterflies per cast");
+        Check(prof.perch.params.enabled && prof.perch.params.detonateCount == 5u &&
+                Near(prof.perch.params.detonateDelay, 1.0f),
+          "butterfly profile perches and detonates after 1.0s at 5 stacks");
+        Check(prof.perch.detonateSpell == Cfg::FormSpec{ "FirebirdSpell.esp", expectedSpell[i] } &&
+                prof.perch.detonateExplosion == Cfg::FormSpec{ "FirebirdSpell.esp", expectedExpl[i] },
+          "butterfly profile links elemental detonation spell and explosion");
+        Check(prof.flight.ignoreCollisionUntilImpact && prof.nodeAnimations.size() == 6,
+          "butterfly profile suppresses collisions and defines all 6 baked state tracks");
+      }
+    }
+  }
 }
 
 int main()
@@ -958,6 +1064,8 @@ int main()
   TestProductionFirebirdSpellJson();
   TestProductionEmberDrakeJson();
   TestOrbitAndCollisionConfigRoundTrip();
+  TestSwarmPerchAndTranslateNodeAnimations();
+  TestProductionButterfliesJson();
 
   if (failures != 0) {
     std::fprintf(stderr, "ConfigTests: %d failure(s)\n", failures);

@@ -243,6 +243,14 @@ def check_configs(errors: list[str]) -> None:
                 spell = fire_trail.get("spell")
                 if not isinstance(spell, str) or not FORM_SPEC_RE.match(spell):
                     errors.append(f"{rel}: projectiles[{idx}].fireTrail.spell invalid FormSpec '{spell}'")
+            perch = item.get("perch")
+            if isinstance(perch, dict) and perch.get("enabled"):
+                det_spell = perch.get("detonateSpell")
+                if det_spell is not None and (not isinstance(det_spell, str) or not FORM_SPEC_RE.match(det_spell)):
+                    errors.append(f"{rel}: projectiles[{idx}].perch.detonateSpell invalid FormSpec '{det_spell}'")
+                det_expl = perch.get("detonateExplosion")
+                if det_expl is not None and (not isinstance(det_expl, str) or not FORM_SPEC_RE.match(det_expl)):
+                    errors.append(f"{rel}: projectiles[{idx}].perch.detonateExplosion invalid FormSpec '{det_expl}'")
 
 
 def load_module(script_name: str, module_name: str):
@@ -402,6 +410,97 @@ def check_guardian_spells(blob: bytes, bindings: tuple, limit: int, errors: list
             errors.append(f"{prefix} must use a distinct projectile with the original attack's visual and impact data")
 
 
+def check_butterfly_spells(blob: bytes, specs: tuple, errors: list[str]) -> None:
+    try:
+        records = generated_magic_records(blob)
+    except (ValueError, struct.error) as error:
+        errors.append(f"Cannot read FirebirdSpell.esp for Butterfly checks: {error}")
+        return
+    for spec in specs:
+        proj = dict(records.get(spec.proj_fid, []))
+        proj_data = proj.get(b"DATA", b"")
+        if (
+            proj.get(b"MODL") != (spec.model + "\0").encode("ascii")
+            or len(proj_data) != 92
+            or struct.unpack_from("<HH", proj_data) != (0, 1)
+            or struct.unpack_from("<I", proj_data, 0x24)[0] != 0
+        ):
+            errors.append(f"{spec.prefix}Proj must be a contact-explosion-free missile linking {spec.model}")
+
+        cast_spel = dict(records.get(spec.cast_spel_fid, []))
+        expected_cast_spit = struct.pack("<IIIfIIffI", 35, 1, 0, 0.35, 1, 2, 0.0, 0.0, 0x000C44BF)
+        if cast_spel.get(b"SPIT") != expected_cast_spit or cast_spel.get(b"EFID") != struct.pack("<I", spec.cast_mgef_fid):
+            errors.append(f"{spec.prefix}Spell must be an Aimed Apprentice Destruction cast carrier")
+
+        det_spel = dict(records.get(spec.det_spel_fid, []))
+        expected_det_spit = struct.pack("<IIIfIIffI", 0, 1, 0, 0.0, 1, 1, 0.0, 0.0, 0)
+        if det_spel.get(b"SPIT") != expected_det_spit:
+            errors.append(f"{spec.prefix}DetonateSpell must be a zero-cost Touch Fire-and-Forget spell")
+
+        det_mgef = dict(records.get(spec.det_mgef_fid, []))
+        det_data = det_mgef.get(b"DATA", b"")
+        if (
+            len(det_data) != 152
+            or struct.unpack_from("<ii", det_data, 0x0C) != (20, spec.resist_av)
+            or struct.unpack_from("<II", det_data, 0x50) != (1, 1)
+            or not (struct.unpack_from("<I", det_data)[0] & (1 << 21))
+            or det_mgef.get(b"KWDA") != struct.pack("<I", spec.keyword)
+        ):
+            errors.append(f"{spec.prefix}DetonateEffect has incorrect Destruction Touch damage data")
+
+
+def check_butterfly_nifs(errors: list[str]) -> None:
+    generator = load_module("BuildButterflyNif.py", "firebird_build_butterfly")
+    if generator is None:
+        errors.append("Cannot import tools/BuildButterflyNif.py")
+        return
+
+    bsa_available = generator.DEFAULT_BSA.is_file()
+    for variant in generator.BUTTERFLY_VARIANTS:
+        nif_path = ROOT / "content" / "meshes" / "Firebird" / variant.filename
+        if not nif_path.is_file():
+            errors.append(
+                f"Missing content/meshes/Firebird/{variant.filename} (run 'python tools/BuildButterflyNif.py')"
+            )
+            continue
+        actual = nif_path.read_bytes()
+        for err in generator.verify_butterfly_nif(actual, variant):
+            errors.append(err)
+        if bsa_available:
+            expected = generator.build_butterfly_variant_nif(variant, bsa_path=generator.DEFAULT_BSA)
+            if actual != expected:
+                errors.append(
+                    f"content/meshes/Firebird/{variant.filename} is out of sync with tools/BuildButterflyNif.py "
+                    f"({len(actual)} vs {len(expected)} bytes)"
+                )
+
+    cfg_path = ROOT / "config" / "Firebird" / "Butterflies.json"
+    if not cfg_path.is_file():
+        errors.append("Missing config/Firebird/Butterflies.json")
+        return
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        profiles = data["projectiles"]
+        if len(profiles) != len(generator.BUTTERFLY_VARIANTS):
+            errors.append(f"Butterflies.json must define {len(generator.BUTTERFLY_VARIANTS)} profiles")
+        for idx, profile in enumerate(profiles):
+            if profile.get("swarm", {}).get("count") != 5:
+                errors.append(f"Butterflies.json projectiles[{idx}] must default to swarm.count == 5")
+            perch = profile.get("perch", {})
+            if not perch.get("enabled") or perch.get("detonateCount") != 5:
+                errors.append(f"Butterflies.json projectiles[{idx}] must enable perch detonation with detonateCount == 5")
+            tracks = profile.get("nodeAnimations", [])
+            state_nodes = {(t.get("state"), t.get("node"), t.get("channel")) for t in tracks}
+            for st in ("flight", "perched", "armed"):
+                for node in (generator.BODY_BONE_NAME, generator.WING_BONE_NAME):
+                    if (st, node, "translate") not in state_nodes:
+                        errors.append(
+                            f"Butterflies.json projectiles[{idx}] missing translate track for ({st}, {node})"
+                        )
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        errors.append(f"Cannot verify Butterflies.json: {error}")
+
+
 def check_esp_and_formid_sync(errors: list[str]) -> None:
     esp_path = ROOT / "content" / "FirebirdSpell.esp"
     build_esp = load_module("BuildEsp.py", "firebird_build_esp")
@@ -434,6 +533,7 @@ def check_esp_and_formid_sync(errors: list[str]) -> None:
 
     check_destruction_spells(actual_blob, errors)
     check_guardian_spells(actual_blob, build_esp.GUARDIAN_SPELLS, build_esp.FID_GLOB_BIRD_LIMIT, errors)
+    check_butterfly_spells(actual_blob, build_esp.BUTTERFLY_SPECS, errors)
 
     # Verify ESL local FormID range (0x800..0xFFF) and JSON <-> ESP FormID sync.
     exported: dict[str, tuple[str, int]] = build_esp.EXPORTED_FORMS
@@ -475,11 +575,26 @@ def check_esp_and_formid_sync(errors: list[str]) -> None:
                             f"{json_path.name} projectiles[{idx}].fireTrail.spell '{spell_spec}' "
                             f"does not match a SPEL FormID in tools/BuildEsp.py"
                         )
+            perch = item.get("perch", {})
+            if isinstance(perch, dict) and perch.get("enabled"):
+                for field_name, expected_type in (("detonateSpell", "SPEL"), ("detonateExplosion", "EXPL")):
+                    spec_val = perch.get(field_name)
+                    if not isinstance(spec_val, str):
+                        continue
+                    pm = FORM_SPEC_RE.match(spec_val)
+                    if pm and pm.group(1).lower() == "firebirdspell.esp":
+                        local_id = int(pm.group(2), 16)
+                        found = forms_by_local_id.get(local_id)
+                        if not found or found[0] != expected_type:
+                            errors.append(
+                                f"{json_path.name} projectiles[{idx}].perch.{field_name} '{spec_val}' "
+                                f"does not match a {expected_type} FormID in tools/BuildEsp.py"
+                            )
 
     # Run SkyrimTools espscan.py when available in the local environment.
     if SKYRIM_TOOLS_ESPSCAN.is_file():
         found_edids: set[str] = set()
-        for prefix in ("Firebird", "FrostBird", "LightningBird", "EmberDrake"):
+        for prefix in ("Firebird", "FrostBird", "LightningBird", "EmberDrake", "FireButterfly", "FrostButterfly", "LightningButterfly"):
             proc = subprocess.run(
                 [sys.executable, str(SKYRIM_TOOLS_ESPSCAN), str(esp_path), "text", prefix],
                 capture_output=True,
@@ -574,6 +689,7 @@ def main() -> int:
     check_esp_and_formid_sync(errors)
     check_hawk_nifs(errors)
     check_drake_nif(errors)
+    check_butterfly_nifs(errors)
     check_xmake_version(errors)
 
     if errors:
@@ -583,7 +699,7 @@ def main() -> int:
 
     print(
         f"[INVARIANT OK] Checked {len(files)} files: domain isolation, public C-ABI & Papyrus sync, "
-        f"UTF-8/EOL, PS5.1 ASCII, configs, ESP/FormID sync, hawk and Ember Drake NIFs, xmake version"
+        f"UTF-8/EOL, PS5.1 ASCII, configs, ESP/FormID sync, hawk, Ember Drake, and butterfly NIFs, xmake version"
     )
     return 0
 

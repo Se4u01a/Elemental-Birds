@@ -45,6 +45,11 @@ Ember Drake (0x01000890..0x01000892):
 Guardians (0x010008A0..0x010008A6):
   FirebirdBirdLimit GLOB and three timed self enhancements with their own MGEF.
 
+Butterfly Swarms (0x010008B0..0x010008D4):
+  0x010008B0..0x010008B4 FireButterfly      - Fire Butterflies swarm spell (5 per cast, 5 perched -> 1s fire detonation)
+  0x010008C0..0x010008C4 FrostButterfly     - Frost Butterflies swarm spell (5 per cast, 5 perched -> 1s frost detonation)
+  0x010008D0..0x010008D4 LightningButterfly - Lightning Butterflies swarm spell (5 per cast, 5 perched -> 1s shock detonation)
+
 Every vanilla Skyrim.esm FormID, NIF path, and binary subrecord layout was audited directly against Skyrim.esm.
 """
 
@@ -54,6 +59,7 @@ import pathlib
 import struct
 import sys
 
+from ButterflyRecords import BUTTERFLY_SPECS, build_butterfly_records
 from SpellRecords import (
     VANILLA_EQUIP_EITHER,
     VANILLA_LIGHT_FIREBALL,
@@ -123,7 +129,7 @@ GUARDIAN_SPELLS = (
     (0x010008A3, 0x010008A4, FID_SPEL_FROSTBIRD, FID_PROJ_FROST_GUARDIAN, "FirebirdFrostGuardian", "Frost Guardian"),
     (0x010008A5, 0x010008A6, FID_SPEL_LIGHTNINGBIRD, FID_PROJ_SHOCK_GUARDIAN, "FirebirdLightningGuardian", "Lightning Guardian"),
 )
-NEXT_OBJECT_ID           = 0x000008AA
+NEXT_OBJECT_ID           = 0x000008D5
 
 # Exported FormID map consumed by tools/CheckInvariants.py for JSON <-> ESP sync verification.
 EXPORTED_FORMS: dict[str, tuple[str, int]] = {
@@ -163,6 +169,12 @@ for guardian_spell, guardian_effect, _attack, guardian_projectile, prefix, _name
     EXPORTED_FORMS[prefix + "Spell"] = ("SPEL", guardian_spell & 0x00FFFFFF)
     EXPORTED_FORMS[prefix + "Effect"] = ("MGEF", guardian_effect & 0x00FFFFFF)
     EXPORTED_FORMS[prefix + "Proj"] = ("PROJ", guardian_projectile & 0x00FFFFFF)
+for bspec in BUTTERFLY_SPECS:
+    EXPORTED_FORMS[bspec.prefix + "Proj"] = ("PROJ", bspec.proj_fid & 0x00FFFFFF)
+    EXPORTED_FORMS[bspec.prefix + "Effect"] = ("MGEF", bspec.cast_mgef_fid & 0x00FFFFFF)
+    EXPORTED_FORMS[bspec.prefix + "Spell"] = ("SPEL", bspec.cast_spel_fid & 0x00FFFFFF)
+    EXPORTED_FORMS[bspec.prefix + "DetonateEffect"] = ("MGEF", bspec.det_mgef_fid & 0x00FFFFFF)
+    EXPORTED_FORMS[bspec.prefix + "DetonateSpell"] = ("SPEL", bspec.det_spel_fid & 0x00FFFFFF)
 
 # Verified vanilla Skyrim.esm FormIDs (master index 0x00) — Fire
 VANILLA_SND_FIREBALL_EXP    = 0x0002518E  # MAGDestructionFireballExplosion
@@ -864,6 +876,7 @@ def build_firebird_esp() -> bytes:
         build_guardian_enhancement(spell, effect, prefix, name)
         for spell, effect, _attack, _projectile, prefix, name in GUARDIAN_SPELLS
     ]
+    butterfly_records = [build_butterfly_records(bspec) for bspec in BUTTERFLY_SPECS]
     bird_limit = rec(
         "GLOB", FID_GLOB_BIRD_LIMIT,
         sub("EDID", zstr("FirebirdBirdLimit")) + sub("FNAM", b"l") + sub("FLTV", struct.pack("<f", 6.0)),
@@ -879,7 +892,8 @@ def build_firebird_esp() -> bytes:
             + mgef_lightningbird
             + mgef_lightning_trail
             + mgef_drake
-            + b"".join(marker for marker, _ in guardian_records),
+            + b"".join(marker for marker, _ in guardian_records)
+            + b"".join(cast_mgef + det_mgef for _, cast_mgef, _, det_mgef, _ in butterfly_records),
         )
         + grup_top(
             "SPEL",
@@ -890,7 +904,8 @@ def build_firebird_esp() -> bytes:
             + spel_lightningbird
             + spel_lightning_trail
             + spel_drake
-            + b"".join(spell for _, spell in guardian_records),
+            + b"".join(spell for _, spell in guardian_records)
+            + b"".join(cast_spel + det_spel for _, _, cast_spel, _, det_spel in butterfly_records),
         )
         + grup_top(
             "PROJ",
@@ -903,7 +918,8 @@ def build_firebird_esp() -> bytes:
             + proj_drake
             + proj_fire_guardian
             + proj_frost_guardian
-            + proj_shock_guardian,
+            + proj_shock_guardian
+            + b"".join(proj for proj, _, _, _, _ in butterfly_records),
         )
         + grup_top(
             "EXPL",
@@ -921,7 +937,7 @@ def build_firebird_esp() -> bytes:
     tes4_payload = (
         sub("HEDR", struct.pack("<fII", 1.70, num_records_and_grups, NEXT_OBJECT_ID))
         + sub("CNAM", zstr("Sequoia"))
-        + sub("SNAM", zstr("Elemental homing hawks, guardian enhancements and Ember Drake (ESL)"))
+        + sub("SNAM", zstr("Elemental homing hawks, guardians, Ember Drake and butterfly swarms (ESL)"))
         + sub("MAST", zstr("Skyrim.esm"))
         + sub("DATA", struct.pack("<Q", 0))
         + sub("INTV", struct.pack("<I", 1))

@@ -17,6 +17,7 @@ import Firebird.ProjectileHooks;
 import Firebird.ProjectileModes;
 import Firebird.Settings;
 import Firebird.SilhouettePool;
+import Firebird.Swarm;
 import Firebird.Targeting;
 
 export namespace Firebird
@@ -42,7 +43,7 @@ export namespace Firebird
   };
 
   // Game-thread owner of all profile-bound missile instances, deferred FireTrail drops,
-  // and deferred projectile kills (e.g. 3s no-target timeout).
+  // swarm sibling spawns, perched detonation groups, and deferred projectile kills.
   // Never retains raw RE::Projectile*, RE::Actor*, or ResolvedProfile* pointers across frames.
   class ProjectileRuntime
   {
@@ -72,6 +73,10 @@ export namespace Firebird
       birds_.clear();
       pendingGuardians_.clear();
       pendingGuided_.clear();
+      pendingSwarmBursts_.clear();
+      pendingSwarmSiblings_.clear();
+      perchGroups_.clear();
+      pendingDetonations_.clear();
       pendingDrops_.clear();
       pendingKills_.clear();
       frameProjectiles_.clear();
@@ -116,8 +121,12 @@ export namespace Firebird
       PruneInvalid();
       PrunePendingGuardians();
       PrunePendingGuided();
+      PrunePendingSwarmSiblings();
       EnforceBirdLimit();
       UpdateFlight(delta);
+      FlushSwarmBursts();
+      UpdatePerchGroups(delta);
+      FlushPerchDetonations();
       ProjectileHooks::PublishModes(CollectProjectileModes(projectileModes_));
       FlushFireTrail();
       FlushExpiredKills();
@@ -303,6 +312,9 @@ export namespace Firebird
     {
       std::size_t count = 0;
       for (const auto& [_, bird] : birds_) {
+        if (count >= entries.size()) {
+          break;
+        }
         if (const auto* profile = settings_.FindProfile(bird.projectileBaseId)) {
           entries[count++] = {
             bird.projectileFormId,
@@ -351,6 +363,44 @@ export namespace Firebird
       const bool guardian = bird.guardianEffect != 0;
       if (runtime.shooter && !guardian) {
         bird.shooterHandle = runtime.shooter;
+      }
+
+      const auto& perchCfg = profile->config.perch.params;
+      if (bird.perched) {
+        bird.suppressCollisions = true;
+        const auto targetRef = bird.targetHandle.get();
+        auto* target = targetRef ? targetRef.get() : nullptr;
+        if (!target || target->IsDeleted() || target->IsDisabled() ||
+            !Targeting::SharesLoadedArea(*projectile, *target) ||
+            (target->IsDead() && !bird.perchArmed)) {
+          bird.extendedRange.Restore(runtime.range);
+          pendingKills_.push_back(bird.projectileHandle);
+          EmitBirdEvent(bird, projectile, FirebirdEventType_Finished, FirebirdFinishReason_Stopped);
+          birds_.erase(it);
+          return;
+        }
+
+        bird.perchElapsed += delta;
+        bird.controller.AdvanceClockOnly(delta);
+        if (!bird.perchArmed && bird.perchElapsed >= perchCfg.maxPerchTime) {
+          bird.extendedRange.Restore(runtime.range);
+          pendingKills_.push_back(bird.projectileHandle);
+          EmitBirdEvent(bird, projectile, FirebirdEventType_Finished, FirebirdFinishReason_Expired);
+          birds_.erase(it);
+          return;
+        }
+
+        bird.extendedRange.Maintain(runtime.range, runtime.distanceMoved);
+        const auto pose = ComputePerchPoseForActor(*target, bird.perchSlot, perchCfg.surfaceOffset);
+        runtime.linearVelocity = { 0.0f, 0.0f, 0.0f };
+        projectile->data.angle.x = pose.angles.pitch;
+        projectile->data.angle.z = pose.angles.yaw;
+        projectile->SetPosition(RE::NiPoint3{ pose.position.x, pose.position.y, pose.position.z });
+        projectile->Update3DPosition(true);
+        bird.lastPitch = pose.angles.pitch;
+        bird.lastYaw = pose.angles.yaw;
+        bird.lastYawRate = 0.0f;
+        return;
       }
 
       const auto& flightCfg = profile->config.flight;
@@ -425,6 +475,36 @@ export namespace Firebird
       const std::optional<float> trueTargetDist =
         aimPoint ? std::optional<float>(Flight::Distance(currentPos, *aimPoint)) : std::nullopt;
 
+      // Transition into perched state on the enemy once within attach distance.
+      if (perchCfg.enabled && hasLockedTarget && trueTargetDist) {
+        if (const auto targetRef = bird.targetHandle.get()) {
+          const float attachThreshold = perchCfg.attachDistance + EstimateActorRadius(*targetRef) * 0.5f;
+          if (*trueTargetDist <= attachThreshold) {
+            bird.perched = true;
+            bird.perchArmed = false;
+            bird.perchElapsed = 0.0f;
+            bird.perchSlot = AllocatePerchSlot(targetRef->GetFormID());
+            bird.suppressCollisions = true;
+            bird.steeringDir.reset();
+            bird.avoidingObstacle = false;
+            bird.urgentGroundPullUp = false;
+            bird.navState.Reset();
+            bird.extendedRange.Maintain(runtime.range, runtime.distanceMoved);
+
+            const auto pose = ComputePerchPoseForActor(*targetRef, bird.perchSlot, perchCfg.surfaceOffset);
+            runtime.linearVelocity = { 0.0f, 0.0f, 0.0f };
+            projectile->data.angle.x = pose.angles.pitch;
+            projectile->data.angle.z = pose.angles.yaw;
+            projectile->SetPosition(RE::NiPoint3{ pose.position.x, pose.position.y, pose.position.z });
+            projectile->Update3DPosition(true);
+            bird.lastPitch = pose.angles.pitch;
+            bird.lastYaw = pose.angles.yaw;
+            bird.lastYawRate = 0.0f;
+            return;
+          }
+        }
+      }
+
       const bool patrolling = playerFlight.keepFlying && needsTarget && !hasLockedTarget;
       if (patrolling != bird.patrolPoint.has_value()) {
         bird.navState.Reset();
@@ -487,7 +567,7 @@ export namespace Firebird
         bird.navState.cachedSafePatrolPoint.reset();
       }
 
-      bird.suppressCollisions = Flight::ShouldSuppressCollision(
+      bird.suppressCollisions = perchCfg.enabled || Flight::ShouldSuppressCollision(
         flightCfg.ignoreCollisionUntilImpact,
         hasLockedTarget,
         trueTargetDist,
@@ -524,6 +604,8 @@ export namespace Firebird
       }
       if (bird.overrideSpeed) {
         stepFlightCfg.accelerateToSpeed = *bird.overrideSpeed;
+      } else if (bird.speedMultiplier != 1.0f && stepFlightCfg.accelerateToSpeed > 0.0f) {
+        stepFlightCfg.accelerateToSpeed *= bird.speedMultiplier;
       }
       if (guardian && patrolling && !bird.returningToPlayer) {
         stepFlightCfg.accelerateToSpeed = bird.guardianWaitingSpeed.value_or(Guardian::kWaitingSpeed);
@@ -586,6 +668,275 @@ export namespace Firebird
     }
 
   public:
+    // Spawn swarm siblings after UpdateFlight completes and track them immediately on the same frame.
+    void FlushSwarmBursts()
+    {
+      if (!operational_ || pendingSwarmBursts_.empty()) {
+        pendingSwarmBursts_.clear();
+        return;
+      }
+
+      std::vector<PendingSwarmBurst> batch;
+      batch.swap(pendingSwarmBursts_);
+      std::optional<RE::ActorHandle> playerCombatTarget;
+
+      for (const auto& burst : batch) {
+        const auto* profile = settings_.FindProfile(burst.projectileBaseId);
+        if (!profile || profile->config.swarm.count <= Swarm::kMinSwarmCount) {
+          continue;
+        }
+        const auto shooterRef = burst.shooterHandle.get();
+        auto* caster = shooterRef ? shooterRef->As<RE::Actor>() : nullptr;
+        if (!caster || caster->IsDisabled() || caster->IsDeleted() || !caster->GetParentCell()) {
+          continue;
+        }
+        auto* spell = RE::TESForm::LookupByID<RE::SpellItem>(burst.spellFormId);
+        auto* projBase = RE::TESForm::LookupByID<RE::BGSProjectile>(burst.projectileBaseId);
+        if (!spell || !projBase) {
+          continue;
+        }
+
+        const auto totalCount = std::clamp(profile->config.swarm.count, Swarm::kMinSwarmCount, Swarm::kMaxSwarmCount);
+        for (std::uint32_t i = 1u; i < totalCount; ++i) {
+          if (birds_.size() + pendingGuardians_.size() + pendingSwarmSiblings_.size() >=
+              settings_.Limits().maxActiveBirds) {
+            break;
+          }
+
+          const auto plan = Swarm::ComputeSiblingLaunch(
+            i, totalCount, burst.origin, burst.angles, profile->config.swarm);
+          const RE::NiPoint3 origin{ plan.origin.x, plan.origin.y, plan.origin.z };
+          const RE::Projectile::ProjectileRot rot{ plan.angles.pitch, plan.angles.yaw };
+
+          RE::Projectile::LaunchData launchData(caster, origin, rot, spell);
+          launchData.projectileBase = projBase;
+          launchData.parentCell = caster->GetParentCell();
+          launchData.castingSource = burst.castingSource;
+          launchData.power = burst.castPower;
+          launchData.scale = burst.castScale;
+
+          RE::ProjectileHandle launched{};
+          RE::Projectile::Launch(&launched, launchData);
+          if (!launched) {
+            continue;
+          }
+
+          pendingSwarmSiblings_.push_back(PendingSwarmSibling{
+            .projectile = launched,
+            .speedMultiplier = plan.speedMultiplier,
+            .animationPhaseOffset = plan.animationPhaseOffset,
+            .castPower = burst.castPower
+          });
+
+          if (const auto launchedProj = launched.get()) {
+            ProjectileHooks::EnsureActorCause(*launchedProj, nullptr, *caster);
+            if (launchedProj->IsMissileProjectile()) {
+              TryTrack(launchedProj.get(), launched, playerCombatTarget);
+            }
+          }
+        }
+      }
+    }
+
+    // Advances per-(target, elementProfile) perch stacks and queues detonations once threshold + delay complete.
+    void UpdatePerchGroups(float delta)
+    {
+      if (!operational_ || !std::isfinite(delta) || delta < 0.0f) {
+        return;
+      }
+
+      struct GroupStats
+      {
+        std::uint32_t       count{ 0u };
+        RE::ActorHandle     targetHandle{};
+        RE::ObjectRefHandle casterHandle{};
+        float               maxCastPower{ 1.0f };
+      };
+
+      std::unordered_map<std::uint64_t, GroupStats> activeCounts;
+      for (const auto& [_, bird] : birds_) {
+        if (!bird.perched) {
+          continue;
+        }
+        const auto target = bird.targetHandle.get();
+        if (!target) {
+          continue;
+        }
+        const std::uint64_t groupKey = MakePerchGroupKey(target->GetFormID(), bird.projectileBaseId);
+        auto& stats = activeCounts[groupKey];
+        ++stats.count;
+        if (!stats.targetHandle) {
+          stats.targetHandle = bird.targetHandle;
+        }
+        if (!stats.casterHandle && bird.shooterHandle) {
+          stats.casterHandle = bird.shooterHandle;
+        }
+        stats.maxCastPower = std::max(stats.maxCastPower, bird.castPower);
+      }
+
+      // Drop stale groups that no longer have any perched projectiles.
+      for (auto it = perchGroups_.begin(); it != perchGroups_.end(); ) {
+        if (!activeCounts.contains(it->first)) {
+          it = perchGroups_.erase(it);
+        } else {
+          ++it;
+        }
+      }
+
+      std::vector<std::uint64_t> detonatingGroups;
+      for (const auto& [groupKey, stats] : activeCounts) {
+        const RE::FormID profileId = static_cast<RE::FormID>(groupKey & 0xFFFFFFFFull);
+        const auto* profile = settings_.FindProfile(profileId);
+        if (!profile || !profile->config.perch.params.enabled) {
+          continue;
+        }
+        const auto& perchCfg = profile->config.perch.params;
+        auto& state = perchGroups_[groupKey];
+        const auto step = Swarm::StepPerchGroup(
+          state,
+          stats.count,
+          perchCfg.detonateCount,
+          perchCfg.detonateDelay,
+          delta);
+
+        if (step.detonateNow) {
+          pendingDetonations_.push_back(PendingDetonation{
+            .targetHandle = stats.targetHandle,
+            .casterHandle = stats.casterHandle,
+            .spellFormId = profile->perchDetonateSpellFormId,
+            .explosionFormId = profile->perchDetonateExplosionFormId,
+            .radius = perchCfg.detonateRadius,
+            .castPower = stats.maxCastPower
+          });
+          detonatingGroups.push_back(groupKey);
+          perchGroups_.erase(groupKey);
+        } else {
+          for (auto& [_, bird] : birds_) {
+            if (!bird.perched || bird.projectileBaseId != profileId) {
+              continue;
+            }
+            const auto target = bird.targetHandle.get();
+            if (target && MakePerchGroupKey(target->GetFormID(), bird.projectileBaseId) == groupKey) {
+              bird.perchArmed = step.armed;
+            }
+          }
+        }
+      }
+
+      if (!detonatingGroups.empty()) {
+        for (auto it = birds_.begin(); it != birds_.end(); ) {
+          bool eraseBird = false;
+          if (it->second.perched) {
+            if (const auto target = it->second.targetHandle.get()) {
+              const std::uint64_t gKey = MakePerchGroupKey(target->GetFormID(), it->second.projectileBaseId);
+              eraseBird = std::ranges::find(detonatingGroups, gKey) != detonatingGroups.end();
+            }
+          }
+          if (eraseBird) {
+            RestoreProjectileRange(it->second);
+            const auto projRef = it->second.projectileHandle.get();
+            EmitBirdEvent(
+              it->second,
+              projRef ? projRef->AsProjectile() : nullptr,
+              FirebirdEventType_Finished,
+              FirebirdFinishReason_ImpactOrDestroyed);
+            pendingKills_.push_back(it->second.projectileHandle);
+            it = birds_.erase(it);
+          } else {
+            ++it;
+          }
+        }
+      }
+    }
+
+    // Executes queued perch detonations on the main thread (visual/force Explosion + instant AoE SpellItem).
+    void FlushPerchDetonations()
+    {
+      if (!operational_ || pendingDetonations_.empty()) {
+        pendingDetonations_.clear();
+        return;
+      }
+
+      std::vector<PendingDetonation> batch;
+      batch.swap(pendingDetonations_);
+
+      for (const auto& det : batch) {
+        const auto targetRef = det.targetHandle.get();
+        auto* target = targetRef ? targetRef.get() : nullptr;
+        if (!target || target->IsDeleted() || target->IsDisabled() || !target->GetParentCell()) {
+          continue;
+        }
+
+        const auto shooterRef = det.casterHandle.get();
+        auto* caster = shooterRef ? shooterRef->As<RE::Actor>() : nullptr;
+
+        const auto aimVec = Targeting::ComputeAimPoint(target);
+        const RE::NiPoint3 blastPos{ aimVec.x, aimVec.y, aimVec.z };
+
+        if (det.explosionFormId != 0) {
+          if (auto* explBase = RE::TESForm::LookupByID<RE::BGSExplosion>(det.explosionFormId)) {
+            if (const auto placed = target->PlaceObjectAtMe(explBase, false)) {
+              placed->SetPosition(blastPos);
+              if (auto* expl = placed->As<RE::Explosion>(); expl && caster) {
+                expl->GetExplosionRuntimeData().actorOwner = caster->GetHandle();
+                ProjectileHooks::EnsureActorCause(*expl, nullptr, *caster);
+              }
+            }
+          }
+        }
+
+        if (det.spellFormId != 0 && caster && !caster->IsDeleted() && !caster->IsDisabled()) {
+          auto* spell = RE::TESForm::LookupByID<RE::SpellItem>(det.spellFormId);
+          auto* magicCaster = caster->GetMagicCaster(RE::MagicSystem::CastingSource::kInstant);
+          if (spell && magicCaster) {
+            std::vector<RE::ActorHandle> victims;
+            const auto addVictim = [&](RE::Actor* candidate) {
+              if (!candidate || candidate->IsDeleted() || candidate->IsDisabled() || candidate->IsDead()) {
+                return;
+              }
+              if (candidate->GetFormID() == caster->GetFormID()) {
+                return;
+              }
+              const auto handle = candidate->GetHandle();
+              if (handle && std::ranges::find(victims, handle) == victims.end()) {
+                victims.push_back(handle);
+              }
+            };
+
+            addVictim(target);
+
+            if (auto* tes = RE::TES::GetSingleton(); tes && det.radius > 0.0f) {
+              const float radiusSq = det.radius * det.radius;
+              tes->ForEachReferenceInRange(target, det.radius, [&](RE::TESObjectREFR* ref) {
+                if (!ref || ref->GetFormType() != RE::FormType::ActorCharacter) {
+                  return RE::BSContainer::ForEachResult::kContinue;
+                }
+                auto* actor = ref->As<RE::Actor>();
+                if (!actor || actor == caster || actor == target || actor->IsDead() ||
+                    actor->IsDeleted() || actor->IsDisabled()) {
+                  return RE::BSContainer::ForEachResult::kContinue;
+                }
+                if (blastPos.GetSquaredDistance(actor->GetPosition()) <= radiusSq &&
+                    Targeting::IsHostileRelation(actor, caster)) {
+                  addVictim(actor);
+                }
+                return RE::BSContainer::ForEachResult::kContinue;
+              });
+            }
+
+            const float power = (std::isfinite(det.castPower) && det.castPower > 0.0f) ? det.castPower : 1.0f;
+            for (const auto& victimHandle : victims) {
+              if (const auto victim = victimHandle.get()) {
+                if (!victim->IsDeleted() && !victim->IsDisabled() && !victim->IsDead()) {
+                  magicCaster->CastSpellImmediate(spell, false, victim.get(), power, false, 0.0f, caster);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
     // Launch trail projectiles after the flight step has finished iterating the manager snapshot.
     void FlushFireTrail()
     {
@@ -676,7 +1027,7 @@ export namespace Firebird
         }
         const auto& avoidCfg = profile->config.avoidance;
         const auto phase = bird.controller.Phase();
-        if (!avoidCfg.enabled || phase == Flight::FlightPhase::Finished) {
+        if (bird.perched || !avoidCfg.enabled || phase == Flight::FlightPhase::Finished) {
           bird.steeringDir.reset();
           bird.avoidingObstacle = false;
           bird.urgentGroundPullUp = false;
@@ -868,7 +1219,12 @@ export namespace Firebird
           }
           frame = &*wingFrame;
         }
-        bird.animator.Update(*proj, *profile, bird.controller, frame, bird.lastPitch, bird.lastYawRate);
+        const AnimationState animState{
+          .perched = bird.perched,
+          .armed = bird.perchArmed,
+          .phaseOffset = bird.animationPhaseOffset
+        };
+        bird.animator.Update(*proj, *profile, bird.controller, frame, bird.lastPitch, bird.lastYawRate, animState);
       }
     }
 
@@ -899,12 +1255,12 @@ export namespace Firebird
 
         auto* root3d = proj->Get3D(false);
         auto* rootNode = root3d ? root3d->AsNode() : nullptr;
-        const bool hideBase = ghostCfg.enabled && ghostCfg.hideBaseMesh;
+        const bool hideBase = !bird.perched && ghostCfg.enabled && ghostCfg.hideBaseMesh;
         if (rootNode) {
           rootNode->GetFlags().set(hideBase, RE::NiAVObject::Flag::kHidden);
         }
 
-        if (!ghostCfg.enabled) {
+        if (bird.perched || !ghostCfg.enabled) {
           silhouettes.DetachPhantomsForBird(birdKey);
           continue;
         }
@@ -999,6 +1355,36 @@ export namespace Firebird
       Flight::EulerAngles angles{};
     };
 
+    struct PendingSwarmBurst
+    {
+      RE::ObjectRefHandle        shooterHandle{};
+      RE::FormID                 spellFormId{};
+      RE::FormID                 projectileBaseId{};
+      Flight::Vec3               origin{};
+      Flight::EulerAngles        angles{};
+      RE::MagicSystem::CastingSource castingSource{ RE::MagicSystem::CastingSource::kInstant };
+      float                      castPower{ 1.0f };
+      float                      castScale{ 1.0f };
+    };
+
+    struct PendingSwarmSibling
+    {
+      RE::ProjectileHandle projectile{};
+      float                speedMultiplier{ 1.0f };
+      float                animationPhaseOffset{ 0.0f };
+      float                castPower{ 1.0f };
+    };
+
+    struct PendingDetonation
+    {
+      RE::ActorHandle     targetHandle{};
+      RE::ObjectRefHandle casterHandle{};
+      RE::FormID          spellFormId{};
+      RE::FormID          explosionFormId{};
+      float               radius{ Swarm::kDefaultDetonateRadius };
+      float               castPower{ 1.0f };
+    };
+
     struct PendingGuardian
     {
       RE::ProjectileHandle projectile{};
@@ -1052,6 +1438,11 @@ export namespace Firebird
       float                                   lastPitch{};
       float                                   lastYaw{};
       float                                   lastYawRate{};
+      float                                   castPower{ 1.0f };
+      float                                   speedMultiplier{ 1.0f };
+      float                                   animationPhaseOffset{ 0.0f };
+      float                                   perchElapsed{ 0.0f };
+      std::uint32_t                           perchSlot{ 0u };
       bool                                    avoidingObstacle{ false };
       bool                                    urgentGroundPullUp{ false };
       bool                                    groundSkimLatched{ false };
@@ -1060,7 +1451,108 @@ export namespace Firebird
       bool                                    hasBirdSlot{ false };
       bool                                    suppressCollisions{ false };
       bool                                    returningToPlayer{ false };
+      bool                                    perched{ false };
+      bool                                    perchArmed{ false };
     };
+
+    static constexpr std::uint64_t MakePerchGroupKey(RE::FormID targetId, RE::FormID profileId) noexcept
+    {
+      return (static_cast<std::uint64_t>(targetId) << 32u) | static_cast<std::uint64_t>(profileId);
+    }
+
+    static float EstimateActorRadius(const RE::Actor& target) noexcept
+    {
+      const auto bMin = target.GetBoundMin();
+      const auto bMax = target.GetBoundMax();
+      const float dx = std::abs(bMax.x - bMin.x);
+      const float dy = std::abs(bMax.y - bMin.y);
+      const float halfExtent = 0.25f * (dx + dy);
+      if (std::isfinite(halfExtent) && halfExtent > 8.0f) {
+        return std::clamp(halfExtent, 18.0f, 120.0f);
+      }
+      return 24.0f;
+    }
+
+    static Swarm::PerchPose ComputePerchPoseForActor(
+      RE::Actor&    target,
+      std::uint32_t slotIndex,
+      float         surfaceOffset)
+    {
+      static constexpr const char* kPrimaryBones[8] = {
+        "NPC Spine2 [Spn2]",
+        "NPC R UpperArm [RUar]",
+        "NPC L UpperArm [LUar]",
+        "NPC Head [Head]",
+        "NPC Spine2 [Spn2]",
+        "NPC Spine1 [Spn1]",
+        "NPC Spine [Spn0]",
+        "NPC Pelvis [Pelv]"
+      };
+      static constexpr const char* kAltBones[8] = {
+        "NPC Spine2",
+        "NPC R UpperArm",
+        "NPC L UpperArm",
+        "NPC Head",
+        "NPC Spine2",
+        "NPC Spine1",
+        "NPC Spine",
+        "NPC Pelvis"
+      };
+
+      const auto pos = target.GetPosition();
+      const Flight::Vec3 actorPos{ pos.x, pos.y, pos.z };
+      const float actorYaw = target.GetAngle().z;
+
+      const std::size_t idx = slotIndex % 8u;
+      RE::NiAVObject* bone = target.GetNodeByName(RE::BSFixedString(kPrimaryBones[idx]));
+      if (!bone) {
+        bone = target.GetNodeByName(RE::BSFixedString(kAltBones[idx]));
+      }
+      if (bone) {
+        const auto& wp = bone->world.translate;
+        if (std::isfinite(wp.x) && std::isfinite(wp.y) && std::isfinite(wp.z)) {
+          return Swarm::ComputeBonePerchPose(
+            slotIndex,
+            Flight::Vec3{ wp.x, wp.y, wp.z },
+            actorPos,
+            actorYaw,
+            surfaceOffset);
+        }
+      }
+
+      return Swarm::ComputeFallbackPerchPose(
+        slotIndex,
+        actorPos,
+        actorYaw,
+        target.GetHeight(),
+        EstimateActorRadius(target),
+        surfaceOffset);
+    }
+
+    [[nodiscard]] std::uint32_t AllocatePerchSlot(RE::FormID targetId) const noexcept
+    {
+      std::uint32_t usedMask = 0u;
+      std::uint32_t totalOnTarget = 0u;
+      for (const auto& [_, other] : birds_) {
+        if (!other.perched) {
+          continue;
+        }
+        const auto otherTarget = other.targetHandle.get();
+        if (!otherTarget || otherTarget->GetFormID() != targetId) {
+          continue;
+        }
+        ++totalOnTarget;
+        if (other.perchSlot < 32u) {
+          usedMask |= (1u << other.perchSlot);
+        }
+      }
+      for (std::uint32_t slot = 0u; slot < 32u; ++slot) {
+        if ((usedMask & (1u << slot)) == 0u) {
+          return slot;
+        }
+      }
+      return totalOnTarget;
+    }
 
     static FirebirdFinishReason MapFinishReason(Flight::FinishReason reason) noexcept
     {
@@ -1203,6 +1695,14 @@ export namespace Firebird
     void PrunePendingGuided()
     {
       std::erase_if(pendingGuided_, [](const PendingGuidedLaunch& pending) {
+        const auto projectile = pending.projectile.get();
+        return !projectile || IsProjectileFinished(projectile->GetProjectileRuntimeData());
+      });
+    }
+
+    void PrunePendingSwarmSiblings()
+    {
+      std::erase_if(pendingSwarmSiblings_, [](const PendingSwarmSibling& pending) {
         const auto projectile = pending.projectile.get();
         return !projectile || IsProjectileFinished(projectile->GetProjectileRuntimeData());
       });
@@ -1428,6 +1928,11 @@ export namespace Firebird
       });
       const bool hasGuidedLaunch = !guardian && guidedIt != pendingGuided_.end();
 
+      auto siblingIt = std::ranges::find(pendingSwarmSiblings_, handle.native_handle(), [](const PendingSwarmSibling& item) {
+        return item.projectile.native_handle();
+      });
+      const bool isSwarmSibling = !guardian && siblingIt != pendingSwarmSiblings_.end();
+
       const auto shooter = guardian
         ? RE::ObjectRefHandle{ pending->caster }
         : (hasGuidedLaunch ? RE::ObjectRefHandle{ guidedIt->caster } : runtime.shooter);
@@ -1440,6 +1945,9 @@ export namespace Firebird
         }
         if (hasGuidedLaunch) {
           pendingGuided_.erase(guidedIt);
+        }
+        if (isSwarmSibling) {
+          pendingSwarmSiblings_.erase(siblingIt);
         }
         return;
       }
@@ -1463,6 +1971,9 @@ export namespace Firebird
         if (hasGuidedLaunch) {
           pendingGuided_.erase(guidedIt);
         }
+        if (isSwarmSibling) {
+          pendingSwarmSiblings_.erase(siblingIt);
+        }
         return;
       }
 
@@ -1473,6 +1984,12 @@ export namespace Firebird
       bird.projectileBaseId = profileId;
       bird.guardianEffect = guardian ? pending->effect : 0;
       bird.guardianEnemyRadius = guardian ? pending->enemyRadius : Guardian::kEnemyRadius;
+      bird.castPower = (std::isfinite(runtime.power) && runtime.power > 0.0f) ? runtime.power : 1.0f;
+      if (isSwarmSibling) {
+        bird.speedMultiplier = siblingIt->speedMultiplier;
+        bird.animationPhaseOffset = siblingIt->animationPhaseOffset;
+        bird.castPower = siblingIt->castPower;
+      }
       if (guardian) {
         bird.guardianOrbitRadius = pending->orbitRadius;
         bird.guardianWaitingSpeed = pending->waitingSpeed;
@@ -1514,9 +2031,11 @@ export namespace Firebird
         bird.targetHandle =
           Targeting::FindTarget(projectile, caster, profile->config.targetMode, probeRadius, launchFwd);
       }
-      if (bird.targetHandle) {
+      if (bird.targetHandle && !isSwarmSibling && profile->config.swarm.count <= Swarm::kMinSwarmCount) {
         initParams.launchDelay = 0.0f;
         initParams.launchPitchOffsetDeg = 0.0f;
+      }
+      if (bird.targetHandle) {
         if (const auto target = bird.targetHandle.get()) {
           bird.lastNotifiedTargetId = target->GetFormID();
         }
@@ -1530,12 +2049,18 @@ export namespace Firebird
         if (hasGuidedLaunch) {
           pendingGuided_.erase(guidedIt);
         }
+        if (isSwarmSibling) {
+          pendingSwarmSiblings_.erase(siblingIt);
+        }
         return;
       }
       if (wantsPatrolSlot && !MakeRoomForPlayerPatrol()) {
         pendingKills_.push_back(handle);
         if (hasGuidedLaunch) {
           pendingGuided_.erase(guidedIt);
+        }
+        if (isSwarmSibling) {
+          pendingSwarmSiblings_.erase(siblingIt);
         }
         return;
       }
@@ -1552,12 +2077,29 @@ export namespace Firebird
       if (const auto target = bird.targetHandle.get()) {
         initialTargetDist = Flight::Distance(spawnPos, Targeting::ComputeAimPoint(target.get()));
       }
-      bird.suppressCollisions = Flight::ShouldSuppressCollision(
+      bird.suppressCollisions = profile->config.perch.params.enabled || Flight::ShouldSuppressCollision(
         initParams.ignoreCollisionUntilImpact,
         initialTargetDist.has_value(),
         initialTargetDist,
         initParams.collisionEnableDistance);
       ApplyMotion(projectile, init.velocity, init.direction, init.angles);
+
+      // Queue swarm siblings for primary casts (never recursively for siblings or guardians).
+      if (!guardian && !isSwarmSibling && profile->config.swarm.count > Swarm::kMinSwarmCount && caster) {
+        if (auto* spell = runtime.spell ? runtime.spell->As<RE::SpellItem>() : nullptr) {
+          const float scale = (std::isfinite(runtime.scale) && runtime.scale > 0.0f) ? runtime.scale : 1.0f;
+          pendingSwarmBursts_.push_back(PendingSwarmBurst{
+            .shooterHandle = shooter,
+            .spellFormId = spell->GetFormID(),
+            .projectileBaseId = profileId,
+            .origin = spawnPos,
+            .angles = init.angles,
+            .castingSource = runtime.castingSource,
+            .castPower = bird.castPower,
+            .castScale = scale
+          });
+        }
+      }
 
       [[maybe_unused]] const bool isSkyCast = bird.skyCast;
       const auto [insertedIt, _] = birds_.emplace(handle.native_handle(), std::move(bird));
@@ -1567,16 +2109,20 @@ export namespace Firebird
       if (hasGuidedLaunch) {
         pendingGuided_.erase(guidedIt);
       }
+      if (isSwarmSibling) {
+        pendingSwarmSiblings_.erase(siblingIt);
+      }
       EmitBirdEvent(insertedIt->second, projectile, FirebirdEventType_Tracked, FirebirdFinishReason_None);
 #ifdef FIREBIRD_DIAGNOSTICS
       logger::debug(
-        "Firebird: tracking projectile {:08X} (base {:08X}, active={}/{}, immediateHoming={}, skyCast={})",
+        "Firebird: tracking projectile {:08X} (base {:08X}, active={}/{}, immediateHoming={}, skyCast={}, sibling={})",
         handle.native_handle(),
         base->GetFormID(),
         birds_.size(),
         settings_.Limits().maxActiveBirds,
         initParams.launchDelay == 0.0f,
-        isSkyCast);
+        isSkyCast,
+        isSwarmSibling);
 #endif
     }
 
@@ -1634,19 +2180,23 @@ export namespace Firebird
       return std::nullopt;
     }
 
-    const SettingsStore&                          settings_;
-    std::unordered_map<std::uint32_t, ActiveBird> birds_;
-    std::vector<PendingGuardian>                  pendingGuardians_;
-    std::vector<PendingGuidedLaunch>              pendingGuided_;
-    std::vector<PendingFireDrop>                  pendingDrops_;
-    std::vector<RE::ObjectRefHandle>              pendingKills_;
-    std::vector<RE::ProjectileHandle>             frameProjectiles_;
+    const SettingsStore&                              settings_;
+    std::unordered_map<std::uint32_t, ActiveBird>     birds_;
+    std::vector<PendingGuardian>                      pendingGuardians_;
+    std::vector<PendingGuidedLaunch>                  pendingGuided_;
+    std::vector<PendingSwarmBurst>                    pendingSwarmBursts_;
+    std::vector<PendingSwarmSibling>                  pendingSwarmSiblings_;
+    std::unordered_map<std::uint64_t, Swarm::PerchGroupState> perchGroups_;
+    std::vector<PendingDetonation>                    pendingDetonations_;
+    std::vector<PendingFireDrop>                      pendingDrops_;
+    std::vector<RE::ObjectRefHandle>                  pendingKills_;
+    std::vector<RE::ProjectileHandle>                 frameProjectiles_;
     std::array<Flight::ProjectileMode, Flight::kMaxActiveBirds> projectileModes_{};
-    mutable std::mutex                            eventMutex_;
-    std::vector<EventSubscription>                subscribers_;
-    std::uint64_t                                 nextEventToken_{ 0 };
-    std::atomic<bool>                             hasSubscribers_{ false };
-    bool                                          operational_{ false };
-    bool                                          reportedPatrolCapacity_{ false };
+    mutable std::mutex                                eventMutex_;
+    std::vector<EventSubscription>                    subscribers_;
+    std::uint64_t                                     nextEventToken_{ 0 };
+    std::atomic<bool>                                 hasSubscribers_{ false };
+    bool                                              operational_{ false };
+    bool                                              reportedPatrolCapacity_{ false };
   };
 }

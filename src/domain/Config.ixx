@@ -21,6 +21,7 @@ import Firebird.Guardian;
 import Firebird.Json;
 import Firebird.Navigation;
 import Firebird.ProjectileModes;
+import Firebird.Swarm;
 
 export namespace Firebird::Config
 {
@@ -86,13 +87,40 @@ export namespace Firebird::Config
     std::string            rightOuterNode{ "bopWingR06" };
   };
 
+  enum class NodeAnimationChannel : std::uint8_t
+  {
+    Rotate = 0,
+    Translate = 1
+  };
+
+  enum class NodeAnimationState : std::uint8_t
+  {
+    All = 0,
+    Flight = 1,
+    Perched = 2,
+    Armed = 3
+  };
+
   struct NodeAnimationConfig
   {
-    std::string          node;
-    Flight::RotationAxis axis{ Flight::RotationAxis::Y };
-    float                frequencyHz{ 1.0f };
-    std::optional<float> amplitudeDeg;
-    std::vector<float>   samplesDeg{};
+    std::string               node;
+    Flight::RotationAxis      axis{ Flight::RotationAxis::Y };
+    float                     frequencyHz{ 1.0f };
+    std::optional<float>      amplitudeDeg;
+    std::vector<float>        samplesDeg{};
+    NodeAnimationChannel      channel{ NodeAnimationChannel::Rotate };
+    NodeAnimationState        state{ NodeAnimationState::All };
+    std::optional<float>      amplitude;
+    float                     bias{ 0.0f };
+    std::vector<float>        samples{};
+    std::vector<Flight::Vec3> samplesVec3{};
+  };
+
+  struct PerchConfig
+  {
+    Swarm::PerchParams      params{};
+    std::optional<FormSpec> detonateSpell{};
+    std::optional<FormSpec> detonateExplosion{};
   };
 
   struct ProjectileProfile
@@ -105,6 +133,8 @@ export namespace Firebird::Config
     GhostTrailConfig                 ghostTrail{};
     WingAnimationConfig              wingAnimation{};
     Navigation::AvoidanceParams      avoidance{};
+    Swarm::SwarmParams               swarm{};
+    PerchConfig                      perch{};
     std::vector<NodeAnimationConfig> nodeAnimations;
   };
 
@@ -383,6 +413,56 @@ export namespace Firebird::Config
         case Flight::RotationAxis::X: return "X";
         case Flight::RotationAxis::Z: return "Z";
         default: return "Y";
+      }
+    }
+
+    inline std::expected<NodeAnimationChannel, ConfigError> ReadNodeAnimationChannel(const Json::Object& obj)
+    {
+      const auto it = obj.find("channel");
+      if (it == obj.end()) {
+        return NodeAnimationChannel::Rotate;
+      }
+      const auto* ch = it->second.AsString();
+      if (!ch) {
+        return std::unexpected(ConfigError{ "'nodeAnimations.channel' must be a string" });
+      }
+      if (*ch == "rotate" || *ch == "Rotate") return NodeAnimationChannel::Rotate;
+      if (*ch == "translate" || *ch == "Translate") return NodeAnimationChannel::Translate;
+      return std::unexpected(ConfigError{ "unknown 'nodeAnimations.channel' value: " + *ch });
+    }
+
+    inline std::string_view NodeAnimationChannelToString(NodeAnimationChannel channel) noexcept
+    {
+      switch (channel) {
+        case NodeAnimationChannel::Translate: return "translate";
+        default: return "rotate";
+      }
+    }
+
+    inline std::expected<NodeAnimationState, ConfigError> ReadNodeAnimationState(const Json::Object& obj)
+    {
+      const auto it = obj.find("state");
+      if (it == obj.end()) {
+        return NodeAnimationState::All;
+      }
+      const auto* st = it->second.AsString();
+      if (!st) {
+        return std::unexpected(ConfigError{ "'nodeAnimations.state' must be a string" });
+      }
+      if (*st == "all" || *st == "All") return NodeAnimationState::All;
+      if (*st == "flight" || *st == "Flight") return NodeAnimationState::Flight;
+      if (*st == "perched" || *st == "Perched") return NodeAnimationState::Perched;
+      if (*st == "armed" || *st == "Armed") return NodeAnimationState::Armed;
+      return std::unexpected(ConfigError{ "unknown 'nodeAnimations.state' value: " + *st });
+    }
+
+    inline std::string_view NodeAnimationStateToString(NodeAnimationState state) noexcept
+    {
+      switch (state) {
+        case NodeAnimationState::Flight: return "flight";
+        case NodeAnimationState::Perched: return "perched";
+        case NodeAnimationState::Armed: return "armed";
+        default: return "all";
       }
     }
 
@@ -723,34 +803,101 @@ export namespace Firebird::Config
           if (Json::Trim(*name).empty() || name->find('\0') != std::string::npos) {
             return std::unexpected(ConfigError{ "'nodeAnimations' requires a non-empty node name" });
           }
+          auto channel = ReadNodeAnimationChannel(*nodeObj);
+          if (!channel) return std::unexpected(channel.error());
+          auto state = ReadNodeAnimationState(*nodeObj);
+          if (!state) return std::unexpected(state.error());
           if (std::ranges::any_of(profile.nodeAnimations, [&](const auto& existing) {
-            return existing.node.size() == name->size() && Json::EndsWithIgnoreCase(existing.node, *name);
+            return existing.channel == *channel && existing.state == *state &&
+                   existing.node.size() == name->size() && Json::EndsWithIgnoreCase(existing.node, *name);
           })) {
             return std::unexpected(ConfigError{ "duplicate node in 'nodeAnimations': " + *name });
           }
           auto axis = ReadRotationAxis(*nodeObj, "nodeAnimations", Flight::RotationAxis::Y);
           if (!axis) return std::unexpected(axis.error());
-          auto freq = ReadFloat(*nodeObj, "frequencyHz", 1.0f, 0.1f, 20.0f);
+          auto freq = ReadFloat(*nodeObj, "frequencyHz", 1.0f, 0.05f, 30.0f);
           if (!freq) return std::unexpected(freq.error());
-          NodeAnimationConfig animation{ std::move(*name), *axis, *freq, std::nullopt };
-          if (nodeObj->contains("amplitudeDeg")) {
-            auto amplitude = ReadFloat(*nodeObj, "amplitudeDeg", 0.0f, 0.0f, 180.0f);
-            if (!amplitude) return std::unexpected(amplitude.error());
-            animation.amplitudeDeg = *amplitude;
-          }
-          if (const auto samples = nodeObj->find("samplesDeg"); samples != nodeObj->end()) {
-            const auto* values = samples->second.AsArray();
-            if (animation.amplitudeDeg || !values || values->size() < 2 || values->size() > 256) {
-              return std::unexpected(ConfigError{ "samplesDeg requires 2..256 samples and excludes amplitudeDeg" });
+
+          NodeAnimationConfig animation{};
+          animation.node = std::move(*name);
+          animation.axis = *axis;
+          animation.frequencyHz = *freq;
+          animation.channel = *channel;
+          animation.state = *state;
+
+          if (*channel == NodeAnimationChannel::Rotate) {
+            if (nodeObj->contains("amplitudeDeg")) {
+              auto amplitude = ReadFloat(*nodeObj, "amplitudeDeg", 0.0f, 0.0f, 180.0f);
+              if (!amplitude) return std::unexpected(amplitude.error());
+              animation.amplitudeDeg = *amplitude;
             }
-            for (const auto& sample : *values) {
-              const auto angle = sample.AsNumber();
-              if (!angle || !std::isfinite(*angle) || std::abs(*angle) > 360.0) {
-                return std::unexpected(ConfigError{ "sample angle must be within -360..360 degrees" });
+            if (const auto samples = nodeObj->find("samplesDeg"); samples != nodeObj->end()) {
+              const auto* values = samples->second.AsArray();
+              if (animation.amplitudeDeg || !values || values->size() < 2 || values->size() > 256) {
+                return std::unexpected(ConfigError{ "samplesDeg requires 2..256 samples and excludes amplitudeDeg" });
               }
-              animation.samplesDeg.push_back(static_cast<float>(*angle));
+              for (const auto& sample : *values) {
+                const auto angle = sample.AsNumber();
+                if (!angle || !std::isfinite(*angle) || std::abs(*angle) > 360.0) {
+                  return std::unexpected(ConfigError{ "sample angle must be within -360..360 degrees" });
+                }
+                animation.samplesDeg.push_back(static_cast<float>(*angle));
+              }
+            }
+          } else {
+            auto bias = ReadFloat(*nodeObj, "bias", 0.0f, -500.0f, 500.0f);
+            if (!bias) return std::unexpected(bias.error());
+            animation.bias = *bias;
+
+            int translateSources = 0;
+            if (nodeObj->contains("amplitude")) {
+              auto amplitude = ReadFloat(*nodeObj, "amplitude", 0.0f, -500.0f, 500.0f);
+              if (!amplitude) return std::unexpected(amplitude.error());
+              animation.amplitude = *amplitude;
+              ++translateSources;
+            }
+            if (const auto samples = nodeObj->find("samples"); samples != nodeObj->end()) {
+              const auto* values = samples->second.AsArray();
+              if (!values || values->empty() || values->size() > 256) {
+                return std::unexpected(ConfigError{ "translate 'samples' requires 1..256 finite numbers" });
+              }
+              for (const auto& sample : *values) {
+                const auto num = sample.AsNumber();
+                if (!num || !std::isfinite(*num) || std::abs(*num) > 500.0) {
+                  return std::unexpected(ConfigError{ "translate sample must be within -500..500 units" });
+                }
+                animation.samples.push_back(static_cast<float>(*num));
+              }
+              ++translateSources;
+            }
+            if (const auto samples3 = nodeObj->find("samplesVec3"); samples3 != nodeObj->end()) {
+              const auto* values = samples3->second.AsArray();
+              if (!values || values->empty() || values->size() > 256) {
+                return std::unexpected(ConfigError{ "translate 'samplesVec3' requires 1..256 [x,y,z] vectors" });
+              }
+              for (const auto& sample : *values) {
+                const auto* vec = sample.AsArray();
+                if (!vec || vec->size() != 3) {
+                  return std::unexpected(ConfigError{ "each element of 'samplesVec3' must be a 3-number array" });
+                }
+                std::array<float, 3> v{};
+                for (std::size_t i = 0; i < 3; ++i) {
+                  const auto num = (*vec)[i].AsNumber();
+                  if (!num || !std::isfinite(*num) || std::abs(*num) > 500.0) {
+                    return std::unexpected(ConfigError{ "samplesVec3 component must be within -500..500 units" });
+                  }
+                  v[i] = static_cast<float>(*num);
+                }
+                animation.samplesVec3.push_back(Flight::Vec3{ v[0], v[1], v[2] });
+              }
+              ++translateSources;
+            }
+            if (translateSources != 1) {
+              return std::unexpected(ConfigError{
+                "translate nodeAnimation requires exactly one of 'amplitude', 'samples', or 'samplesVec3'" });
             }
           }
+
           profile.nodeAnimations.push_back(std::move(animation));
         }
       }
@@ -810,6 +957,87 @@ export namespace Firebird::Config
         a.vaultMinCeiling = *vaultCeiling;
         a.dubinsOvershootEnabled = *dubinsOvershoot;
         a.dubinsTurnMargin = *dubinsMargin;
+      }
+
+      if (const auto swarmIt = entry.find("swarm"); swarmIt != entry.end()) {
+        const auto* swarmObj = swarmIt->second.AsObject();
+        if (!swarmObj) {
+          return std::unexpected(ConfigError{ "'swarm' must be an object" });
+        }
+        auto& s = profile.swarm;
+        auto count = ReadUint(*swarmObj, "count", s.count, Swarm::kMinSwarmCount, Swarm::kMaxSwarmCount);
+        if (!count) return std::unexpected(count.error());
+        auto spreadYaw = ReadFloat(*swarmObj, "spreadYawDeg", s.spreadYawDeg, 0.0f, 180.0f);
+        if (!spreadYaw) return std::unexpected(spreadYaw.error());
+        auto spreadPitch = ReadFloat(*swarmObj, "spreadPitchDeg", s.spreadPitchDeg, 0.0f, 90.0f);
+        if (!spreadPitch) return std::unexpected(spreadPitch.error());
+        auto spawnRadius = ReadFloat(*swarmObj, "spawnOffsetRadius", s.spawnOffsetRadius, 0.0f, 120.0f);
+        if (!spawnRadius) return std::unexpected(spawnRadius.error());
+        auto speedJitter = ReadFloat(*swarmObj, "speedJitter", s.speedJitter, 0.0f, 0.4f);
+        if (!speedJitter) return std::unexpected(speedJitter.error());
+
+        s.count = *count;
+        s.spreadYawDeg = *spreadYaw;
+        s.spreadPitchDeg = *spreadPitch;
+        s.spawnOffsetRadius = *spawnRadius;
+        s.speedJitter = *speedJitter;
+      }
+
+      if (const auto perchIt = entry.find("perch"); perchIt != entry.end()) {
+        const auto* perchObj = perchIt->second.AsObject();
+        if (!perchObj) {
+          return std::unexpected(ConfigError{ "'perch' must be an object" });
+        }
+        auto& p = profile.perch;
+        auto enabled = ReadBool(*perchObj, "enabled", p.params.enabled);
+        if (!enabled) return std::unexpected(enabled.error());
+        auto attachDist = ReadFloat(*perchObj, "attachDistance", p.params.attachDistance, 16.0f, 300.0f);
+        if (!attachDist) return std::unexpected(attachDist.error());
+        auto surfOffset = ReadFloat(*perchObj, "surfaceOffset", p.params.surfaceOffset, 0.0f, 80.0f);
+        if (!surfOffset) return std::unexpected(surfOffset.error());
+        auto maxTime = ReadFloat(*perchObj, "maxPerchTime", p.params.maxPerchTime, 0.5f, 120.0f);
+        if (!maxTime) return std::unexpected(maxTime.error());
+        auto detCount = ReadUint(*perchObj, "detonateCount", p.params.detonateCount, 1u, 32u);
+        if (!detCount) return std::unexpected(detCount.error());
+        auto detDelay = ReadFloat(*perchObj, "detonateDelay", p.params.detonateDelay, 0.0f, 30.0f);
+        if (!detDelay) return std::unexpected(detDelay.error());
+        auto detRadius = ReadFloat(*perchObj, "detonateRadius", p.params.detonateRadius, 32.0f, 2000.0f);
+        if (!detRadius) return std::unexpected(detRadius.error());
+
+        if (const auto spellIt = perchObj->find("detonateSpell"); spellIt != perchObj->end()) {
+          if (spellIt->second.IsNull()) {
+            p.detonateSpell.reset();
+          } else {
+            const auto* spellStr = spellIt->second.AsString();
+            if (!spellStr) {
+              return std::unexpected(ConfigError{ "'perch.detonateSpell' must be a string" });
+            }
+            auto spec = ParseFormSpec(*spellStr);
+            if (!spec) return std::unexpected(spec.error());
+            p.detonateSpell = std::move(*spec);
+          }
+        }
+        if (const auto explIt = perchObj->find("detonateExplosion"); explIt != perchObj->end()) {
+          if (explIt->second.IsNull()) {
+            p.detonateExplosion.reset();
+          } else {
+            const auto* explStr = explIt->second.AsString();
+            if (!explStr) {
+              return std::unexpected(ConfigError{ "'perch.detonateExplosion' must be a string" });
+            }
+            auto spec = ParseFormSpec(*explStr);
+            if (!spec) return std::unexpected(spec.error());
+            p.detonateExplosion = std::move(*spec);
+          }
+        }
+
+        p.params.enabled = *enabled;
+        p.params.attachDistance = *attachDist;
+        p.params.surfaceOffset = *surfOffset;
+        p.params.maxPerchTime = *maxTime;
+        p.params.detonateCount = *detCount;
+        p.params.detonateDelay = *detDelay;
+        p.params.detonateRadius = *detRadius;
       }
 
       return profile;
@@ -902,7 +1130,7 @@ export namespace Firebird::Config
       const std::string ind4 = ind + "    ";
 
       std::string out;
-      out.reserve(1400);
+      out.reserve(1600);
       out += ind + "{\n";
       if (!p.projectile.plugin.empty() && p.projectile.localFormId != 0) {
         out += ind2 + "\"projectile\": " + Json::EscapeString(FormatFormSpec(p.projectile)) + ",\n";
@@ -984,22 +1212,82 @@ export namespace Firebird::Config
         for (std::size_t nodeIndex = 0; nodeIndex < p.nodeAnimations.size(); ++nodeIndex) {
           const auto& animation = p.nodeAnimations[nodeIndex];
           out += ind4 + "{ \"node\": " + Json::EscapeString(animation.node);
+          if (animation.channel != NodeAnimationChannel::Rotate) {
+            out += ", \"channel\": " + Json::EscapeString(NodeAnimationChannelToString(animation.channel));
+          }
+          if (animation.state != NodeAnimationState::All) {
+            out += ", \"state\": " + Json::EscapeString(NodeAnimationStateToString(animation.state));
+          }
           out += ", \"axis\": " + Json::EscapeString(RotationAxisToString(animation.axis));
           out += ", \"frequencyHz\": " + Json::FormatFloat(animation.frequencyHz);
-          if (!animation.samplesDeg.empty()) {
-            out += ", \"samplesDeg\": [";
-            for (std::size_t i = 0; i < animation.samplesDeg.size(); ++i) {
-              if (i > 0) out += ", ";
-              out += Json::FormatFloat(animation.samplesDeg[i]);
+          if (animation.channel == NodeAnimationChannel::Rotate) {
+            if (!animation.samplesDeg.empty()) {
+              out += ", \"samplesDeg\": [";
+              for (std::size_t i = 0; i < animation.samplesDeg.size(); ++i) {
+                if (i > 0) out += ", ";
+                out += Json::FormatFloat(animation.samplesDeg[i]);
+              }
+              out += "]";
             }
-            out += "]";
-          }
-          if (animation.amplitudeDeg) {
-            out += ", \"amplitudeDeg\": " + Json::FormatFloat(*animation.amplitudeDeg);
+            if (animation.amplitudeDeg) {
+              out += ", \"amplitudeDeg\": " + Json::FormatFloat(*animation.amplitudeDeg);
+            }
+          } else {
+            if (animation.bias != 0.0f) {
+              out += ", \"bias\": " + Json::FormatFloat(animation.bias);
+            }
+            if (animation.amplitude) {
+              out += ", \"amplitude\": " + Json::FormatFloat(*animation.amplitude);
+            }
+            if (!animation.samples.empty()) {
+              out += ", \"samples\": [";
+              for (std::size_t i = 0; i < animation.samples.size(); ++i) {
+                if (i > 0) out += ", ";
+                out += Json::FormatFloat(animation.samples[i]);
+              }
+              out += "]";
+            }
+            if (!animation.samplesVec3.empty()) {
+              out += ", \"samplesVec3\": [";
+              for (std::size_t i = 0; i < animation.samplesVec3.size(); ++i) {
+                if (i > 0) out += ", ";
+                const auto& v = animation.samplesVec3[i];
+                out += "[" + Json::FormatFloat(v.x) + ", " + Json::FormatFloat(v.y) + ", " + Json::FormatFloat(v.z) + "]";
+              }
+              out += "]";
+            }
           }
           out += nodeIndex + 1 < p.nodeAnimations.size() ? " },\n" : " }\n";
         }
         out += ind2 + "],\n";
+      }
+
+      if (p.swarm.count > Swarm::kMinSwarmCount) {
+        out += ind2 + "\"swarm\": {\n";
+        out += ind4 + "\"count\": " + Json::FormatUint(p.swarm.count) + ",\n";
+        out += ind4 + "\"spreadYawDeg\": " + Json::FormatFloat(p.swarm.spreadYawDeg) + ",\n";
+        out += ind4 + "\"spreadPitchDeg\": " + Json::FormatFloat(p.swarm.spreadPitchDeg) + ",\n";
+        out += ind4 + "\"spawnOffsetRadius\": " + Json::FormatFloat(p.swarm.spawnOffsetRadius) + ",\n";
+        out += ind4 + "\"speedJitter\": " + Json::FormatFloat(p.swarm.speedJitter) + "\n";
+        out += ind2 + "},\n";
+      }
+
+      if (p.perch.params.enabled || p.perch.detonateSpell || p.perch.detonateExplosion) {
+        out += ind2 + "\"perch\": {\n";
+        out += ind4 + "\"enabled\": " + (p.perch.params.enabled ? "true" : "false") + ",\n";
+        out += ind4 + "\"attachDistance\": " + Json::FormatFloat(p.perch.params.attachDistance) + ",\n";
+        out += ind4 + "\"surfaceOffset\": " + Json::FormatFloat(p.perch.params.surfaceOffset) + ",\n";
+        out += ind4 + "\"maxPerchTime\": " + Json::FormatFloat(p.perch.params.maxPerchTime) + ",\n";
+        out += ind4 + "\"detonateCount\": " + Json::FormatUint(p.perch.params.detonateCount) + ",\n";
+        out += ind4 + "\"detonateDelay\": " + Json::FormatFloat(p.perch.params.detonateDelay) + ",\n";
+        out += ind4 + "\"detonateRadius\": " + Json::FormatFloat(p.perch.params.detonateRadius);
+        if (p.perch.detonateSpell) {
+          out += ",\n" + ind4 + "\"detonateSpell\": " + Json::EscapeString(FormatFormSpec(*p.perch.detonateSpell));
+        }
+        if (p.perch.detonateExplosion) {
+          out += ",\n" + ind4 + "\"detonateExplosion\": " + Json::EscapeString(FormatFormSpec(*p.perch.detonateExplosion));
+        }
+        out += "\n" + ind2 + "},\n";
       }
 
       out += ind2 + "\"avoidance\": {\n";

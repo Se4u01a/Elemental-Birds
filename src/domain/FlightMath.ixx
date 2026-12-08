@@ -675,6 +675,13 @@ export namespace Firebird::Flight
       return timeWithoutTarget_;
     }
 
+    void AdvanceClockOnly(float deltaSeconds) noexcept
+    {
+      if (std::isfinite(deltaSeconds) && deltaSeconds > 0.0f) {
+        elapsed_ += deltaSeconds;
+      }
+    }
+
     void MarkFinished() noexcept
     {
       phase_ = FlightPhase::Finished;
@@ -730,15 +737,45 @@ export namespace Firebird::Flight
     Z = 2
   };
 
+  // Uniform scalar samples of one loop. The closing key is implicit.
+  inline float SampleBakedScalar(float elapsed, float frequency, std::span<const float> samples) noexcept
+  {
+    if (samples.empty()) return 0.0f;
+    if (samples.size() == 1u) return samples[0];
+    const double cycles = static_cast<double>(elapsed) * frequency;
+    const double frame = (cycles - std::floor(cycles)) * static_cast<double>(samples.size());
+    const auto index = static_cast<std::size_t>(frame) % samples.size();
+    const auto next = (index + 1u) % samples.size();
+    return std::lerp(samples[index], samples[next], static_cast<float>(frame - std::floor(frame)));
+  }
+
+  // Uniform 3D translation samples of one loop. The closing key is implicit.
+  inline Vec3 SampleBakedTranslation(float elapsed, float frequency, std::span<const Vec3> samples) noexcept
+  {
+    if (samples.empty()) return {};
+    if (samples.size() == 1u) return samples[0];
+    const double cycles = static_cast<double>(elapsed) * frequency;
+    const double frame = (cycles - std::floor(cycles)) * static_cast<double>(samples.size());
+    const auto index = static_cast<std::size_t>(frame) % samples.size();
+    const auto next = (index + 1u) % samples.size();
+    const float t = static_cast<float>(frame - std::floor(frame));
+    return {
+      std::lerp(samples[index].x, samples[next].x, t),
+      std::lerp(samples[index].y, samples[next].y, t),
+      std::lerp(samples[index].z, samples[next].z, t)
+    };
+  }
+
   // Uniform samples of one loop. The closing key is implicit.
   inline float SampleBakedRotation(float elapsed, float frequency, std::span<const float> degrees) noexcept
   {
-    if (degrees.empty()) return 0.0f;
-    const double cycles = static_cast<double>(elapsed) * frequency;
-    const double frame = (cycles - std::floor(cycles)) * static_cast<double>(degrees.size());
-    const auto index = static_cast<std::size_t>(frame);
-    const auto next = (index + 1) % degrees.size();
-    return std::lerp(degrees[index], degrees[next], static_cast<float>(frame - static_cast<double>(index))) * kDegToRad;
+    return SampleBakedScalar(elapsed, frequency, degrees) * kDegToRad;
+  }
+
+  inline float SampleNodeScalar(float elapsedSeconds, float frequencyHz, float amplitude, float bias = 0.0f) noexcept
+  {
+    const float phase = std::fmod(elapsedSeconds * frequencyHz, 1.0f) * kTwoPi;
+    return bias + amplitude * std::sin(phase);
   }
 
   inline float SampleNodeRotation(float elapsedSeconds, float frequencyHz, std::optional<float> amplitudeDeg) noexcept

@@ -58,6 +58,21 @@
   - Полный `.\tools\Dev.ps1 check` проходит с кодом 0.
   - Игровая проверка прямого возврата и гистерезиса зафиксирована в `TEST-39`.
 
+### 9.5. Три стихийных роя бабочек с запечённой анимацией, посадкой на врага и отложенным взрывом (`swarm` + `perch`)
+
+- **Статус:** реализация, автотесты, инварианты, деплой в MO2 и документация `DONE`. Игровая проверка отслеживается в `TEST-40`.
+- **Цель:** добавить 3 стихийных заклинания бабочек (**Fire Butterflies**, **Frost Butterflies**, **Lightning Butterflies**) на базе ванильных запечённых анимаций (`NiTransformData` -> `translation`-дорожки `nodeAnimations`), запускающих рой из 5 бабочек за 1 каст; бабочки наводятся и садятся на кости/поверхность врага, а при накоплении 5 бабочек одной стихии на одном враге переходят в учащённое дрожание (`armed`) и детонируют стихийным взрывом через `1.0` с.
+- **Изменения:**
+  - Детерминированный NIF-генератор (`tools/BuildButterflyNif.py`): извлекает 3 ванильных скиннированных меша из `Skyrim - Meshes0.bsa` (`crittermothmonarch.nif`, `crittermothblue.nif`, `dlc01\critters\ancestormoth.nif`), удаляет `NiControllerManager`/`BSBehaviorGraphExtraData`/`bhkCollisionObject`, нормализует кости в `ButterflyBody` и `ButterflyWingFlap`, добавляет стихийное свечение и `AddOnNode05`/`15`/`33`, а также запекает ключи ванильных `FlightLoop`/`LandingLoop` в `config/Firebird/Butterflies.json` (`flight`, `perched`, `armed`).
+  - ESP-контент (`tools/ButterflyRecords.py`, `tools/BuildEsp.py` -> `content/FirebirdSpell.esp`, теперь 55 записей, `NEXT_OBJECT_ID = 0x000008D5`): 15 новых записей (`0x0008B0..0x0008B4`, `0x0008C0..0x0008C4`, `0x0008D0..0x0008D4`) — `PROJ` без контактного взрыва, каст-носители `MGEF`/`SPEL` (`Fire Butterflies`, `Frost Butterflies`, `Lightning Butterflies`, Разрушение Ученик, 35 маны) и контактные `Touch`-заклинания детонации (`120` стихийного урона, для мороза также `FrostSlowFFContact`).
+  - Чистый домен (`src/domain/Swarm.ixx`, `FlightMath.ixx`, `Config.ixx`) и SDK (`include/Firebird/FirebirdBuilder.hpp`): расчёт веера запуска `ComputeSiblingLaunch`, позы посадки `ComputeBonePerchPose`/`ComputeFallbackPerchPose`, автомат стеков `StepPerchGroup`, линейная выборка `SampleBakedScalar`/`SampleBakedTranslation`/`SampleNodeScalar` и `AdvanceClockOnly`; расширены `nodeAnimations` (`channel: "translate"`, `state: "all"|"flight"|"perched"|"armed"`, `samples`, `samplesVec3`, `frequencyHz [0.05..30]`), `swarm` и `perch` в JSON и `ProfileBuilder::Swarm`/`Perch`.
+  - Рантайм, меню и конфиги (`src/ProjectileRuntime.ixx`, `ProjectileAnimation.ixx`, `Settings.ixx`, `SettingsMenu.ixx`, `config/Firebird/Butterflies.json`, `config/Firebird.ini`): спавн 4 сиблингов `FlushSwarmBursts` с немедленным трекингом и подавлением коллизий с кадра 0, привязка к костям врага (`NPC Spine2`/`Chest`/`L Clavicle`/`R Clavicle`/`Head` с fallback-распределением), независимые стеки `(targetFormId, projectileBaseId)` с таймером `1.0` с и `FlushPerchDetonations` (`PlaceObjectAtMe` взрыв + `ActorCause` + `CastSpellImmediate` по цели и врагам в радиусе `320` u), секция «Рой и посадка со взрывом» в `Firebird / Spells`, `MaxActiveBirds = 48`.
+  - Проверки (`tools/CheckInvariants.py`, `tests/FlightMathTests.cpp`, `tests/ConfigTests.cpp`, `tests/ApiHeaderTests.cpp`): добавлены авто-инварианты `check_butterfly_spells` и `check_butterfly_nifs`, расширены `FlightMathTests`, `ConfigTests` (вкл. боевой `Butterflies.json`) и `ApiHeaderTests`.
+- **Критерии приёмки:**
+  - Полный `.\tools\Dev.ps1 check` проходит с кодом 0 (инварианты по 146 файлам, 5 наборов C++ unit-тестов, `Firebird.ValidateProfile`, `SpellFactoryTests.py`, `Firebird.dll` с `/W4 /WX`, `compile_commands.json`).
+  - `python tools/BuildButterflyNif.py --check` и `python tools/BuildEsp.py --check` проходят с кодом 0.
+  - Игровая проверка 3 заклинаний бабочек, веера из 5 штук, посадки на врага, 1-секундного отсчёта и стихийной детонации зафиксирована в `TEST-40`.
+
 ---
 
 ## Этап 8 — Фабрика управляемых заклинаний и независимый SKSE-плагин

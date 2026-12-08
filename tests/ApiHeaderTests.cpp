@@ -183,7 +183,9 @@ namespace
       .FireTrail("FirebirdSpell.esp|0x810", 140.0f, 0)
       .GhostTrail(true, "SmoothPhantom", 3, false)
       .GhostColors({ 1.0f, 0.5f, 0.1f, 0.9f }, { 0.4f, 0.1f, 0.0f, 0.0f }, 3.8f, 0.6f, 2.0f)
-      .AddNodeRotation("RingNode", "Z", 3.0f);
+      .AddNodeRotation("RingNode", "Z", 3.0f)
+      .Swarm(5u, 42.0f, 14.0f, 18.0f, 0.12f)
+      .Perch(true, 5u, 1.0f, "FirebirdSpell.esp|0x8B4", "FirebirdSpell.esp|0x801", 64.0f, 320.0f);
 
     const auto res = builder.Register(&api, 0x05000800u);
     Check(res.Ok(), "ProfileBuilder::Register succeeds with mock API");
@@ -203,6 +205,12 @@ namespace
       "ProfileBuilder serializes orbit radius/height, collision suppression, and havokEnabled");
     Check(g_mock.lastProfileJson.find("\"nodeAnimations\"") != std::string::npos,
       "ProfileBuilder serializes nodeAnimations");
+    Check(g_mock.lastProfileJson.find("\"swarm\"") != std::string::npos &&
+            g_mock.lastProfileJson.find("\"count\": 5") != std::string::npos &&
+            g_mock.lastProfileJson.find("\"perch\"") != std::string::npos &&
+            g_mock.lastProfileJson.find("\"detonateCount\": 5") != std::string::npos &&
+            g_mock.lastProfileJson.find("\"detonateSpell\": \"FirebirdSpell.esp|0x8B4\"") != std::string::npos,
+      "ProfileBuilder serializes swarm and perch detonation settings");
 
     Firebird::SDK::ProfileBuilder patchBuilder;
     patchBuilder.TurnRate(220.0f);

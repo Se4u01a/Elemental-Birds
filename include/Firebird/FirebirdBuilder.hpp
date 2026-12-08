@@ -118,6 +118,44 @@ namespace Firebird::SDK
       return *this;
     }
 
+    ProfileBuilder& Swarm(
+      std::uint32_t count,
+      float         spreadYawDeg = 38.0f,
+      float         spreadPitchDeg = 14.0f,
+      float         spawnOffsetRadius = 18.0f,
+      float         speedJitter = 0.10f)
+    {
+      swarmCount_ = count;
+      swarmSpreadYawDeg_ = spreadYawDeg;
+      swarmSpreadPitchDeg_ = spreadPitchDeg;
+      swarmSpawnOffsetRadius_ = spawnOffsetRadius;
+      swarmSpeedJitter_ = speedJitter;
+      return *this;
+    }
+
+    ProfileBuilder& Perch(
+      bool             enabled,
+      std::uint32_t    detonateCount = 5u,
+      float            detonateDelay = 1.0f,
+      std::string_view detonateSpell = {},
+      std::string_view detonateExplosion = {},
+      float            attachDistance = 64.0f,
+      float            detonateRadius = 320.0f)
+    {
+      perchEnabled_ = enabled;
+      perchDetonateCount_ = detonateCount;
+      perchDetonateDelay_ = detonateDelay;
+      perchAttachDistance_ = attachDistance;
+      perchDetonateRadius_ = detonateRadius;
+      if (!detonateSpell.empty()) {
+        perchDetonateSpell_ = std::string(detonateSpell);
+      }
+      if (!detonateExplosion.empty()) {
+        perchDetonateExplosion_ = std::string(detonateExplosion);
+      }
+      return *this;
+    }
+
     ProfileBuilder& PlayerFlightMode(FirebirdPlayerFlightMode mode)
     {
       switch (mode) {
@@ -323,6 +361,32 @@ namespace Firebird::SDK
         detail::AppendField(out, rootFirst, "nodeAnimations", arr);
       }
 
+      if (swarmCount_) {
+        std::string sw = "{";
+        bool swFirst = true;
+        detail::AppendField(sw, swFirst, "count", std::to_string(*swarmCount_));
+        if (swarmSpreadYawDeg_) detail::AppendField(sw, swFirst, "spreadYawDeg", detail::FormatNum(*swarmSpreadYawDeg_));
+        if (swarmSpreadPitchDeg_) detail::AppendField(sw, swFirst, "spreadPitchDeg", detail::FormatNum(*swarmSpreadPitchDeg_));
+        if (swarmSpawnOffsetRadius_) detail::AppendField(sw, swFirst, "spawnOffsetRadius", detail::FormatNum(*swarmSpawnOffsetRadius_));
+        if (swarmSpeedJitter_) detail::AppendField(sw, swFirst, "speedJitter", detail::FormatNum(*swarmSpeedJitter_));
+        sw += "}";
+        detail::AppendField(out, rootFirst, "swarm", sw);
+      }
+
+      if (perchEnabled_) {
+        std::string pe = "{";
+        bool peFirst = true;
+        detail::AppendField(pe, peFirst, "enabled", *perchEnabled_ ? "true" : "false");
+        if (perchAttachDistance_) detail::AppendField(pe, peFirst, "attachDistance", detail::FormatNum(*perchAttachDistance_));
+        if (perchDetonateCount_) detail::AppendField(pe, peFirst, "detonateCount", std::to_string(*perchDetonateCount_));
+        if (perchDetonateDelay_) detail::AppendField(pe, peFirst, "detonateDelay", detail::FormatNum(*perchDetonateDelay_));
+        if (perchDetonateRadius_) detail::AppendField(pe, peFirst, "detonateRadius", detail::FormatNum(*perchDetonateRadius_));
+        if (perchDetonateSpell_) detail::AppendField(pe, peFirst, "detonateSpell", detail::EscapeJson(*perchDetonateSpell_));
+        if (perchDetonateExplosion_) detail::AppendField(pe, peFirst, "detonateExplosion", detail::EscapeJson(*perchDetonateExplosion_));
+        pe += "}";
+        detail::AppendField(out, rootFirst, "perch", pe);
+      }
+
       if (avoidanceEnabled_ || havokEnabled_ || navmeshEnabled_ || minGroundClearance_ || diveDistance_) {
         std::string av = "{";
         bool avFirst = true;
@@ -392,6 +456,18 @@ namespace Firebird::SDK
     std::optional<float>                patrolReturnDistance_;
     std::optional<bool>                 ignoreCollisionUntilImpact_;
     std::optional<float>                collisionEnableDistance_;
+    std::optional<std::uint32_t>        swarmCount_;
+    std::optional<float>                swarmSpreadYawDeg_;
+    std::optional<float>                swarmSpreadPitchDeg_;
+    std::optional<float>                swarmSpawnOffsetRadius_;
+    std::optional<float>                swarmSpeedJitter_;
+    std::optional<bool>                 perchEnabled_;
+    std::optional<float>                perchAttachDistance_;
+    std::optional<std::uint32_t>        perchDetonateCount_;
+    std::optional<float>                perchDetonateDelay_;
+    std::optional<float>                perchDetonateRadius_;
+    std::optional<std::string>          perchDetonateSpell_;
+    std::optional<std::string>          perchDetonateExplosion_;
     std::optional<bool>                 fireTrailEnabled_;
     std::optional<std::string>          fireTrailSpell_;
     std::optional<float>                fireTrailStep_;

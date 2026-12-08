@@ -11,6 +11,7 @@ import Firebird.FlightMath;
 import Firebird.Navigation;
 import Firebird.Settings;
 import Firebird.SpellMenu;
+import Firebird.Swarm;
 
 export namespace Firebird::SettingsMenu
 {
@@ -171,7 +172,7 @@ export namespace Firebird::SettingsMenu
       std::uint32_t& value,
       int            minVal,
       int            maxVal,
-      bool&       changed) noexcept
+      bool&          changed) noexcept
     {
       int v = static_cast<int>(value);
       g_menu.api.SetNextItemWidth(280.0f);
@@ -466,6 +467,98 @@ export namespace Firebird::SettingsMenu
         cfg.flight.collisionEnableDistance,
         30.0f,
         1000.0f,
+        "%.0f u",
+        changed);
+      g_menu.api.EndDisabled();
+    }
+
+    inline void DrawSwarmAndPerch(bool ru, Config::ProjectileProfile& cfg, bool& changed)
+    {
+      g_menu.api.SeparatorText(Loc(ru, "Рой (количество за каст)", "Swarm (Count Per Cast)"));
+
+      DrawSliderUint(
+        ru,
+        "Снарядов за 1 каст##swarmCount",
+        "Projectiles Per Cast##swarmCount",
+        "Сколько бабочек/снарядов выпускается веером за один каст (1 = обычный одиночный выстрел).",
+        "How many butterflies/projectiles fan out from a single cast (1 = standard single projectile).",
+        cfg.swarm.count,
+        static_cast<int>(Swarm::kMinSwarmCount),
+        static_cast<int>(Swarm::kMaxSwarmCount),
+        changed);
+
+      g_menu.api.BeginDisabled(cfg.swarm.count <= Swarm::kMinSwarmCount);
+      DrawSliderFloat(
+        ru,
+        "Угол веера роя (град)##swarmYaw",
+        "Swarm Fan Spread (deg)##swarmYaw",
+        "Горизонтальный разброс веера при пуске роя.",
+        "Horizontal fan spread angle when launching a swarm.",
+        cfg.swarm.spreadYawDeg,
+        0.0f,
+        180.0f,
+        "%.0f deg",
+        changed);
+      g_menu.api.EndDisabled();
+
+      g_menu.api.Spacing();
+      g_menu.api.SeparatorText(Loc(ru, "Посадка на врага и детонация", "Perch on Enemy & Detonation"));
+
+      if (g_menu.api.Checkbox(
+            Loc(ru, "Садиться на врага и взрываться группой##perchEn", "Perch on Enemy & Group Detonate##perchEn"),
+            &cfg.perch.params.enabled)) {
+        changed = true;
+      }
+      Tooltip(
+        ru,
+        "Вместо мгновенного взрыва снаряд садится на врага; когда на одной цели соберется нужное число снарядов этой стихии, через заданную задержку происходит взрыв.",
+        "Instead of exploding on impact, projectiles perch on the target; once enough projectiles of the same element perch on one enemy, they detonate after the countdown.");
+
+      g_menu.api.BeginDisabled(!cfg.perch.params.enabled);
+      DrawSliderUint(
+        ru,
+        "Порог посадки для взрыва (шт)##perchCount",
+        "Perch Threshold for Detonation##perchCount",
+        "Сколько бабочек одной стихии должно сесть на врага для запуска таймера взрыва.",
+        "Number of perched projectiles of the same element required to arm the detonation countdown.",
+        cfg.perch.params.detonateCount,
+        1,
+        32,
+        changed);
+
+      DrawSliderFloat(
+        ru,
+        "Задержка до взрыва (с)##perchDelay",
+        "Detonation Delay (s)##perchDelay",
+        "Время после накопления порога до взрыва (по умолчанию 1.0 с).",
+        "Countdown duration after reaching threshold before detonation (default 1.0 s).",
+        cfg.perch.params.detonateDelay,
+        0.0f,
+        10.0f,
+        "%.2f s",
+        changed);
+
+      DrawSliderFloat(
+        ru,
+        "Дистанция посадки на врага (u)##perchAttach",
+        "Perch Attach Distance (u)##perchAttach",
+        "На какой дистанции до врага бабочка садится на его тело.",
+        "Distance to the target at which the projectile transitions to perched state.",
+        cfg.perch.params.attachDistance,
+        16.0f,
+        240.0f,
+        "%.0f u",
+        changed);
+
+      DrawSliderFloat(
+        ru,
+        "Радиус урона взрыва (u)##perchRadius",
+        "Detonation Blast Radius (u)##perchRadius",
+        "Радиус поражения заклинанием детонации вокруг цели (70 u ~= 1 м).",
+        "Damage radius around the target when perched swarm detonates (70 u ~= 1 m).",
+        cfg.perch.params.detonateRadius,
+        32.0f,
+        1024.0f,
         "%.0f u",
         changed);
       g_menu.api.EndDisabled();
@@ -1112,14 +1205,22 @@ export namespace Firebird::SettingsMenu
         TextLine(Loc(ru, "Дорожки анимации. Изменения действуют со следующего каста.",
           "Animation tracks. Changes take effect on the next cast."));
       }
-      for (auto& track : profile.nodeAnimations) {
-        g_menu.api.PushID(track.node.c_str());
-        const auto label = SpellMenu::DisplayText(track.node);
+      for (std::size_t idx = 0; idx < profile.nodeAnimations.size(); ++idx) {
+        auto& track = profile.nodeAnimations[idx];
+        const std::string trackId = track.node + "#" + std::to_string(idx);
+        g_menu.api.PushID(trackId.c_str());
+        std::string title = track.node;
+        if (track.state != Config::NodeAnimationState::All) {
+          title += " (";
+          title += Config::detail::NodeAnimationStateToString(track.state);
+          title += ")";
+        }
+        const auto label = SpellMenu::DisplayText(title);
         TextLine(label.c_str());
         DrawSliderFloat(
           ru, "Частота (Гц)##frequency", "Frequency (Hz)##frequency",
           "Количество циклов в секунду.", "Loops per second.",
-          track.frequencyHz, 0.1f, 20.0f, "%.2f Hz", changed);
+          track.frequencyHz, 0.05f, 30.0f, "%.2f Hz", changed);
         if (track.amplitudeDeg) {
           DrawSliderFloat(
             ru, "Амплитуда (град)##amplitude", "Amplitude (deg)##amplitude",
@@ -1164,6 +1265,9 @@ export namespace Firebird::SettingsMenu
       // DefaultOpen is 1 << 5 in the SKSE Menu Framework SDK.
       if (g_menu.api.CollapsingHeader(Loc(ru, "Полет и цель##flight", "Flight & Targeting##flight"), 1 << 5)) {
         DrawFlight(ru, config, g_menu.dirty);
+      }
+      if (g_menu.api.CollapsingHeader(Loc(ru, "Рой и посадка со взрывом##swarmPerch", "Swarm & Perch Detonation##swarmPerch"), 0)) {
+        DrawSwarmAndPerch(ru, config, g_menu.dirty);
       }
       if (g_menu.api.CollapsingHeader(Loc(ru, "Обход препятствий##avoidance", "Obstacle Avoidance##avoidance"), 0)) {
         DrawAvoidance(ru, config.avoidance, g_menu.dirty);
