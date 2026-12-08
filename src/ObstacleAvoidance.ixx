@@ -499,6 +499,125 @@ export namespace Firebird::ObstacleAvoidance
 
       return waypoints;
     }
+
+    inline std::vector<Navigation::PatrolOrbitCandidate> CollectNavOrbitCandidates(
+      const RE::TESObjectCELL* casterCell,
+      const Flight::Vec3&      playerPos,
+      float                    orbitRadius)
+    {
+      const auto startNode = ResolveNavNodeClairvoyance(casterCell, playerPos);
+      if (!startNode) {
+        return {};
+      }
+
+      std::unordered_map<std::uint32_t, const RE::NavMesh*> meshCache;
+      const auto resolveMesh = [&](std::uint32_t meshId) -> const RE::NavMesh* {
+        if (const auto it = meshCache.find(meshId); it != meshCache.end()) {
+          return it->second;
+        }
+        const auto* form = RE::TESForm::LookupByID<RE::NavMesh>(meshId);
+        if (form && form->IsDeleted()) {
+          form = nullptr;
+        }
+        meshCache.emplace(meshId, form);
+        return form;
+      };
+
+      auto lookupOrbitTri = [&](Navigation::NavNodeId id) -> std::optional<Navigation::NavOrbitNode> {
+        const auto* nav = resolveMesh(id.meshId);
+        if (!nav || id.triIndex >= nav->triangles.size()) {
+          return std::nullopt;
+        }
+        const auto& tri = nav->triangles[id.triIndex];
+        if (tri.triangleFlags.any(RE::BSNavmeshTriangle::TriangleFlag::kDeleted)) {
+          return std::nullopt;
+        }
+        const std::uint32_t vertCount = nav->vertices.size();
+        const std::uint16_t vIdx[3]{ tri.vertices[0], tri.vertices[1], tri.vertices[2] };
+        if (vIdx[0] >= vertCount || vIdx[1] >= vertCount || vIdx[2] >= vertCount) {
+          return std::nullopt;
+        }
+
+        const auto toVec = [](const RE::NiPoint3& p) noexcept {
+          return Flight::Vec3{ p.x, p.y, p.z };
+        };
+        const Flight::Vec3 v[3]{
+          toVec(nav->vertices[vIdx[0]].location),
+          toVec(nav->vertices[vIdx[1]].location),
+          toVec(nav->vertices[vIdx[2]].location)
+        };
+
+        Navigation::NavOrbitNode node{};
+        node.centroid = (v[0] + v[1] + v[2]) * (1.0f / 3.0f);
+        node.safePoint = node.centroid;
+
+        static constexpr std::array<RE::BSNavmeshTriangle::TriangleFlag, 3> kEdgeLinkFlags{
+          RE::BSNavmeshTriangle::TriangleFlag::kEdge0_Link,
+          RE::BSNavmeshTriangle::TriangleFlag::kEdge1_Link,
+          RE::BSNavmeshTriangle::TriangleFlag::kEdge2_Link
+        };
+
+        std::uint8_t boundaryCount = 0;
+        std::uint8_t lastBoundaryEdge = 0;
+        std::uint8_t lastOpenEdge = 0;
+
+        for (std::uint8_t e = 0; e < 3; ++e) {
+          bool edgeOpen = false;
+          if (tri.triangleFlags.any(kEdgeLinkFlags[e])) {
+            const std::uint16_t extraIdx = tri.triangles[e];
+            if (extraIdx < nav->extraEdgeInfo.size()) {
+              const auto& extra = nav->extraEdgeInfo[extraIdx];
+              const auto edgeType = static_cast<RE::EDGE_EXTRA_INFO_TYPE>(extra.type.underlying());
+              const bool isPortal =
+                edgeType == RE::EDGE_EXTRA_INFO_TYPE::kPortal ||
+                edgeType == RE::EDGE_EXTRA_INFO_TYPE::kEnableDisablePortal;
+              if (isPortal && extra.portal.otherMeshID != 0 && extra.portal.triangle != 0xFFFFu) {
+                node.neighbors[node.neighborCount++] = Navigation::NavNodeId{
+                  extra.portal.otherMeshID,
+                  extra.portal.triangle
+                };
+                edgeOpen = true;
+              }
+            }
+          } else {
+            const std::uint16_t nbTri = tri.triangles[e];
+            if (nbTri != 0xFFFFu && nbTri < nav->triangles.size()) {
+              const auto& nb = nav->triangles[nbTri];
+              if (!nb.triangleFlags.any(RE::BSNavmeshTriangle::TriangleFlag::kDeleted) &&
+                  !IsClosedDoorTriangle(*nav, nbTri)) {
+                node.neighbors[node.neighborCount++] = Navigation::NavNodeId{ id.meshId, nbTri };
+                edgeOpen = true;
+              }
+            }
+          }
+
+          if (edgeOpen) {
+            lastOpenEdge = e;
+          } else {
+            ++boundaryCount;
+            lastBoundaryEdge = e;
+          }
+        }
+
+        node.touchesBoundary = boundaryCount > 0;
+        // Pull the orbit anchor slightly inside the triangle away from solid wall boundary edges.
+        if (boundaryCount == 1) {
+          const Flight::Vec3& oppositeVertex = v[(lastBoundaryEdge + 2) % 3];
+          node.safePoint = node.centroid + (oppositeVertex - node.centroid) * 0.35f;
+        } else if (boundaryCount == 2) {
+          const Flight::Vec3 openMid = (v[lastOpenEdge] + v[(lastOpenEdge + 1) % 3]) * 0.5f;
+          node.safePoint = node.centroid + (openMid - node.centroid) * 0.30f;
+        }
+        return node;
+      };
+
+      return Navigation::CollectReachableNavOrbitArea(
+        *startNode,
+        playerPos,
+        orbitRadius,
+        96u,
+        lookupOrbitTri);
+    }
   }  // namespace detail
 
   inline float ProbeGroundDistanceBelow(
@@ -532,7 +651,7 @@ export namespace Firebird::ObstacleAvoidance
     bool                               skyCast = false,
     bool*                              ioGroundSkimLatched = nullptr)
   {
-    if (!params.enabled || params.minGroundClearance <= 0.0f || !projectile) {
+    if (!params.enabled || !params.havokEnabled || params.minGroundClearance <= 0.0f || !projectile) {
       state.activelyAvoiding = false;
       state.cachedUrgentGround = false;
       state.hasCachedSteer = false;
@@ -600,6 +719,178 @@ export namespace Firebird::ObstacleAvoidance
     return { std::nullopt, false, false };
   }
 
+  // Computes a wall-safe patrol orbit point around the player/caster using:
+  // A) Connected BSNavmesh BFS from the caster's triangle (zero Havok rays, never crosses solid walls);
+  // B) Dynamic open-space center shift + open-semicircle reversal when the player stands against a wall;
+  // C) Optional Havok wall pullback and ceiling clamping when `params.havokEnabled == true`.
+  // Must run strictly on the main thread from FrameUpdate (outside Havok physics step).
+  inline Flight::Vec3 ComputeSafePatrolPoint(
+    RE::Projectile*                    projectile,
+    RE::Actor*                         caster,
+    const Flight::Vec3&                birdPos,
+    const Flight::Vec3&                playerPos,
+    bool                               outdoors,
+    float                              orbitRadius,
+    float                              outdoorHeight,
+    float                              indoorHeight,
+    const Navigation::AvoidanceParams& params,
+    Navigation::AvoidanceState&        state,
+    float                              deltaSeconds)
+  {
+    const float dt = (deltaSeconds > 0.0f && std::isfinite(deltaSeconds)) ? deltaSeconds : 0.0f;
+    if (state.orbitReverseCooldown > 0.0f) {
+      state.orbitReverseCooldown = std::max(0.0f, state.orbitReverseCooldown - dt);
+    }
+    if (state.patrolRefreshCooldown > 0.0f) {
+      state.patrolRefreshCooldown = std::max(0.0f, state.patrolRefreshCooldown - dt);
+    }
+
+    if (!params.enabled || (!params.havokEnabled && !params.navmeshEnabled) || !caster) {
+      return Flight::ComputePlayerPatrolPoint(
+        birdPos, playerPos, outdoors, orbitRadius, outdoorHeight, indoorHeight, state.orbitDirection);
+    }
+
+    if (state.cachedSafePatrolPoint &&
+        state.patrolRefreshCooldown > 0.0f &&
+        Flight::Distance(playerPos, state.cachedPatrolPlayerPos) < 40.0f &&
+        Flight::Distance(birdPos, *state.cachedSafePatrolPoint) > 95.0f) {
+      return *state.cachedSafePatrolPoint;
+    }
+
+    state.patrolRefreshCooldown = 0.08f;
+    state.cachedPatrolPlayerPos = playerPos;
+
+    const float orbitHeight = outdoors ? outdoorHeight : indoorHeight;
+    Flight::Vec3 candidatePoint = Flight::ComputePlayerPatrolPoint(
+      birdPos, playerPos, outdoors, orbitRadius, outdoorHeight, indoorHeight, state.orbitDirection);
+    float localFloorZ = playerPos.z;
+
+    auto* casterCell = caster->GetParentCell();
+    if (params.navmeshEnabled && casterCell) {
+      const auto reachableArea = detail::CollectNavOrbitCandidates(casterCell, playerPos, orbitRadius);
+      if (!reachableArea.empty()) {
+        const auto navOrbit = Navigation::ComputeAdaptiveNavOrbitPoint(
+          birdPos,
+          playerPos,
+          orbitRadius,
+          orbitHeight,
+          state.orbitDirection,
+          state.orbitReverseCooldown,
+          reachableArea);
+        candidatePoint = navOrbit.targetPoint;
+        state.orbitDirection = navOrbit.orbitDirection;
+        if (navOrbit.reversedDirection) {
+          state.orbitReverseCooldown = 0.75f;
+        }
+        localFloorZ = std::min(playerPos.z, candidatePoint.z - 56.0f);
+      }
+    }
+
+    if (params.havokEnabled && casterCell) {
+      if (auto* world = casterCell->GetbhkWorld()) {
+        const float wallMargin = std::clamp(params.clearanceRadius + 36.0f, 56.0f, 140.0f);
+        const float ceilingMargin = std::max(36.0f, params.clearanceRadius * 0.75f);
+        const float tightWallThreshold = std::min(std::max(orbitRadius, 80.0f) * 0.45f, 160.0f);
+
+        Flight::Vec3 anchorPos{ playerPos.x, playerPos.y, playerPos.z + orbitHeight };
+        Navigation::HavokOrbitWallProbe wallProbe{};
+        Navigation::HavokOrbitWallProbe altWallProbe{};
+        Flight::Vec3 desiredForHavok = candidatePoint;
+        Flight::Vec3 altForHavok = candidatePoint;
+        std::optional<float> ceilingZ;
+
+        {
+          RE::BSReadLockGuard lock{ world->worldLock };
+
+          // Clamp the caster's vertical anchor strictly beneath any ceiling or overhang above the player.
+          const Flight::Vec3 anchorRayStart{ playerPos.x, playerPos.y, playerPos.z + 48.0f };
+          const Flight::Vec3 anchorRayEnd{ playerPos.x, playerPos.y, playerPos.z + orbitHeight + ceilingMargin };
+          const auto anchorCeilHit = detail::CastWorldRayLocked(
+            world, anchorRayStart, anchorRayEnd, projectile, caster, nullptr);
+          if (anchorCeilHit.hit) {
+            const float hitZ = anchorRayStart.z + (anchorRayEnd.z - anchorRayStart.z) * anchorCeilHit.fraction;
+            anchorPos.z = std::clamp(hitZ - ceilingMargin, playerPos.z + 48.0f, playerPos.z + orbitHeight);
+          }
+
+          desiredForHavok.z = std::min(candidatePoint.z, anchorPos.z);
+          if (desiredForHavok.z < playerPos.z + 48.0f) {
+            desiredForHavok.z = anchorPos.z;
+          }
+
+          const auto wallHit = detail::CastWorldRayLocked(
+            world, anchorPos, desiredForHavok, projectile, caster, nullptr);
+          wallProbe = { wallHit.hit, wallHit.fraction, wallHit.normal };
+
+          const float rayLen = Flight::Distance(anchorPos, desiredForHavok);
+          const float safePrimaryDist = wallHit.hit ? std::max(0.0f, wallHit.fraction * rayLen - wallMargin) : rayLen;
+
+          if (wallHit.hit && safePrimaryDist < tightWallThreshold && state.orbitReverseCooldown <= 0.0f) {
+            altForHavok = Flight::ComputePlayerPatrolPoint(
+              birdPos,
+              playerPos,
+              outdoors,
+              orbitRadius,
+              outdoorHeight,
+              indoorHeight,
+              static_cast<std::int8_t>(-state.orbitDirection));
+            altForHavok.z = anchorPos.z;
+            const auto altHit = detail::CastWorldRayLocked(
+              world, anchorPos, altForHavok, projectile, caster, nullptr);
+            altWallProbe = { altHit.hit, altHit.fraction, altHit.normal };
+          }
+
+          const auto prelim = Navigation::ApplyHavokOrbitWallAndCeiling(
+            anchorPos,
+            desiredForHavok,
+            altForHavok,
+            wallProbe,
+            altWallProbe,
+            std::nullopt,
+            localFloorZ,
+            orbitRadius,
+            wallMargin,
+            ceilingMargin,
+            state.orbitDirection,
+            state.orbitReverseCooldown);
+
+          const float ceilStartZ = std::min(prelim.targetPoint.z - 16.0f, std::max(localFloorZ + 36.0f, playerPos.z + 36.0f));
+          const float ceilEndZ = prelim.targetPoint.z + ceilingMargin;
+          if (ceilEndZ > ceilStartZ + 8.0f) {
+            const Flight::Vec3 ceilRayStart{ prelim.targetPoint.x, prelim.targetPoint.y, ceilStartZ };
+            const Flight::Vec3 ceilRayEnd{ prelim.targetPoint.x, prelim.targetPoint.y, ceilEndZ };
+            const auto ceilHit = detail::CastWorldRayLocked(
+              world, ceilRayStart, ceilRayEnd, projectile, caster, nullptr);
+            if (ceilHit.hit) {
+              ceilingZ = ceilStartZ + (ceilEndZ - ceilStartZ) * ceilHit.fraction;
+            }
+          }
+        }
+
+        const auto havokOrbit = Navigation::ApplyHavokOrbitWallAndCeiling(
+          anchorPos,
+          desiredForHavok,
+          altForHavok,
+          wallProbe,
+          altWallProbe,
+          ceilingZ,
+          localFloorZ,
+          orbitRadius,
+          wallMargin,
+          ceilingMargin,
+          state.orbitDirection,
+          state.orbitReverseCooldown);
+        candidatePoint = havokOrbit.targetPoint;
+        state.orbitDirection = havokOrbit.orbitDirection;
+        if (havokOrbit.reversedDirection) {
+          state.orbitReverseCooldown = 0.75f;
+        }
+      }
+    }
+
+    state.cachedSafePatrolPoint = candidatePoint;
+    return candidatePoint;
+  }
+
   // A patrol point can use local obstacle avoidance without an actor or a terminal dive.
   // Must run strictly on the main thread from FrameUpdate (outside Havok physics step).
   inline NavigationResult UpdateBirdNavigation(
@@ -618,16 +909,15 @@ export namespace Firebird::ObstacleAvoidance
     bool                               skyCast = false,
     bool*                              ioGroundSkimLatched = nullptr)
   {
-    if (!params.enabled || !projectile) {
+    if (!params.enabled || (!params.havokEnabled && !params.navmeshEnabled) || !projectile) {
+      state.activelyAvoiding = false;
+      state.cachedUrgentGround = false;
+      state.hasCachedSteer = false;
       return {};
     }
 
     auto* birdCell = projectile->GetParentCell();
     if (!birdCell) {
-      return {};
-    }
-    auto* world = birdCell->GetbhkWorld();
-    if (!world) {
       return {};
     }
 
@@ -641,6 +931,56 @@ export namespace Firebird::ObstacleAvoidance
 
     // Always advance active waypoint smoothly even between probe ticks.
     auto activeWaypoint = Navigation::AdvanceWaypoint(birdPos, state, 115.0f);
+
+    // Pure NavMesh-only routing mode: zero Havok raycasts or worldLock acquisitions.
+    if (!params.havokEnabled) {
+      const float distToTarget = Flight::Distance(birdPos, rawAimPoint);
+      if (target && distToTarget <= params.diveDistance) {
+        state.ClearPath();
+        state.activelyAvoiding = false;
+        state.cachedUrgentGround = false;
+        state.hasCachedSteer = false;
+        return { std::nullopt, false, false };
+      }
+
+      if ((target || distToTarget > 180.0f) && (state.repathCooldown <= 0.0f || !activeWaypoint)) {
+        state.repathCooldown = params.navmeshRepathInterval;
+        const auto* goalCell = target ? target->GetParentCell() : (shooter ? shooter->GetParentCell() : birdCell);
+        auto path = detail::BuildNavWaypoints(
+          birdCell,
+          goalCell,
+          birdPos,
+          targetFeetPos,
+          rawAimPoint,
+          params,
+          nullptr,
+          projectile,
+          shooter,
+          target);
+        if (!path.empty()) {
+          state.navWaypoints = std::move(path);
+          state.navWaypointIndex = 0;
+          activeWaypoint = Navigation::AdvanceWaypoint(birdPos, state, 115.0f);
+        }
+      }
+
+      state.activelyAvoiding = false;
+      state.cachedUrgentGround = false;
+      if (activeWaypoint) {
+        if (const auto toWp = (*activeWaypoint - birdPos).Normalized()) {
+          state.cachedSteerDir = *toWp;
+          state.hasCachedSteer = true;
+          return { *toWp, false, false };
+        }
+      }
+      state.hasCachedSteer = false;
+      return { std::nullopt, false, false };
+    }
+
+    auto* world = birdCell->GetbhkWorld();
+    if (!world) {
+      return {};
+    }
 
     if (state.probeCooldown > 0.0f && state.hasCachedSteer) {
       if (state.activelyAvoiding) {
@@ -689,13 +1029,13 @@ export namespace Firebird::ObstacleAvoidance
         state.hasCachedSteer = false;
         return { std::nullopt, false };
       }
-    } else if (target && params.navmeshEnabled && state.repathCooldown <= 0.0f) {
-      // 2. Target is behind a wall/corner: compute/refresh Clairvoyance BSNavmesh A* + Funnel corridor path.
+    } else if ((target || distToTarget > 180.0f) && params.navmeshEnabled && state.repathCooldown <= 0.0f) {
+      // 2. Target (or patrol point) is behind a wall/corner: compute/refresh Clairvoyance BSNavmesh A* + Funnel corridor path.
       state.repathCooldown = params.navmeshRepathInterval;
-      auto* targetCell = target->GetParentCell();
+      const auto* goalCell = target ? target->GetParentCell() : (shooter ? shooter->GetParentCell() : birdCell);
       auto path = detail::BuildNavWaypoints(
         birdCell,
-        targetCell,
+        goalCell,
         birdPos,
         targetFeetPos,
         rawAimPoint,

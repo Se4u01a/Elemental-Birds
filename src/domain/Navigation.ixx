@@ -8,6 +8,7 @@ module;
 #include <limits>
 #include <optional>
 #include <queue>
+#include <span>
 #include <unordered_map>
 #include <vector>
 
@@ -28,6 +29,7 @@ export namespace Firebird::Navigation
   struct AvoidanceParams
   {
     bool          enabled{ true };
+    bool          havokEnabled{ true };
     float         probeDistance{ 420.0f };
     float         clearanceRadius{ 52.0f };
     float         probeInterval{ 0.05f };
@@ -81,9 +83,14 @@ export namespace Firebird::Navigation
     float                     dubinsExtendTimer{ 0.0f };
     Flight::Vec3              dubinsExtendDir{};
     AvoidanceManeuver         activeManeuver{ AvoidanceManeuver::None };
-    bool                      hasCachedSteer{ false };
-    bool                      activelyAvoiding{ false };
-    bool                      cachedUrgentGround{ false };
+    bool                        hasCachedSteer{ false };
+    bool                        activelyAvoiding{ false };
+    bool                        cachedUrgentGround{ false };
+    std::int8_t                 orbitDirection{ 1 };
+    float                       orbitReverseCooldown{ 0.0f };
+    float                       patrolRefreshCooldown{ 0.0f };
+    std::optional<Flight::Vec3> cachedSafePatrolPoint{};
+    Flight::Vec3                cachedPatrolPlayerPos{};
 
     void Reset() noexcept
     {
@@ -101,6 +108,11 @@ export namespace Firebird::Navigation
       hasCachedSteer = false;
       activelyAvoiding = false;
       cachedUrgentGround = false;
+      orbitDirection = 1;
+      orbitReverseCooldown = 0.0f;
+      patrolRefreshCooldown = 0.0f;
+      cachedSafePatrolPoint.reset();
+      cachedPatrolPlayerPos = {};
     }
 
     void ClearPath() noexcept
@@ -1116,5 +1128,326 @@ export namespace Firebird::Navigation
     }
     std::reverse(reversedMidpoints.begin(), reversedMidpoints.end());
     return SimplifyWaypoints(reversedMidpoints);
+  }
+
+  // ---- Pure-Domain Wall-Aware Patrol Orbit (NavMesh BFS + Open-Semicircle Reversal + Havok Clamp) ----
+
+  struct NavOrbitNode
+  {
+    Flight::Vec3             centroid{};
+    Flight::Vec3             safePoint{};
+    bool                     touchesBoundary{ false };
+    std::array<NavNodeId, 3> neighbors{};
+    std::uint8_t             neighborCount{ 0 };
+  };
+
+  struct PatrolOrbitCandidate
+  {
+    Flight::Vec3 position{};
+    bool         touchesBoundary{ false };
+  };
+
+  struct AdaptiveOrbitResult
+  {
+    Flight::Vec3 targetPoint{};
+    std::int8_t  orbitDirection{ 1 };
+    bool         reversedDirection{ false };
+    bool         shiftedCenter{ false };
+    bool         constrainedByWall{ false };
+  };
+
+  struct HavokOrbitWallProbe
+  {
+    bool         hit{ false };
+    float        fraction{ 1.0f };
+    Flight::Vec3 normal{};
+  };
+
+  // Bounded BFS over connected NavMesh triangles around the player's current triangle.
+  // Because traversal follows only shared edges and valid portals, it never crosses solid walls into adjacent rooms.
+  template <class LookupOrbitFn>
+  inline std::vector<PatrolOrbitCandidate> CollectReachableNavOrbitArea(
+    NavNodeId           startNode,
+    const Flight::Vec3& playerPos,
+    float               maxRadius,
+    std::uint32_t       maxTriangles,
+    LookupOrbitFn&&     lookupOrbitFn)
+  {
+    std::vector<PatrolOrbitCandidate> result;
+    if (startNode.meshId == 0 || maxTriangles == 0) {
+      return result;
+    }
+
+    const float safeRadius = std::isfinite(maxRadius) && maxRadius > 40.0f ? maxRadius : Flight::kDefaultPatrolOrbitRadius;
+    const float boundRadius = safeRadius + 160.0f;
+    const float boundRadiusSq = boundRadius * boundRadius;
+    constexpr float kMaxVerticalBand = 420.0f;
+
+    std::vector<NavNodeId> queue;
+    queue.reserve(std::min<std::size_t>(maxTriangles, 128u));
+    std::unordered_map<std::uint64_t, bool> visited;
+    visited.reserve(std::min<std::size_t>(maxTriangles * 2u, 256u));
+
+    visited.emplace(PackNavNodeKey(startNode), true);
+    queue.push_back(startNode);
+
+    std::size_t head = 0;
+    while (head < queue.size() && result.size() < maxTriangles) {
+      const NavNodeId current = queue[head++];
+      const auto node = lookupOrbitFn(current);
+      if (!node) {
+        continue;
+      }
+
+      const float dx = node->centroid.x - playerPos.x;
+      const float dy = node->centroid.y - playerPos.y;
+      const float dz = node->centroid.z - playerPos.z;
+      const float horizSq = dx * dx + dy * dy;
+      if (head > 1 && (horizSq > boundRadiusSq || std::abs(dz) > kMaxVerticalBand)) {
+        continue;
+      }
+
+      result.push_back(PatrolOrbitCandidate{
+        .position = node->safePoint,
+        .touchesBoundary = node->touchesBoundary
+      });
+
+      const std::uint8_t count = std::min<std::uint8_t>(node->neighborCount, 3u);
+      for (std::uint8_t e = 0; e < count; ++e) {
+        const NavNodeId next = node->neighbors[e];
+        if (next.meshId == 0) {
+          continue;
+        }
+        const std::uint64_t nextKey = PackNavNodeKey(next);
+        if (visited.emplace(nextKey, true).second) {
+          queue.push_back(next);
+        }
+      }
+    }
+
+    return result;
+  }
+
+  // Chooses a wall-safe orbit point inside the reachable NavMesh area around the player:
+  // 1) Shifts the orbit center away from nearby walls toward the open interior of the room;
+  // 2) Keeps the orbit target inside reachable NavMesh triangles (preferring non-boundary triangles);
+  // 3) Reverses orbit direction onto the open semicircle when the forward arc is blocked by a wall.
+  inline AdaptiveOrbitResult ComputeAdaptiveNavOrbitPoint(
+    const Flight::Vec3&                   birdPos,
+    const Flight::Vec3&                   playerPos,
+    float                                 orbitRadius,
+    float                                 orbitHeight,
+    std::int8_t                           currentDirection,
+    float                                 reverseCooldown,
+    std::span<const PatrolOrbitCandidate> reachableArea) noexcept
+  {
+    const std::int8_t initDir = currentDirection < 0 ? static_cast<std::int8_t>(-1) : static_cast<std::int8_t>(1);
+    const float safeRadius =
+      std::isfinite(orbitRadius) && orbitRadius > 40.0f ? orbitRadius : Flight::kDefaultPatrolOrbitRadius;
+    const float safeHeight =
+      std::isfinite(orbitHeight) && orbitHeight >= 0.0f ? orbitHeight : Flight::kDefaultPatrolIndoorHeight;
+
+    if (reachableArea.empty()) {
+      return AdaptiveOrbitResult{
+        .targetPoint = Flight::ComputePlayerPatrolPoint(
+          birdPos, playerPos, true, safeRadius, safeHeight, safeHeight, initDir),
+        .orbitDirection = initDir,
+        .reversedDirection = false,
+        .shiftedCenter = false,
+        .constrainedByWall = false
+      };
+    }
+
+    // 1. Compute weighted centroid of reachable floor area to detect wall asymmetry beside the player.
+    float sumX = 0.0f;
+    float sumY = 0.0f;
+    float sumW = 0.0f;
+    const float sampleLimitSq = (safeRadius * 1.15f) * (safeRadius * 1.15f);
+    for (const auto& c : reachableArea) {
+      const float dx = c.position.x - playerPos.x;
+      const float dy = c.position.y - playerPos.y;
+      if (dx * dx + dy * dy > sampleLimitSq) {
+        continue;
+      }
+      const float w = c.touchesBoundary ? 0.45f : 1.0f;
+      sumX += c.position.x * w;
+      sumY += c.position.y * w;
+      sumW += w;
+    }
+
+    Flight::Vec3 orbitCenter = playerPos;
+    bool shiftedCenter = false;
+    if (sumW > 1.0e-3f) {
+      const float biasX = (sumX / sumW) - playerPos.x;
+      const float biasY = (sumY / sumW) - playerPos.y;
+      const float biasLen = std::sqrt(biasX * biasX + biasY * biasY);
+      if (biasLen > 12.0f) {
+        const float maxShift = safeRadius * 0.55f;
+        const float shiftLen = std::min(biasLen * 0.65f, maxShift);
+        const float scale = shiftLen / biasLen;
+        orbitCenter.x += biasX * scale;
+        orbitCenter.y += biasY * scale;
+        shiftedCenter = shiftLen > 24.0f;
+      }
+    }
+
+    float maxReachableFromCenter = 0.0f;
+    for (const auto& c : reachableArea) {
+      const float dx = c.position.x - orbitCenter.x;
+      const float dy = c.position.y - orbitCenter.y;
+      maxReachableFromCenter = std::max(maxReachableFromCenter, std::sqrt(dx * dx + dy * dy));
+    }
+    const float effectiveRadius = std::min(
+      safeRadius,
+      std::max(std::min(safeRadius, 80.0f), maxReachableFromCenter * 0.92f));
+
+    const Flight::Vec3 fromCenter{ birdPos.x - orbitCenter.x, birdPos.y - orbitCenter.y, 0.0f };
+    const Flight::Vec3 radial = fromCenter.Normalized().value_or(Flight::Vec3{ 0.0f, 1.0f, 0.0f });
+    constexpr float kInvSqrt2 = 0.70710678f;
+
+    struct DirEval
+    {
+      PatrolOrbitCandidate candidate{};
+      float                score{ std::numeric_limits<float>::infinity() };
+      float                distToIdeal{ std::numeric_limits<float>::infinity() };
+      float                tangentProgress{ -std::numeric_limits<float>::infinity() };
+    };
+
+    const auto evalDirection = [&](std::int8_t dirSign) -> DirEval {
+      const float rotX = dirSign >= 0
+        ? (radial.x - radial.y) * kInvSqrt2
+        : (radial.x + radial.y) * kInvSqrt2;
+      const float rotY = dirSign >= 0
+        ? (radial.x + radial.y) * kInvSqrt2
+        : (-radial.x + radial.y) * kInvSqrt2;
+      const float idealX = orbitCenter.x + rotX * effectiveRadius;
+      const float idealY = orbitCenter.y + rotY * effectiveRadius;
+
+      const float tanX = dirSign >= 0 ? -radial.y : radial.y;
+      const float tanY = dirSign >= 0 ? radial.x : -radial.x;
+
+      DirEval best{};
+      for (const auto& c : reachableArea) {
+        const float dx = c.position.x - idealX;
+        const float dy = c.position.y - idealY;
+        const float dist = std::sqrt(dx * dx + dy * dy);
+        const float wallPenalty = c.touchesBoundary ? 55.0f : 0.0f;
+        const float score = dist + wallPenalty;
+        if (score < best.score) {
+          best.score = score;
+          best.distToIdeal = dist;
+          best.candidate = c;
+          best.tangentProgress = (c.position.x - birdPos.x) * tanX + (c.position.y - birdPos.y) * tanY;
+        }
+      }
+      return best;
+    };
+
+    const DirEval primary = evalDirection(initDir);
+    const std::int8_t oppDir = static_cast<std::int8_t>(-initDir);
+    const DirEval alt = evalDirection(oppDir);
+
+    std::int8_t chosenDir = initDir;
+    const DirEval* chosen = &primary;
+    bool reversed = false;
+
+    const bool forwardBlocked =
+      primary.distToIdeal > std::max(90.0f, effectiveRadius * 0.45f) ||
+      primary.tangentProgress < std::max(30.0f, effectiveRadius * 0.15f);
+    const bool altClearlyOpen =
+      alt.score + 35.0f < primary.score * 0.85f &&
+      alt.tangentProgress > primary.tangentProgress + 40.0f;
+
+    if (forwardBlocked && altClearlyOpen && reverseCooldown <= 0.0f) {
+      chosenDir = oppDir;
+      chosen = &alt;
+      reversed = true;
+    }
+
+    const float targetZ = std::max(chosen->candidate.position.z + 56.0f, playerPos.z + safeHeight);
+    const bool constrained =
+      shiftedCenter || reversed || chosen->candidate.touchesBoundary || chosen->distToIdeal > 40.0f;
+
+    return AdaptiveOrbitResult{
+      .targetPoint = Flight::Vec3{ chosen->candidate.position.x, chosen->candidate.position.y, targetZ },
+      .orbitDirection = chosenDir,
+      .reversedDirection = reversed,
+      .shiftedCenter = shiftedCenter,
+      .constrainedByWall = constrained
+    };
+  }
+
+  // Applies optional Havok wall pullback, open-semicircle reversal, and ceiling clamping to an orbit point.
+  inline AdaptiveOrbitResult ApplyHavokOrbitWallAndCeiling(
+    const Flight::Vec3&        anchorPos,
+    const Flight::Vec3&        desiredPoint,
+    const Flight::Vec3&        altPoint,
+    const HavokOrbitWallProbe& wallProbe,
+    const HavokOrbitWallProbe& altWallProbe,
+    std::optional<float>       ceilingZ,
+    float                      floorZ,
+    float                      orbitRadius,
+    float                      wallMargin,
+    float                      ceilingMargin,
+    std::int8_t                currentDirection,
+    float                      reverseCooldown) noexcept
+  {
+    const std::int8_t initDir = currentDirection < 0 ? static_cast<std::int8_t>(-1) : static_cast<std::int8_t>(1);
+    const float safeMargin = std::clamp(wallMargin, 24.0f, 200.0f);
+    const float safeCeilMargin = std::clamp(ceilingMargin, 24.0f, 160.0f);
+
+    struct PullResult
+    {
+      Flight::Vec3 point{};
+      float        safeDist{ 0.0f };
+    };
+
+    const auto pullBack = [&](const Flight::Vec3& target, const HavokOrbitWallProbe& probe) -> PullResult {
+      const Flight::Vec3 rayVec = target - anchorPos;
+      const float rayLen = rayVec.Length();
+      if (!probe.hit || rayLen <= 1.0f || !std::isfinite(probe.fraction)) {
+        return { target, rayLen };
+      }
+      const float hitDist = std::clamp(probe.fraction, 0.0f, 1.0f) * rayLen;
+      const float safeDist = std::max(0.0f, hitDist - safeMargin);
+      Flight::Vec3 clamped = anchorPos + (rayVec / rayLen) * safeDist;
+      if (safeDist < 24.0f) {
+        const Flight::Vec3 horizNormal{ probe.normal.x, probe.normal.y, 0.0f };
+        if (const auto unitN = horizNormal.Normalized()) {
+          clamped.x += unitN->x * (safeMargin * 0.35f);
+          clamped.y += unitN->y * (safeMargin * 0.35f);
+        }
+      }
+      return { clamped, safeDist };
+    };
+
+    AdaptiveOrbitResult out{};
+    out.orbitDirection = initDir;
+
+    const PullResult primary = pullBack(desiredPoint, wallProbe);
+    out.targetPoint = primary.point;
+    out.constrainedByWall = wallProbe.hit;
+
+    const float tightWallThreshold = std::min(std::max(orbitRadius, 80.0f) * 0.45f, 160.0f);
+    if (wallProbe.hit && primary.safeDist < tightWallThreshold && reverseCooldown <= 0.0f) {
+      const PullResult alt = pullBack(altPoint, altWallProbe);
+      if ((!altWallProbe.hit || alt.safeDist > primary.safeDist + 70.0f) &&
+          alt.safeDist > primary.safeDist * 1.25f) {
+        out.targetPoint = alt.point;
+        out.orbitDirection = static_cast<std::int8_t>(-initDir);
+        out.reversedDirection = true;
+        out.constrainedByWall = true;
+      }
+    }
+
+    if (ceilingZ && std::isfinite(*ceilingZ)) {
+      const float maxZ = *ceilingZ - safeCeilMargin;
+      if (out.targetPoint.z > maxZ) {
+        out.targetPoint.z = std::max(floorZ + 44.0f, maxZ);
+        out.constrainedByWall = true;
+      }
+    }
+
+    return out;
   }
 }

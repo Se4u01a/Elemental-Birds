@@ -474,7 +474,34 @@ export namespace Firebird::SettingsMenu
       g_menu.api.BeginDisabled(!a.enabled);
 
       g_menu.api.Spacing();
-      g_menu.api.SeparatorText(Loc(ru, "Защита от земли (бреющий полет)", "Ground-Skim Floor Clearance"));
+      g_menu.api.SeparatorText(Loc(ru, "Финальное сближение", "Terminal Approach"));
+
+      DrawSliderFloat(
+        ru,
+        "Дистанция пикирования на взрыв (u)##diveDist",
+        "Terminal Dive Distance (u)##diveDist",
+        "Когда цель ближе этой дистанции, ограничение высоты и обход снимаются для точного удара (работает и в режиме только NavMesh).",
+        "When target is closer than this, altitude hold and avoidance release for direct impact (also active in NavMesh-only mode).",
+        a.diveDistance,
+        60.0f,
+        800.0f,
+        "%.0f u",
+        changed);
+
+      g_menu.api.Spacing();
+      g_menu.api.SeparatorText(Loc(ru, "3D-сканирование препятствий (Havok)", "3D Obstacle Steering (Havok)"));
+
+      if (g_menu.api.Checkbox(
+            Loc(ru, "Использовать 3D-лучи Havok##havokEn", "Enable 3D Havok Obstacle Raycasts##havokEn"),
+            &a.havokEnabled)) {
+        changed = true;
+      }
+      Tooltip(
+        ru,
+        "Отключите этот флажок, чтобы полностью убрать лучи Havok и оставить чистый поиск пути по NavMesh (если включен NavMesh ниже).",
+        "Disable this to turn off all Havok obstacle raycasts and use pure NavMesh pathing only (with NavMesh enabled below).");
+
+      g_menu.api.BeginDisabled(!a.havokEnabled);
 
       DrawSliderFloat(
         ru,
@@ -487,21 +514,6 @@ export namespace Firebird::SettingsMenu
         350.0f,
         "%.0f u",
         changed);
-
-      DrawSliderFloat(
-        ru,
-        "Дистанция пикирования на взрыв (u)##diveDist",
-        "Terminal Dive Distance (u)##diveDist",
-        "Когда видимая цель ближе этой дистанции, ограничение высоты и обход снимаются для точного удара.",
-        "When visible target is closer than this, altitude hold and avoidance release for direct impact.",
-        a.diveDistance,
-        60.0f,
-        800.0f,
-        "%.0f u",
-        changed);
-
-      g_menu.api.Spacing();
-      g_menu.api.SeparatorText(Loc(ru, "3D-сканирование препятствий (Havok)", "3D Obstacle Steering (Havok)"));
 
       DrawSliderFloat(
         ru,
@@ -600,7 +612,8 @@ export namespace Firebird::SettingsMenu
         2.00f,
         "%.2fx",
         changed);
-      g_menu.api.EndDisabled();
+      g_menu.api.EndDisabled();  // dubinsOvershootEnabled
+      g_menu.api.EndDisabled();  // havokEnabled
 
       g_menu.api.Spacing();
       g_menu.api.SeparatorText(Loc(ru, "Поиск проходов по NavMesh (Clairvoyance / A*)", "NavMesh Corridor Pathing (Clairvoyance / A*)"));

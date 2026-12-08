@@ -896,6 +896,12 @@ namespace
     Check(Near(inHoriz, 240.0f, 0.5f), "indoor patrol uses custom orbitRadius");
     Check(Near(inPt.z - player.z, 115.0f, 0.5f), "indoor patrol uses custom indoorHeight");
 
+    // Reversed CW orbitDirection (-1) leads to opposite side of radial vector (+X vs -X from north)
+    const auto cwPt = F::ComputePlayerPatrolPoint(bird, player, false, 240.0f, 720.0f, 115.0f, -1);
+    const float cwHoriz = std::hypot(cwPt.x - player.x, cwPt.y - player.y);
+    Check(Near(cwHoriz, 240.0f, 0.5f) && (inPt.x - player.x) < 0.0f && (cwPt.x - player.x) > 0.0f,
+      "reversed orbitDirection (-1) leads clockwise opposite to CCW (+1)");
+
     // Pre-impact collision suppression contract
     Check(!F::ShouldSuppressCollision(false, false, std::nullopt, 140.0f),
       "collision suppression disabled never suppresses collisions");

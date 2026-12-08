@@ -760,6 +760,8 @@ export namespace Firebird::Config
         auto& a = profile.avoidance;
         auto enabled = ReadBool(*avoidObj, "enabled", a.enabled);
         if (!enabled) return std::unexpected(enabled.error());
+        auto havokEnabled = ReadBool(*avoidObj, "havokEnabled", a.havokEnabled);
+        if (!havokEnabled) return std::unexpected(havokEnabled.error());
         auto probeDist = ReadFloat(*avoidObj, "probeDistance", a.probeDistance, 64.0f, 3000.0f);
         if (!probeDist) return std::unexpected(probeDist.error());
         auto clearance = ReadFloat(*avoidObj, "clearanceRadius", a.clearanceRadius, 8.0f, 500.0f);
@@ -790,6 +792,7 @@ export namespace Firebird::Config
         if (!dubinsMargin) return std::unexpected(dubinsMargin.error());
 
         a.enabled = *enabled;
+        a.havokEnabled = *havokEnabled;
         a.probeDistance = *probeDist;
         a.clearanceRadius = *clearance;
         a.probeInterval = *probeInterval;
@@ -997,6 +1000,7 @@ export namespace Firebird::Config
 
       out += ind2 + "\"avoidance\": {\n";
       out += ind4 + "\"enabled\": " + (p.avoidance.enabled ? "true" : "false") + ",\n";
+      out += ind4 + "\"havokEnabled\": " + (p.avoidance.havokEnabled ? "true" : "false") + ",\n";
       out += ind4 + "\"probeDistance\": " + Json::FormatFloat(p.avoidance.probeDistance) + ",\n";
       out += ind4 + "\"clearanceRadius\": " + Json::FormatFloat(p.avoidance.clearanceRadius) + ",\n";
       out += ind4 + "\"probeInterval\": " + Json::FormatFloat(p.avoidance.probeInterval) + ",\n";

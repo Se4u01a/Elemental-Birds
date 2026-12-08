@@ -33,6 +33,19 @@
   - Полный `.\tools\Dev.ps1 check` проходит с кодом 0 (инварианты, 5 наборов C++ unit-тестов, `Firebird.ValidateProfile`, `SpellFactoryTests.py`, `Firebird.dll` с `/W4 /WX`, `compile_commands.json`).
   - Игровая проверка кружения, подавления коллизий до момента взрыва и `ActorCause` у `Hazard` зафиксирована в `TEST-37`.
 
+### 9.3. Режим «только NavMesh» (`avoidance.havokEnabled`) и адаптивное кружение у стен
+
+- **Статус:** реализация, автотесты, инварианты и документация `DONE`. Игровая проверка отслеживается в `TEST-38`.
+- **Цель:** позволить полностью отключать Havok-лучи обхода препятствий при сохранении чистого поиска пути по `BSNavmesh`; улучшить кружение патрульных птиц и стражей вокруг игрока у стен и под низкими потолками, чтобы птицы не врезались в стены при приближении игрока к стене.
+- **Изменения:**
+  - Чистый домен (`src/domain/`): в `Navigation.ixx` добавлен флаг `AvoidanceParams::havokEnabled` (по умолчанию `true`), расширено `AvoidanceState` (`orbitDirection`, `orbitReverseCooldown`, `patrolRefreshCooldown`, `cachedSafePatrolPoint`, `cachedPatrolPlayerPos`) и реализованы чистые алгоритмы адаптивной орбиты `CollectReachableNavOrbitArea` (ограниченный связный BFS по NavMesh без перепрыгивания через стены), `ComputeAdaptiveNavOrbitPoint` (сдвиг центра орбиты в открытое пространство + авто-разворот на свободную полудугу с гистерезисом) и `ApplyHavokOrbitWallAndCeiling` (откат от стен, разворот на открытую дугу и ограничение по потолку); в `FlightMath.ixx` функция `ComputePlayerPatrolPoint` поддержала знак `orbitDirection` (`+1`/`-1`); в `Config.ixx` и `include/Firebird/FirebirdBuilder.hpp` добавлен `avoidance.havokEnabled` (`Avoidance(..., havokEnabled)` и `HavokAvoidance(bool)`).
+  - Рантайм и меню (`src/`): в `ObstacleAvoidance.ixx` выделена ветка чистого NavMesh (`!havokEnabled && navmeshEnabled` — ноль обращений к `bhkWorld` и `CastWorldRayLocked`), добавлена функция `ComputeSafePatrolPoint` (связка A+B+C: NavMesh BFS + сдвиг центра/разворот дуги + опциональные Havok-лучи стен и потолка при `havokEnabled = true`), а также NavMesh-маршрутизация к патрульной точке за углом; в `ProjectileRuntime.ixx` подключён `ComputeSafePatrolPoint`; в `SettingsMenu.ixx` добавлен чекбокс «Использовать 3D-лучи Havok» (`havokEnabled`), оставляющий `diveDistance` и секцию NavMesh активными при отключённом Havok.
+  - Тесты: `TestWallAwareNavOrbitAndHavokClamp` (`NavigationTests`), проверка `orbitDirection = -1` (`FlightMathTests`), round-trip `avoidance.havokEnabled = false` (`ConfigTests`) и проверка `ProfileBuilder::Avoidance(true, true, false)` (`ApiHeaderTests`).
+- **Критерии приёмки:**
+  - При `avoidance.havokEnabled = false` и `navmeshEnabled = true` навигация не делает ни одного Havok-луча и ведёт снаряд по Clairvoyance/A* NavMesh с прямым пикированием в пределах `diveDistance`.
+  - Полный `.\tools\Dev.ps1 check` проходит с кодом 0 (инварианты, 5 наборов C++ unit-тестов, `Firebird.ValidateProfile`, `SpellFactoryTests.py`, `Firebird.dll` с `/W4 /WX`, `compile_commands.json`).
+  - Игровая проверка режима «только NavMesh» и кружения у стен/под низким потолком зафиксирована в `TEST-38`.
+
 ---
 
 ## Этап 8 — Фабрика управляемых заклинаний и независимый SKSE-плагин

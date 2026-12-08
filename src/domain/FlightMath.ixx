@@ -151,21 +151,25 @@ export namespace Firebird::Flight
   inline constexpr float kDefaultCollisionEnableDistance = 140.0f;
 
   inline Vec3 ComputePlayerPatrolPoint(
-    const Vec3& projectilePosition,
-    const Vec3& playerPosition,
-    bool        outdoors,
-    float       orbitRadius = kDefaultPatrolOrbitRadius,
-    float       outdoorHeight = kDefaultPatrolOutdoorHeight,
-    float       indoorHeight = kDefaultPatrolIndoorHeight) noexcept
+    const Vec3&  projectilePosition,
+    const Vec3&  playerPosition,
+    bool         outdoors,
+    float        orbitRadius = kDefaultPatrolOrbitRadius,
+    float        outdoorHeight = kDefaultPatrolOutdoorHeight,
+    float        indoorHeight = kDefaultPatrolIndoorHeight,
+    std::int8_t  orbitDirection = 1) noexcept
   {
     const float safeRadius = std::isfinite(orbitRadius) && orbitRadius > 0.0f ? orbitRadius : kDefaultPatrolOrbitRadius;
     const float safeOutdoor = std::isfinite(outdoorHeight) && outdoorHeight >= 0.0f ? outdoorHeight : kDefaultPatrolOutdoorHeight;
     const float safeIndoor = std::isfinite(indoorHeight) && indoorHeight >= 0.0f ? indoorHeight : kDefaultPatrolIndoorHeight;
     const Vec3 fromPlayer{ projectilePosition.x - playerPosition.x, projectilePosition.y - playerPosition.y, 0.0f };
     const auto radial = fromPlayer.Normalized().value_or(Vec3{ 0.0f, 1.0f, 0.0f });
-    // Lead the current bearing by 45 degrees so the projectile keeps circling.
+    // Lead the current bearing by +/-45 degrees so the projectile keeps circling cleanly.
     const float diagonal = safeRadius * std::numbers::sqrt2_v<float> / 2.0f;
     const float height = outdoors ? safeOutdoor : safeIndoor;
+    if (orbitDirection < 0) {
+      return playerPosition + Vec3{ (radial.x + radial.y) * diagonal, (-radial.x + radial.y) * diagonal, height };
+    }
     return playerPosition + Vec3{ (radial.x - radial.y) * diagonal, (radial.x + radial.y) * diagonal, height };
   }
 

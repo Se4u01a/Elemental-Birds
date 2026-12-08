@@ -434,6 +434,7 @@ export namespace Firebird
       }
       if (patrolling) {
         const auto playerPos = caster->GetPosition();
+        const Flight::Vec3 playerVec{ playerPos.x, playerPos.y, playerPos.z };
         const float orbitRadius = guardian
           ? bird.guardianOrbitRadius.value_or(flightCfg.guardianOrbitRadius)
           : flightCfg.patrolOrbitRadius;
@@ -443,15 +444,23 @@ export namespace Firebird
         const float indoorHeight = guardian
           ? bird.guardianIndoorHeight.value_or(flightCfg.patrolIndoorHeight)
           : flightCfg.patrolIndoorHeight;
-        bird.patrolPoint = Flight::ComputePlayerPatrolPoint(
-          currentPos,
-          { playerPos.x, playerPos.y, playerPos.z },
-          IsOutdoors(*caster),
-          orbitRadius,
-          outdoorHeight,
-          indoorHeight);
+        if (profile->config.avoidance.enabled &&
+            (profile->config.avoidance.havokEnabled || profile->config.avoidance.navmeshEnabled) &&
+            bird.navState.cachedSafePatrolPoint) {
+          bird.patrolPoint = *bird.navState.cachedSafePatrolPoint;
+        } else {
+          bird.patrolPoint = Flight::ComputePlayerPatrolPoint(
+            currentPos,
+            playerVec,
+            IsOutdoors(*caster),
+            orbitRadius,
+            outdoorHeight,
+            indoorHeight,
+            bird.navState.orbitDirection);
+        }
       } else {
         bird.patrolPoint.reset();
+        bird.navState.cachedSafePatrolPoint.reset();
       }
 
       bird.suppressCollisions = Flight::ShouldSuppressCollision(
@@ -698,15 +707,60 @@ export namespace Firebird
             bird.navTargetFormId = 0;
             bird.navState.Reset();
           }
-          const bool highPatrol = bird.patrolPoint && shooter && IsOutdoors(*shooter);
-          const auto nav = bird.patrolPoint
-            ? ObstacleAvoidance::UpdateBirdNavigation(
-                proj, shooter, nullptr, birdPos, birdDir, speed, turnRate,
-                *bird.patrolPoint, *bird.patrolPoint, avoidCfg, bird.navState, delta,
-                false, highPatrol ? nullptr : &bird.groundSkimLatched)
-            : ObstacleAvoidance::UpdateGroundClearanceOnly(
-                proj, shooter, birdPos, birdDir, speed, avoidCfg, bird.navState, delta,
-                bird.skyCast, &bird.groundSkimLatched);
+          if (bird.patrolPoint && shooter) {
+            const auto casterPos = shooter->GetPosition();
+            const Flight::Vec3 playerVec{ casterPos.x, casterPos.y, casterPos.z };
+            const bool outdoors = IsOutdoors(*shooter);
+            const auto& flightCfg = profile->config.flight;
+            const bool isGuardian = bird.guardianEffect != 0;
+            const float orbitRadius = isGuardian
+              ? bird.guardianOrbitRadius.value_or(flightCfg.guardianOrbitRadius)
+              : flightCfg.patrolOrbitRadius;
+            const float outdoorHeight = isGuardian
+              ? bird.guardianOutdoorHeight.value_or(flightCfg.patrolOutdoorHeight)
+              : flightCfg.patrolOutdoorHeight;
+            const float indoorHeight = isGuardian
+              ? bird.guardianIndoorHeight.value_or(flightCfg.patrolIndoorHeight)
+              : flightCfg.patrolIndoorHeight;
+
+            const Flight::Vec3 safePatrol = ObstacleAvoidance::ComputeSafePatrolPoint(
+              proj,
+              shooter,
+              birdPos,
+              playerVec,
+              outdoors,
+              orbitRadius,
+              outdoorHeight,
+              indoorHeight,
+              avoidCfg,
+              bird.navState,
+              delta);
+            bird.patrolPoint = safePatrol;
+
+            const auto nav = ObstacleAvoidance::UpdateBirdNavigation(
+              proj,
+              shooter,
+              nullptr,
+              birdPos,
+              birdDir,
+              speed,
+              turnRate,
+              playerVec,
+              safePatrol,
+              avoidCfg,
+              bird.navState,
+              delta,
+              false,
+              outdoors ? nullptr : &bird.groundSkimLatched);
+            bird.steeringDir = nav.steerDirection;
+            bird.avoidingObstacle = nav.avoiding;
+            bird.urgentGroundPullUp = nav.urgentGroundPullUp;
+            continue;
+          }
+
+          const auto nav = ObstacleAvoidance::UpdateGroundClearanceOnly(
+            proj, shooter, birdPos, birdDir, speed, avoidCfg, bird.navState, delta,
+            bird.skyCast, &bird.groundSkimLatched);
           bird.steeringDir = nav.steerDirection;
           bird.avoidingObstacle = nav.avoiding;
           bird.urgentGroundPullUp = nav.urgentGroundPullUp;

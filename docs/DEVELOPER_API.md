@@ -212,7 +212,7 @@ void RegisterCustomProjectileBehavior(const FirebirdApiV1* api, std::uint32_t pr
     .PatrolOutdoorHeight(520.0f)
     .PatrolIndoorHeight(150.0f)
     .IgnoreCollisionUntilImpact(/*enabled=*/true, /*enableDistance=*/140.0f)
-    .Avoidance(/*enabled=*/true, /*navmeshEnabled=*/true)
+    .Avoidance(/*enabled=*/true, /*navmeshEnabled=*/true, /*havokEnabled=*/true)
     .GroundSkim(/*minClearance=*/100.0f, /*diveDistance=*/260.0f)
     .FireTrail("FirebirdSpell.esp|0x000810", /*stepDistance=*/140.0f, /*maxDrops=*/0u)
     .GhostTrail(/*enabled=*/true, "SmoothPhantom", /*phantomCount=*/3u, /*hideBaseMesh=*/false)
@@ -528,6 +528,7 @@ EndFunction
       },
       "avoidance": {
         "enabled": true,
+        "havokEnabled": true,
         "navmeshEnabled": true,
         "minGroundClearance": 100.0
       }
@@ -589,6 +590,7 @@ EndFunction
 | `waitingSpeed` | `guardians[]` | `null` (`650.0`) | `[100.0, 5000.0]` | Опциональная скорость ожидания стража на орбите |
 | `outdoorHeight` | `guardians[]` | `null` (из `flight`) | `[0.0, 3000.0]` | Опциональная высота кружения стража на улице |
 | `indoorHeight` | `guardians[]` | `null` (из `flight`) | `[0.0, 1500.0]` | Опциональная высота кружения стража в помещении |
+| `havokEnabled` | `avoidance` | `true` | `bool` | Включать 3D-лучи Havok (`false` + `navmeshEnabled: true` = чистый режим «только NavMesh» без обращений к `bhkWorld`) |
 
 ### 7.2. Декларативные обратимые патчи форм (`Data/SKSE/Plugins/Firebird/patches/*.json`)
 

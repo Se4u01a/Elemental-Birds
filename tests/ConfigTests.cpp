@@ -864,6 +864,11 @@ namespace
         "patrolIndoorHeight": 130.0,
         "ignoreCollisionUntilImpact": true,
         "collisionEnableDistance": 110.0
+      },
+      "avoidance": {
+        "enabled": true,
+        "havokEnabled": false,
+        "navmeshEnabled": true
       }
     }
   ],
@@ -893,6 +898,10 @@ namespace
             Near(f.patrolOutdoorHeight, 420.0f) && Near(f.patrolIndoorHeight, 130.0f) &&
             f.ignoreCollisionUntilImpact && Near(f.collisionEnableDistance, 110.0f),
       "flight orbit and collision fields match JSON values");
+    Check(bundle->projectiles[0].avoidance.enabled &&
+            !bundle->projectiles[0].avoidance.havokEnabled &&
+            bundle->projectiles[0].avoidance.navmeshEnabled,
+      "avoidance parses NavMesh-only mode (havokEnabled=false, navmeshEnabled=true)");
 
     const auto& g = bundle->guardians[0];
     Check(g.orbitRadius && Near(*g.orbitRadius, 280.0f) &&
@@ -910,6 +919,8 @@ namespace
               Near(rf.patrolOutdoorHeight, 420.0f) && Near(rf.patrolIndoorHeight, 130.0f) &&
               rf.ignoreCollisionUntilImpact && Near(rf.collisionEnableDistance, 110.0f),
         "serialization round-trip preserves all orbit and collision suppression settings");
+      Check(!(*reparsed)[0].avoidance.havokEnabled && (*reparsed)[0].avoidance.navmeshEnabled,
+        "serialization round-trip preserves avoidance.havokEnabled=false");
     }
 
     // Reject out-of-range values

@@ -127,10 +127,17 @@ namespace Firebird::SDK
       return *this;
     }
 
-    ProfileBuilder& Avoidance(bool enabled, bool navmeshEnabled = true)
+    ProfileBuilder& Avoidance(bool enabled, bool navmeshEnabled = true, bool havokEnabled = true)
     {
       avoidanceEnabled_ = enabled;
       navmeshEnabled_ = navmeshEnabled;
+      havokEnabled_ = havokEnabled;
+      return *this;
+    }
+
+    ProfileBuilder& HavokAvoidance(bool enabled)
+    {
+      havokEnabled_ = enabled;
       return *this;
     }
 
@@ -314,10 +321,11 @@ namespace Firebird::SDK
         detail::AppendField(out, rootFirst, "nodeAnimations", arr);
       }
 
-      if (avoidanceEnabled_ || navmeshEnabled_ || minGroundClearance_ || diveDistance_) {
+      if (avoidanceEnabled_ || havokEnabled_ || navmeshEnabled_ || minGroundClearance_ || diveDistance_) {
         std::string av = "{";
         bool avFirst = true;
         if (avoidanceEnabled_) detail::AppendField(av, avFirst, "enabled", *avoidanceEnabled_ ? "true" : "false");
+        if (havokEnabled_) detail::AppendField(av, avFirst, "havokEnabled", *havokEnabled_ ? "true" : "false");
         if (navmeshEnabled_) detail::AppendField(av, avFirst, "navmeshEnabled", *navmeshEnabled_ ? "true" : "false");
         if (minGroundClearance_) detail::AppendField(av, avFirst, "minGroundClearance", detail::FormatNum(*minGroundClearance_));
         if (diveDistance_) detail::AppendField(av, avFirst, "diveDistance", detail::FormatNum(*diveDistance_));
@@ -399,6 +407,7 @@ namespace Firebird::SDK
     std::optional<float>                wingInnerAmp_;
     std::optional<float>                wingOuterAmp_;
     std::optional<bool>                 avoidanceEnabled_;
+    std::optional<bool>                 havokEnabled_;
     std::optional<bool>                 navmeshEnabled_;
     std::optional<float>                minGroundClearance_;
     std::optional<float>                diveDistance_;

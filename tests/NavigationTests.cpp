@@ -616,6 +616,139 @@ namespace
     Check(reentry.maneuver == Nav::AvoidanceManeuver::None,
       "once target exits turning circle, DubinsExtend releases for crisp re-entry turn");
   }
+
+  void TestWallAwareNavOrbitAndHavokClamp()
+  {
+    // 1. Bounded BFS from player's triangle stays strictly inside the connected room and never jumps across a wall.
+    std::unordered_map<std::uint64_t, Nav::NavOrbitNode> graph;
+    const Nav::NavNodeId roomA0{ 10u, 0u };
+    const Nav::NavNodeId roomA1{ 10u, 1u };
+    const Nav::NavNodeId roomA2{ 10u, 2u };
+    const Nav::NavNodeId roomB0{ 10u, 9u };  // Adjacent physically across wall (-50, 0), NOT connected by edge
+
+    Nav::NavOrbitNode nA0{};
+    nA0.centroid = { 30.0f, 0.0f, 0.0f };
+    nA0.safePoint = { 50.0f, 0.0f, 0.0f };
+    nA0.touchesBoundary = true;
+    nA0.neighbors[0] = roomA1;
+    nA0.neighbors[1] = roomA2;
+    nA0.neighborCount = 2;
+
+    Nav::NavOrbitNode nA1{};
+    nA1.centroid = { 220.0f, 180.0f, 0.0f };
+    nA1.safePoint = { 220.0f, 180.0f, 0.0f };
+    nA1.touchesBoundary = false;
+    nA1.neighbors[0] = roomA0;
+    nA1.neighborCount = 1;
+
+    Nav::NavOrbitNode nA2{};
+    nA2.centroid = { 220.0f, -180.0f, 0.0f };
+    nA2.safePoint = { 220.0f, -180.0f, 0.0f };
+    nA2.touchesBoundary = false;
+    nA2.neighbors[0] = roomA0;
+    nA2.neighborCount = 1;
+
+    Nav::NavOrbitNode nB0{};
+    nB0.centroid = { -50.0f, 0.0f, 0.0f };
+    nB0.safePoint = { -50.0f, 0.0f, 0.0f };
+    nB0.touchesBoundary = true;
+    nB0.neighborCount = 0;
+
+    graph[Nav::PackNavNodeKey(roomA0)] = nA0;
+    graph[Nav::PackNavNodeKey(roomA1)] = nA1;
+    graph[Nav::PackNavNodeKey(roomA2)] = nA2;
+    graph[Nav::PackNavNodeKey(roomB0)] = nB0;
+
+    const auto area = Nav::CollectReachableNavOrbitArea(
+      roomA0,
+      { 15.0f, 0.0f, 0.0f },
+      400.0f,
+      32u,
+      [&](Nav::NavNodeId id) -> std::optional<Nav::NavOrbitNode> {
+        if (const auto it = graph.find(Nav::PackNavNodeKey(id)); it != graph.end()) {
+          return it->second;
+        }
+        return std::nullopt;
+      });
+
+    Check(area.size() == 3u, "NavMesh orbit BFS visits all 3 connected room triangles and skips disconnected room behind wall");
+    for (const auto& c : area) {
+      Check(c.position.x > 0.0f, "NavMesh orbit BFS never leaks behind solid wall at x=0");
+    }
+
+    // 2. Adaptive NavMesh orbit shifts center into the open room and reverses direction when forward arc hits the wall.
+    const Flight::Vec3 playerAtWall{ 10.0f, 0.0f, 0.0f };
+    std::vector<Nav::PatrolOrbitCandidate> eastRoom;
+    for (float x = 30.0f; x <= 430.0f; x += 100.0f) {
+      for (float y = -280.0f; y <= 280.0f; y += 140.0f) {
+        eastRoom.push_back(Nav::PatrolOrbitCandidate{
+          .position = { x, y, 0.0f },
+          .touchesBoundary = (x <= 40.0f)
+        });
+      }
+    }
+
+    // Bird sits near the northern wall boundary; CCW (+1) pushes further west into the wall (x < 0),
+    // while CW (-1) sweeps cleanly east into the open room.
+    const Flight::Vec3 birdNearWall{ 40.0f, 260.0f, 160.0f };
+    const auto adaptive = Nav::ComputeAdaptiveNavOrbitPoint(
+      birdNearWall, playerAtWall, 350.0f, 160.0f, 1, 0.0f, eastRoom);
+    Check(adaptive.shiftedCenter, "adaptive NavMesh orbit shifts center away from wall into open room");
+    Check(adaptive.targetPoint.x > playerAtWall.x + 20.0f,
+      "adaptive NavMesh orbit keeps target point strictly inside open room");
+    Check(adaptive.reversedDirection && adaptive.orbitDirection == -1,
+      "adaptive NavMesh orbit reverses onto open semicircle when forward CCW arc hits wall");
+
+    // Cooldown hysteresis prevents flipping while reverseCooldown > 0
+    const auto cooled = Nav::ComputeAdaptiveNavOrbitPoint(
+      birdNearWall, playerAtWall, 350.0f, 160.0f, 1, 0.5f, eastRoom);
+    Check(!cooled.reversedDirection && cooled.orbitDirection == 1,
+      "adaptive NavMesh orbit respects reverseCooldown hysteresis");
+
+    // 3. Havok wall pullback, semicircle reversal, and ceiling clamping
+    const Flight::Vec3 anchor{ 0.0f, 0.0f, 160.0f };
+    const Flight::Vec3 desired{ -400.0f, 0.0f, 160.0f };
+    const Flight::Vec3 altOpen{ 400.0f, 0.0f, 160.0f };
+
+    // Close wall (hit at 100 u, margin 80 u -> safeDist = 20 u < threshold) while opposite arc is open -> reverses
+    const auto revHavok = Nav::ApplyHavokOrbitWallAndCeiling(
+      anchor,
+      desired,
+      altOpen,
+      Nav::HavokOrbitWallProbe{ true, 0.25f, { 1.0f, 0.0f, 0.0f } },
+      Nav::HavokOrbitWallProbe{ false, 1.0f, {} },
+      140.0f,  // low cave ceiling at z=140
+      0.0f,
+      400.0f,
+      80.0f,
+      40.0f,
+      1,
+      0.0f);
+    Check(revHavok.reversedDirection && revHavok.orbitDirection == -1,
+      "Havok orbit reverses onto open semicircle when close wall blocks primary arc");
+    Check(revHavok.targetPoint.x > 350.0f, "reversed Havok orbit selects open opposite arc");
+    Check(std::abs(revHavok.targetPoint.z - 100.0f) < 1.0f,
+      "Havok orbit clamps target altitude cleanly beneath low cave ceiling (140 - 40 = 100)");
+
+    // Moderate wall (hit at 320 u, margin 80 u -> safeDist = 240 u >= threshold) -> pulls back without reversing
+    const auto pullHavok = Nav::ApplyHavokOrbitWallAndCeiling(
+      anchor,
+      desired,
+      altOpen,
+      Nav::HavokOrbitWallProbe{ true, 0.80f, { 1.0f, 0.0f, 0.0f } },
+      Nav::HavokOrbitWallProbe{ false, 1.0f, {} },
+      std::nullopt,
+      0.0f,
+      400.0f,
+      80.0f,
+      40.0f,
+      1,
+      0.0f);
+    Check(!pullHavok.reversedDirection && pullHavok.orbitDirection == 1,
+      "moderate wall pulls orbit point inward without unnecessary direction flip");
+    Check(std::abs(pullHavok.targetPoint.x - (-240.0f)) < 1.0f,
+      "moderate wall pullback places target at hitDist - wallMargin");
+  }
 }
 
 int main()
@@ -634,6 +767,7 @@ int main()
   TestAdvanceWaypointProgressesAndSkips();
   TestVerticalVaultSoarsOverObstacleWhenCeilingOpen();
   TestDubinsTurnCircleOvershootAndReentry();
+  TestWallAwareNavOrbitAndHavokClamp();
 
   if (failures != 0) {
     std::fprintf(stderr, "NavigationTests: %d failure(s)\n", failures);
