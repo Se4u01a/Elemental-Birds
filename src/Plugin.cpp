@@ -1,4 +1,5 @@
 #include "PCH.h"
+#include "Firebird/FirebirdAPI.h"
 
 import Firebird.Logger;
 import Firebird.Settings;
@@ -8,6 +9,9 @@ import Firebird.ProjectileRuntime;
 import Firebird.GuardianRuntime;
 import Firebird.ProjectileHooks;
 import Firebird.ProjectileModes;
+import Firebird.SpellEditor;
+import Firebird.PluginApi;
+import Firebird.PapyrusApi;
 
 namespace
 {
@@ -41,9 +45,10 @@ namespace
   struct PluginState
   {
     Firebird::SettingsStore                      settings{};
+    Firebird::SpellEditor                        spellEditor{};
     Firebird::Silhouettes::SilhouettePoolManager silhouettes{};
-    Firebird::ProjectileRuntime                 projectiles{ settings };
-    Firebird::GuardianRuntime                   guardians{};
+    Firebird::ProjectileRuntime                  projectiles{ settings };
+    Firebird::GuardianRuntime                    guardians{};
     PlayerTransitions                            playerTransitions{};
     double                                       gameTime{ 0.0 };
     bool                                         operational{ false };
@@ -61,6 +66,16 @@ namespace
     return (REL::Module::IsSE() && version == REL::Version{ 1, 5, 97, 0 }) ||
            (REL::Module::IsAE() && version == REL::Version{ 1, 6, 1170, 0 }) ||
            (REL::Module::IsVR() && version == REL::Version{ 1, 4, 15, 0 });
+  }
+
+  void ReloadAllState()
+  {
+    if (!plugin) {
+      return;
+    }
+    plugin->spellEditor.ResetAll();
+    plugin->spellEditor.LoadPatchDirectory();
+    plugin->settings.ReloadAll();
   }
 
   void ResetSession(bool playable, std::string_view reason)
@@ -147,9 +162,11 @@ namespace
   {
     static void Thunk()
     {
+      Firebird::PluginApi::Unbind();
       if (plugin) {
         plugin->operational = false;
         ResetSession(false, "shutdown");
+        plugin->spellEditor.Shutdown();
         Firebird::SettingsMenu::Unbind();
       }
       logger::info("Firebird: transient resources released before engine shutdown");
@@ -191,6 +208,11 @@ namespace
     return true;
   }
 
+  void OnExternalMessage(SKSE::MessagingInterface::Message* a_message)
+  {
+    Firebird::PluginApi::HandleExternalMessage(a_message);
+  }
+
   void OnSKSEMessage(SKSE::MessagingInterface::Message* a_message)
   {
     if (!a_message || !plugin) {
@@ -199,7 +221,9 @@ namespace
 
     switch (a_message->type) {
       case SKSE::MessagingInterface::kDataLoaded:
+        plugin->spellEditor.LoadPatchDirectory();
         plugin->settings.LoadJsonProfiles();
+        Firebird::PluginApi::MarkReady();
         Firebird::SettingsMenu::Register(plugin->settings);
         Firebird::ProjectileHooks::Install();
         if (auto* events = RE::ScriptEventSourceHolder::GetSingleton()) {
@@ -235,6 +259,11 @@ namespace
   }
 }
 
+extern "C" __declspec(dllexport) const FirebirdApiV1* Firebird_GetApiV1(void)
+{
+  return Firebird::PluginApi::GetTable();
+}
+
 SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
   if (!Firebird::Logging::SetupLog()) {
@@ -246,6 +275,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 
   plugin = std::make_unique<PluginState>();
   plugin->settings.LoadIni();
+  Firebird::PluginApi::Bind(plugin->settings, plugin->spellEditor, plugin->projectiles, &ReloadAllState);
 
   const auto* messaging = SKSE::GetMessagingInterface();
   const auto* serialization = SKSE::GetSerializationInterface();
@@ -258,6 +288,11 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
     logger::error("Firebird: failed to register SKSE message listener");
     return false;
   }
+  if (!messaging->RegisterListener(nullptr, OnExternalMessage)) {
+    logger::warn("Firebird: failed to register external plugin API message listener");
+  }
+
+  (void)Firebird::PapyrusApi::Register();
 
   serialization->SetUniqueID(0x46425244);  // FBRD; transient runtime state is never written to saves.
   serialization->SetRevertCallback(OnRevert);

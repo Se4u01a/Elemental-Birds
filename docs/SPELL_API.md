@@ -2,6 +2,8 @@
 
 Минимальный рабочий пакет — [ArcRing](../examples/ArcRing/ArcRing.json). Он содержит одно изучаемое заклинание Разрушения, свой SSE NIF, наведение на противника, обход препятствий и шлейф. Пример использует только Skyrim.esm как мастер. Для движения нужен общий SKSE-плагин.
 
+> **Для разработчиков SKSE-плагинов и Papyrus:** программный C-ABI v1 (`include/Firebird/FirebirdAPI.h`), header-only C++ Builder SDK (`include/Firebird/FirebirdBuilder.hpp`), Papyrus-мост (`scripts/source/FirebirdAPI.psc`), живое обратимое редактирование любых загруженных `SPEL`/`MGEF`/`PROJ`/`EXPL`, динамические стражи, программный запуск и события жизненного цикла описаны в [`docs/DEVELOPER_API.md`](DEVELOPER_API.md).
+
 ## Сборка
 
 Из корня репозитория выполните:
@@ -39,6 +41,12 @@ Firebird / Spells в SKSE Menu Framework строит список по игро
 Касты игрока с режимом `Patrol` и стихийные стражи пакета Firebird используют общую квоту `FirebirdBirdLimit`. Стандартное значение 6 ограничено сверху `MaxActiveBirds` из `Firebird.ini`. Установка общего плагина без этой игровой переменной использует `MaxPlayerPatrols`. При ручном касте на пределе сначала завершается старейший ожидающий снаряд. Автоматический страж ждёт следующего такта усиления.
 
 Каждое из трёх усилений стражей в Firebird / Spells открывает профиль PROJ своего атакующего заклинания. С этого профиля страж получает доворот, навигацию, анимацию и шлейф. Ритм усиления, ожидание возле заклинателя и локальный поиск врага задаёт поведение стража.
+
+## Расширения `schemaVersion: 2` и живые JSON-патчи
+
+- **Пресеты и наследование (`presets` + `extends`):** в JSON-файлах `Data/SKSE/Plugins/Firebird/*.json` можно объявлять словарь `presets` и ссылаться на один или несколько пресетов через `"extends": "BasePreset"` или `"extends": ["Base", "Visuals"]` с глубоким слиянием объектов и защитой от циклов.
+- **Декларативные стражи (`guardians`):** в том же JSON-файле можно объявлять массив `guardians[]` (`enhancementEffect`, `attackSpell`, опциональные `enhancementSpell`, `guardianProjectile`, `quotaGlobal`, `spawnInterval`, `enemyRadius`) без написания C++ или Papyrus.
+- **Живые обратимые патчи форм (`Data/SKSE/Plugins/Firebird/patches/*.json`):** применяются на `kDataLoaded` до построения каталога заклинаний и позволяют редактировать `spells` (`costOverride`, `chargeTime`, `castDuration`, `range`, флаги, операции над эффектами `modify`/`add`/`remove`/`replaceBase`), `magicEffects`, `projectiles` и `explosions` без изменения ESP. Подробные схемы и примеры приведены в [`docs/DEVELOPER_API.md`](DEVELOPER_API.md).
 
 ## Анимация
 

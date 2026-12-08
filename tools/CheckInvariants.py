@@ -44,6 +44,7 @@ LF_EXTS = {
     ".yml",
     ".yaml",
     ".toml",
+    ".psc",
 }
 LF_NAMES = {".gitignore", ".gitattributes", ".editorconfig", "pre-commit"}
 CRLF_EXTS = {".ps1", ".ini"}
@@ -56,6 +57,17 @@ FORBIDDEN_DOMAIN_PATTERNS = [
     (re.compile(r'#\s*include\s*[<"](?:RE|SKSE|REL|REX)/'), "CommonLib header include"),
     (re.compile(r'#\s*include\s*[<"]PCH\.h[>"]'), "PCH.h include"),
     (re.compile(r'#\s*include\s*[<"][Ww]indows\.h[>"]'), "Windows.h include"),
+]
+
+FORBIDDEN_C_ABI_PATTERNS = FORBIDDEN_DOMAIN_PATTERNS + [
+    (re.compile(r"\bstd::"), "C++ std:: symbol in C-ABI header"),
+    (re.compile(r"^\s*(?:export\s+)?module\b", re.MULTILINE), "C++20/23 module declaration in public header"),
+    (re.compile(r"^\s*import\s+", re.MULTILINE), "C++20/23 module import in public header"),
+]
+
+FORBIDDEN_BUILDER_PATTERNS = FORBIDDEN_DOMAIN_PATTERNS + [
+    (re.compile(r"^\s*(?:export\s+)?module\b", re.MULTILINE), "C++20/23 module declaration in public header"),
+    (re.compile(r"^\s*import\s+", re.MULTILINE), "C++20/23 module import in public header"),
 ]
 
 VALID_INI_KEYS = {
@@ -100,6 +112,46 @@ def check_domain_isolation(errors: list[str]) -> None:
         for pattern, desc in FORBIDDEN_DOMAIN_PATTERNS:
             if pattern.search(text):
                 errors.append(f"Domain isolation violation in {rel}: found {desc}")
+
+
+def check_public_api_abi(errors: list[str]) -> None:
+    c_header = ROOT / "include" / "Firebird" / "FirebirdAPI.h"
+    builder_header = ROOT / "include" / "Firebird" / "FirebirdBuilder.hpp"
+    psc_path = ROOT / "scripts" / "source" / "FirebirdAPI.psc"
+    papyrus_cpp = ROOT / "src" / "PapyrusApi.ixx"
+
+    if not c_header.is_file():
+        errors.append("Missing public C-ABI header: include/Firebird/FirebirdAPI.h")
+    else:
+        c_text = c_header.read_text(encoding="utf-8")
+        for pattern, desc in FORBIDDEN_C_ABI_PATTERNS:
+            if pattern.search(c_text):
+                errors.append(f"Public C-ABI violation in include/Firebird/FirebirdAPI.h: found {desc}")
+
+    if not builder_header.is_file():
+        errors.append("Missing public C++ builder header: include/Firebird/FirebirdBuilder.hpp")
+    else:
+        b_text = builder_header.read_text(encoding="utf-8")
+        for pattern, desc in FORBIDDEN_BUILDER_PATTERNS:
+            if pattern.search(b_text):
+                errors.append(f"Public SDK violation in include/Firebird/FirebirdBuilder.hpp: found {desc}")
+
+    if not psc_path.is_file():
+        errors.append("Missing Papyrus header script: scripts/source/FirebirdAPI.psc")
+    elif not papyrus_cpp.is_file():
+        errors.append("Missing Papyrus native bridge: src/PapyrusApi.ixx")
+    else:
+        psc_fns = set(re.findall(r"Function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", psc_path.read_text(encoding="utf-8")))
+        cpp_fns = set(re.findall(r'RegisterFunction\(\s*"([A-Za-z_][A-Za-z0-9_]*)"', papyrus_cpp.read_text(encoding="utf-8")))
+        if not psc_fns:
+            errors.append("scripts/source/FirebirdAPI.psc declares no native functions")
+        elif psc_fns != cpp_fns:
+            missing_cpp = sorted(psc_fns - cpp_fns)
+            missing_psc = sorted(cpp_fns - psc_fns)
+            errors.append(
+                f"Papyrus API mismatch between FirebirdAPI.psc and PapyrusApi.ixx "
+                f"(missing in C++: {missing_cpp}, missing in PSC: {missing_psc})"
+            )
 
 
 def check_encoding_and_eol(files: list[Path], errors: list[str]) -> None:
@@ -516,6 +568,7 @@ def main() -> int:
     errors: list[str] = []
     files = iter_repo_files()
     check_domain_isolation(errors)
+    check_public_api_abi(errors)
     check_encoding_and_eol(files, errors)
     check_configs(errors)
     check_esp_and_formid_sync(errors)
@@ -529,8 +582,8 @@ def main() -> int:
         return 1
 
     print(
-        f"[INVARIANT OK] Checked {len(files)} files: domain isolation, UTF-8/EOL, PS5.1 ASCII, "
-        f"configs, ESP/FormID sync, hawk and Ember Drake NIFs, xmake version"
+        f"[INVARIANT OK] Checked {len(files)} files: domain isolation, public C-ABI & Papyrus sync, "
+        f"UTF-8/EOL, PS5.1 ASCII, configs, ESP/FormID sync, hawk and Ember Drake NIFs, xmake version"
     )
     return 0
 

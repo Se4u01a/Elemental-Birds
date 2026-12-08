@@ -3,6 +3,25 @@
 Единый источник правды по этапам, задачам, критериям приёмки и статусам (`TODO`, `IN_PROGRESS`, `BLOCKED`, `DONE`).
 Полная спецификация: [`docs/SPEC.md`](SPEC.md).
 
+## Этап 9 — Публичный Developer API и живой редактор заклинаний
+
+### 9.1. C-ABI v1, C++ Builder SDK, Papyrus API, живой обратимый редактор форм и JSON-пресеты/патчи
+
+- **Статус:** реализация, автотесты, инварианты и документация `DONE`. Игровая проверка отслеживается в `TEST-36`.
+- **Цель:** предоставить разработчикам сторонних SKSE-плагинов и модмейкерам удобный, ABI-стабильный и потокобезопасный конструктор для живого обратимого редактирования любых загруженных заклинаний и эффектов, динамического создания/патчинга профилей полёта, регистрации произвольных стражей, программного запуска управляемых снарядов и подписки на события жизненного цикла — дополняя офлайн-фабрику постоянных форм `BuildSpell.py`.
+- **Изменения:**
+  - Чистый домен (`src/domain/`): выделен `Json.ixx` (RFC-8259 парсер, `MergeObjects`, форматтеры); создан `SpellPatch.ixx` (модель, валидатор границ и JSON-парсер патчей `SPEL`/`MGEF`/`PROJ`/`EXPL`); расширен `Config.ixx` (`schemaVersion: 2`, `presets` + `extends` с глубоким слиянием и защитой от циклов, `guardians[]`, `ParseSingleProfileJson`/`PatchSingleProfileJson`/`SerializeSingleProfileJson`); расширен `Guardian.ixx` (настраиваемый `spawnInterval`).
+  - Публичный SDK и Papyrus: `include/Firebird/FirebirdAPI.h` (C11/C++17+ ABI v1, `FIREBIRD_MSG_REQUEST_API`, экспорт `Firebird_GetApiV1`, `FirebirdApiV1` из 23 методов), header-only `include/Firebird/FirebirdBuilder.hpp` (`ProfileBuilder`, `SpellEditorBuilder`, `GuardianBuilder`, `LaunchBuilder`, `RequestViaMessaging`), `scripts/source/FirebirdAPI.psc` (21 глобальная native-функция).
+  - Рантайм SKSE (`src/`): `SpellEditor.ixx` (обратимые снапшоты загруженных `SPEL`/`MGEF`/`PROJ`/`EXPL`, автозагрузка `Data/SKSE/Plugins/Firebird/patches/*.json`), обобщённый `Settings.ixx` (динамические `GuardianBindings`, runtime-оверлеи профилей/стражей), `GuardianRuntime.ixx` (динамическая карта `Cadence` по `FormID`), `ProjectileRuntime.ixx` (`LaunchGuided`, опциональный `PROJ` стража, потокобезопасная шина событий `Tracked`/`TargetChanged`/`Finished`), `PluginApi.ixx` (проверка главного потока `FirebirdResult_WrongThread`, автообновление каталога заклинаний), `PapyrusApi.ixx` (маршалинг всех мутаций на главный поток через `AddTask` по `FormID`), `Plugin.cpp` (экспорт `Firebird_GetApiV1`, wildcard-слушатель сообщений, загрузка патчей).
+  - Проверки и документация: standalone `Firebird.ApiTests`, расширенные `ConfigTests` и `FlightMathTests`, инвариант `check_public_api_abi` в `tools/CheckInvariants.py`, деплой `FirebirdAPI.psc` в `tools/Dev.ps1`, подробное руководство [`docs/DEVELOPER_API.md`](DEVELOPER_API.md) и синхронизация проектной документации.
+- **Критерии приёмки:**
+  - `tools/CheckInvariants.py` подтверждает чистоту домена, чистоту `FirebirdAPI.h` и `FirebirdBuilder.hpp`, а также 1:1 синхронность `scripts/source/FirebirdAPI.psc` с `src/PapyrusApi.ixx`.
+  - Все 5 наборов C++ unit-тестов (`FlightMathTests`, `CoverageTests`, `NavigationTests`, `ConfigTests`, `ApiTests`), `Firebird.ValidateProfile`, `SpellFactoryTests.py` и сборка `Firebird.dll` с `/W4 /WX` проходят через `.\tools\Dev.ps1 check`.
+  - Экспорт `Firebird_GetApiV1` подтверждён в таблице экспортов `Firebird.dll`, а `scripts/source/FirebirdAPI.psc` проходит проверку `papyrusc.py --check`.
+  - Игровая проверка патчей, Papyrus и SKSE Messaging зафиксирована в `TEST-36`.
+
+---
+
 ## Этап 8 — Фабрика управляемых заклинаний и независимый SKSE-плагин
 
 Планирование — `DONE`. 8.1 — `DONE` (контракт в [SPELL_API.md](SPELL_API.md)). 8.2 и 8.3 реализованы для угловых дорожек v1. 8.4 и 8.5 — `IN_PROGRESS`: пример и архивы собраны, приёмка в Skyrim ожидается. Цель — дать автору другого мода собрать своё заклинание с наведением, собственной анимацией и шлейфом. Проверочный пример — вращающееся кольцо, которое огибает угол по пути к противнику и оставляет силуэты в предыдущих позах. Для установки примера нужны общий плагин и пакет кольца. Firebird станет самостоятельным потребителем того же API.

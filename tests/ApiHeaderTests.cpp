@@ -1,0 +1,314 @@
+#include "Firebird/FirebirdAPI.h"
+#include "Firebird/FirebirdBuilder.hpp"
+
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace
+{
+  int failures = 0;
+
+  void Check(bool condition, const char* label)
+  {
+    if (!condition) {
+      std::fprintf(stderr, "[FAIL] %s\n", label);
+      ++failures;
+    }
+  }
+
+  bool Near(float a, float b, float eps = 1.0e-3f)
+  {
+    return std::fabs(a - b) <= eps;
+  }
+
+  struct MockApiState
+  {
+    std::uint32_t             lastProjId{};
+    std::string               lastProfileJson{};
+    std::string               lastPatchJson{};
+    FirebirdGuardianDesc      lastGuardian{};
+    FirebirdSpellEdit         lastSpellEdit{};
+    std::vector<std::string>  effectCalls{};
+    FirebirdLaunchRequest     lastLaunch{};
+    FirebirdResult            nextResult{ FirebirdResult_Ok };
+    std::uint32_t             returnedHandle{ 0x10042u };
+  };
+
+  MockApiState g_mock{};
+
+  FirebirdResult MockRegisterProfileJson(
+    std::uint32_t projId, const char* json, char* errBuf, std::size_t errBufSize)
+  {
+    g_mock.lastProjId = projId;
+    g_mock.lastProfileJson = json ? json : "";
+    if (g_mock.nextResult != FirebirdResult_Ok && errBuf && errBufSize > 0) {
+      std::snprintf(errBuf, errBufSize, "mock error");
+    }
+    return g_mock.nextResult;
+  }
+
+  FirebirdResult MockPatchProfileJson(
+    std::uint32_t projId, const char* json, char* errBuf, std::size_t errBufSize)
+  {
+    g_mock.lastProjId = projId;
+    g_mock.lastPatchJson = json ? json : "";
+    if (g_mock.nextResult != FirebirdResult_Ok && errBuf && errBufSize > 0) {
+      std::snprintf(errBuf, errBufSize, "mock patch error");
+    }
+    return g_mock.nextResult;
+  }
+
+  FirebirdResult MockRegisterGuardian(const FirebirdGuardianDesc* desc)
+  {
+    g_mock.lastGuardian = *desc;
+    return g_mock.nextResult;
+  }
+
+  FirebirdResult MockEditSpell(const FirebirdSpellEdit* edit)
+  {
+    g_mock.lastSpellEdit = *edit;
+    return g_mock.nextResult;
+  }
+
+  FirebirdResult MockSetSpellEffect(
+    std::uint32_t spellId, std::uint32_t idx, const FirebirdEffectValues* vals)
+  {
+    char buf[128]{};
+    std::snprintf(buf, sizeof(buf), "set:%X[%u]:flags=%u:mag=%.1f:area=%u:dur=%u",
+      spellId, idx, vals->flags, vals->magnitude, vals->area, vals->duration);
+    g_mock.effectCalls.emplace_back(buf);
+    return g_mock.nextResult;
+  }
+
+  FirebirdResult MockAddSpellEffect(
+    std::uint32_t spellId, std::uint32_t mgefId, const FirebirdEffectValues* vals, std::uint32_t* outIndex)
+  {
+    char buf[128]{};
+    std::snprintf(buf, sizeof(buf), "add:%X+%X:mag=%.1f:dur=%u",
+      spellId, mgefId, vals->magnitude, vals->duration);
+    g_mock.effectCalls.emplace_back(buf);
+    if (outIndex) {
+      *outIndex = 2u;
+    }
+    return g_mock.nextResult;
+  }
+
+  FirebirdResult MockRemoveSpellEffect(std::uint32_t spellId, std::uint32_t idx)
+  {
+    char buf[64]{};
+    std::snprintf(buf, sizeof(buf), "rem:%X[%u]", spellId, idx);
+    g_mock.effectCalls.emplace_back(buf);
+    return g_mock.nextResult;
+  }
+
+  FirebirdResult MockLaunchGuidedSpell(const FirebirdLaunchRequest* req, std::uint32_t* outHandle)
+  {
+    g_mock.lastLaunch = *req;
+    if (outHandle) {
+      *outHandle = g_mock.returnedHandle;
+    }
+    return g_mock.nextResult;
+  }
+
+  FirebirdApiV1 MakeMockApi()
+  {
+    FirebirdApiV1 api{};
+    api.structSize = sizeof(FirebirdApiV1);
+    api.apiVersion = FIREBIRD_API_VERSION;
+    api.pluginVersion = "0.1.0";
+    api.RegisterProfileJson = &MockRegisterProfileJson;
+    api.PatchProfileJson = &MockPatchProfileJson;
+    api.RegisterGuardian = &MockRegisterGuardian;
+    api.EditSpell = &MockEditSpell;
+    api.SetSpellEffect = &MockSetSpellEffect;
+    api.AddSpellEffect = &MockAddSpellEffect;
+    api.RemoveSpellEffect = &MockRemoveSpellEffect;
+    api.LaunchGuidedSpell = &MockLaunchGuidedSpell;
+    return api;
+  }
+
+  struct MockMessaging
+  {
+    const FirebirdApiV1* servedApi{};
+    bool                 acceptDispatch{ true };
+
+    bool Dispatch(std::uint32_t msgType, void* data, std::uint32_t dataLen, const char* receiver) const
+    {
+      if (!acceptDispatch || msgType != FIREBIRD_MSG_REQUEST_API || !receiver ||
+          std::strcmp(receiver, FIREBIRD_PLUGIN_NAME) != 0 ||
+          !data || dataLen < sizeof(FirebirdApiRequest)) {
+        return false;
+      }
+      auto* req = static_cast<FirebirdApiRequest*>(data);
+      if (req->structSize >= sizeof(FirebirdApiRequest) && req->requestedVersion == FIREBIRD_API_VERSION) {
+        req->api = servedApi;
+      }
+      return true;
+    }
+  };
+
+  void TestAbiConstants()
+  {
+    Check(FIREBIRD_API_VERSION == 1u, "FIREBIRD_API_VERSION is 1");
+    Check(FIREBIRD_MSG_REQUEST_API == 0x46424150u, "FIREBIRD_MSG_REQUEST_API matches 'FBAP'");
+    Check(std::strcmp(FIREBIRD_PLUGIN_NAME, "Firebird") == 0, "FIREBIRD_PLUGIN_NAME is Firebird");
+    Check(std::strcmp(FIREBIRD_EXPORT_GET_API, "Firebird_GetApiV1") == 0, "FIREBIRD_EXPORT_GET_API matches");
+    Check(sizeof(FirebirdApiV1) > 0 && sizeof(FirebirdApiRequest) > 0, "API structs have valid sizes");
+  }
+
+  void TestProfileBuilder()
+  {
+    g_mock = {};
+    const auto api = MakeMockApi();
+
+    Firebird::SDK::ProfileBuilder builder;
+    builder
+      .CasterFilter("Player")
+      .TargetMode("NearestHostile")
+      .TurnRate(180.0f)
+      .Speed(750.0f)
+      .SearchRadius(2400.0f)
+      .PlayerFlightMode(FirebirdPlayerFlightMode_Patrol)
+      .Avoidance(true, true)
+      .GroundSkim(90.0f, 220.0f)
+      .FireTrail("FirebirdSpell.esp|0x810", 140.0f, 0)
+      .GhostTrail(true, "SmoothPhantom", 3, false)
+      .GhostColors({ 1.0f, 0.5f, 0.1f, 0.9f }, { 0.4f, 0.1f, 0.0f, 0.0f }, 3.8f, 0.6f, 2.0f)
+      .AddNodeRotation("RingNode", "Z", 3.0f);
+
+    const auto res = builder.Register(&api, 0x05000800u);
+    Check(res.Ok(), "ProfileBuilder::Register succeeds with mock API");
+    Check(g_mock.lastProjId == 0x05000800u, "ProfileBuilder forwards projFormId");
+    Check(g_mock.lastProfileJson.find("\"turnRateDegPerSec\": 180.0") != std::string::npos,
+      "ProfileBuilder serializes turnRateDegPerSec");
+    Check(g_mock.lastProfileJson.find("\"playerFlightMode\": \"Patrol\"") != std::string::npos,
+      "ProfileBuilder serializes playerFlightMode");
+    Check(g_mock.lastProfileJson.find("\"nodeAnimations\"") != std::string::npos,
+      "ProfileBuilder serializes nodeAnimations");
+
+    Firebird::SDK::ProfileBuilder patchBuilder;
+    patchBuilder.TurnRate(220.0f);
+    const auto patchRes = patchBuilder.Patch(&api, 0x05000800u);
+    Check(patchRes.Ok(), "ProfileBuilder::Patch succeeds with mock API");
+    Check(g_mock.lastPatchJson.find("\"turnRateDegPerSec\": 220.0") != std::string::npos,
+      "ProfileBuilder::Patch sends partial JSON");
+
+    g_mock.nextResult = FirebirdResult_ValidationFailed;
+    const auto errRes = patchBuilder.Patch(&api, 0x05000800u);
+    Check(!errRes.Ok() && errRes.code == FirebirdResult_ValidationFailed && errRes.error == "mock patch error",
+      "ProfileBuilder propagates error code and message");
+    Check(!patchBuilder.Register(nullptr, 0x05000800u).Ok(), "ProfileBuilder rejects null API");
+  }
+
+  void TestSpellEditorBuilder()
+  {
+    g_mock = {};
+    const auto api = MakeMockApi();
+
+    const auto res = Firebird::SDK::SpellEditorBuilder(0x0001C789u)
+      .Cost(42)
+      .ChargeTime(0.25f)
+      .IgnoreResistance(true)
+      .ModifyEffect(0, 85.0f, 20u, std::nullopt)
+      .AddEffect(0x000153D3u, 0.5f, 0u, 3u)
+      .RemoveEffect(2)
+      .Apply(&api);
+
+    Check(res == FirebirdResult_Ok, "SpellEditorBuilder::Apply succeeds");
+    Check(g_mock.lastSpellEdit.spellFormId == 0x0001C789u, "SpellEditorBuilder forwards spellFormId");
+    Check((g_mock.lastSpellEdit.flags & FirebirdSpellEdit_CostOverride) != 0 && g_mock.lastSpellEdit.costOverride == 42,
+      "SpellEditorBuilder sets CostOverride");
+    Check((g_mock.lastSpellEdit.flags & FirebirdSpellEdit_ChargeTime) != 0 && Near(g_mock.lastSpellEdit.chargeTime, 0.25f),
+      "SpellEditorBuilder sets ChargeTime");
+    Check((g_mock.lastSpellEdit.flags & FirebirdSpellEdit_IgnoreResistance) != 0 && g_mock.lastSpellEdit.ignoreResistance == 1u,
+      "SpellEditorBuilder sets IgnoreResistance");
+    Check(g_mock.effectCalls.size() == 3, "SpellEditorBuilder executes all 3 effect operations in order");
+    if (g_mock.effectCalls.size() == 3) {
+      Check(g_mock.effectCalls[0].find("set:1C789[0]") == 0, "effect op 0 is SetSpellEffect");
+      Check(g_mock.effectCalls[1].find("add:1C789+153D3") == 0, "effect op 1 is AddSpellEffect");
+      Check(g_mock.effectCalls[2] == "rem:1C789[2]", "effect op 2 is RemoveSpellEffect");
+    }
+    Check(Firebird::SDK::SpellEditorBuilder(0x1u).Apply(nullptr) == FirebirdResult_NotReady,
+      "SpellEditorBuilder rejects null API");
+  }
+
+  void TestGuardianAndLaunchBuilders()
+  {
+    g_mock = {};
+    const auto api = MakeMockApi();
+
+    const auto gRes = Firebird::SDK::GuardianBuilder(0x050008A1u, 0x05000803u)
+      .EnhancementSpell(0x050008A2u)
+      .GuardianProjectile(0x050008A7u)
+      .QuotaGlobal(0x050008AAu)
+      .SpawnInterval(2.5f)
+      .EnemyRadius(1600.0f)
+      .Register(&api);
+    Check(gRes == FirebirdResult_Ok, "GuardianBuilder::Register succeeds");
+    Check(g_mock.lastGuardian.structSize == sizeof(FirebirdGuardianDesc), "GuardianBuilder sets structSize");
+    Check(g_mock.lastGuardian.enhancementEffectId == 0x050008A1u && g_mock.lastGuardian.attackSpellId == 0x05000803u,
+      "GuardianBuilder sets required FormIDs");
+    Check(g_mock.lastGuardian.enhancementSpellId == 0x050008A2u && g_mock.lastGuardian.guardianProjectileId == 0x050008A7u &&
+          g_mock.lastGuardian.quotaGlobalId == 0x050008AAu,
+      "GuardianBuilder sets optional FormIDs");
+    Check(Near(g_mock.lastGuardian.spawnIntervalSec, 2.5f) && Near(g_mock.lastGuardian.enemyRadius, 1600.0f),
+      "GuardianBuilder sets spawnInterval and enemyRadius");
+
+    std::uint32_t handle = 0;
+    const auto lRes = Firebird::SDK::LaunchBuilder(0x14u, 0x05000803u)
+      .Target(0x00019999u)
+      .Origin(10.0f, 20.0f, 30.0f)
+      .Angles(-0.1f, 1.5f)
+      .OverrideTurnRate(240.0f)
+      .OverrideSpeed(900.0f)
+      .OverrideFlightMode(FirebirdPlayerFlightMode_Combat)
+      .Launch(&api, &handle);
+    Check(lRes == FirebirdResult_Ok && handle == 0x10042u, "LaunchBuilder::Launch returns handle");
+    Check(g_mock.lastLaunch.casterFormId == 0x14u && g_mock.lastLaunch.spellFormId == 0x05000803u &&
+          g_mock.lastLaunch.forcedTargetFormId == 0x00019999u,
+      "LaunchBuilder forwards caster, spell, and forcedTarget");
+    Check((g_mock.lastLaunch.flags & FirebirdLaunch_Origin) != 0 && Near(g_mock.lastLaunch.originZ, 30.0f),
+      "LaunchBuilder sets origin flag and coordinates");
+    Check((g_mock.lastLaunch.flags & FirebirdLaunch_TurnRate) != 0 && Near(g_mock.lastLaunch.overrideTurnRateDegPerSec, 240.0f),
+      "LaunchBuilder sets turnRate override");
+    Check((g_mock.lastLaunch.flags & FirebirdLaunch_FlightMode) != 0 &&
+          g_mock.lastLaunch.overrideFlightMode == FirebirdPlayerFlightMode_Combat,
+      "LaunchBuilder sets flightMode override");
+  }
+
+  void TestMessagingHandshake()
+  {
+    const auto api = MakeMockApi();
+    MockMessaging okMsg{ &api, true };
+    const auto* got = Firebird::SDK::RequestViaMessaging(&okMsg);
+    Check(got == &api, "RequestViaMessaging returns FirebirdApiV1 on valid handshake");
+
+    MockMessaging failMsg{ &api, false };
+    Check(Firebird::SDK::RequestViaMessaging(&failMsg) == nullptr,
+      "RequestViaMessaging returns nullptr when dispatch fails");
+
+    Check(Firebird::SDK::RequestViaMessaging(&okMsg, 99u) == nullptr,
+      "RequestViaMessaging returns nullptr when requested version is newer");
+    Check(Firebird::SDK::RequestViaMessaging<MockMessaging>(nullptr) == nullptr,
+      "RequestViaMessaging handles null messaging pointer");
+  }
+}
+
+int main()
+{
+  TestAbiConstants();
+  TestProfileBuilder();
+  TestSpellEditorBuilder();
+  TestGuardianAndLaunchBuilders();
+  TestMessagingHandshake();
+
+  if (failures != 0) {
+    std::fprintf(stderr, "ApiHeaderTests: %d failure(s)\n", failures);
+    return 1;
+  }
+  std::puts("ApiHeaderTests: all contracts passed");
+  return 0;
+}

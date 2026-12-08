@@ -10,20 +10,27 @@ export module Firebird.Guardian;
 export namespace Firebird::Guardian
 {
   inline constexpr float kSpawnInterval = 3.0f;
+  inline constexpr float kMinSpawnInterval = 0.1f;
+  inline constexpr float kMaxSpawnInterval = 300.0f;
   inline constexpr float kEnemyRadius = 1200.0f;
+  inline constexpr float kMaxEnemyRadius = 30000.0f;
   inline constexpr float kOrbitRadius = 450.0f;
   inline constexpr float kWaitingSpeed = 450.0f;
 
   class Cadence
   {
   public:
-    [[nodiscard]] bool Advance(std::uint16_t effect, float elapsed) noexcept
+    [[nodiscard]] bool Advance(
+      std::uint16_t effect,
+      float         elapsed,
+      float         spawnInterval = kSpawnInterval) noexcept
     {
-      if (!std::isfinite(elapsed) || elapsed < 0.0f) {
+      if (!std::isfinite(elapsed) || elapsed < 0.0f ||
+          !std::isfinite(spawnInterval) || spawnInterval < kMinSpawnInterval) {
         return false;
       }
 
-      const float interval = std::floor(elapsed / kSpawnInterval);
+      const float interval = std::floor(elapsed / spawnInterval);
       const bool sameEffect = effect_ == effect && elapsed >= lastElapsed_;
       const bool due = sameEffect && interval > lastInterval_;
       effect_ = effect;

@@ -1,8 +1,8 @@
 # Firebird
 
-SKSE-плагин для **Skyrim SE 1.5.97 / AE 1.6.1170 / VR 1.4.15** (единая DLL на `CommonLibSSE-NG`, C++23 модули `.ixx`): три стихийных донаводящихся анимированных ястреба (**Firebird** — огонь, **FrostBird** — мороз, **LightningBird** — молнии) с динамическими взмахами крыльев, естественным «фаербольным» полётом и плавной прогрессивной донаводкой (мягкая дуга издалека + анти-промах вблизи), двухфазным бреющим полётом над землёй (**Ground Skim**: фаербольный вылет без верхнего магнита, выравнивающая подушка при сближении с землёй и плавное следование спускам рельефа после выравнивания), умным приоритетом целей (враги в бою + курс полёта), трёхслойным облётом препятствий (**Vertical Vault**, **Dubins Overshoot**, Havok 3D Context Steering и Clairvoyance-навигация по `BSPathing`/`BSNavmesh` с Funnel-сглаживанием), непрерывным стихийным наземным следом с угасанием старых пятен, 3D-шлейфом силуэтов (`SmoothPhantom` по умолчанию, классический `Stepped` GhostTrails, опция «Только GhostTrails» со скрытием базового меша или `Off`) и живыми настройками в SKSE Menu Framework.
+SKSE-плагин для **Skyrim SE 1.5.97 / AE 1.6.1170 / VR 1.4.15** (единая DLL на `CommonLibSSE-NG`, C++23 модули `.ixx`): три стихийных донаводящихся анимированных ястреба (**Firebird** — огонь, **FrostBird** — мороз, **LightningBird** — молнии), **Ember Drake**, три стихийных усиления-стража, живые настройки в SKSE Menu Framework и **публичный Developer API v1** (C-ABI, header-only C++ Builder SDK, Papyrus API и живой обратимый редактор заклинаний).
 
-Полная спецификация: [`docs/SPEC.md`](docs/SPEC.md).
+Полная спецификация: [`docs/SPEC.md`](docs/SPEC.md). Руководство для разработчиков SKSE-плагинов и модмейкеров: [`docs/DEVELOPER_API.md`](docs/DEVELOPER_API.md).
 
 ## Статус проекта
 
@@ -12,9 +12,18 @@ SKSE-плагин для **Skyrim SE 1.5.97 / AE 1.6.1170 / VR 1.4.15** (еди�
 
 Огненный ястреб светится золотисто-оранжевым и рассыпает искры за хвостом. В стандартном режиме `SmoothPhantom` три силуэта движутся за каждой птицей по её траектории и затухают после попадания.
 
-## Установка и тест в Skyrim (MO2)
+## Developer API v1 (для сторонних SKSE-плагинов и Papyrus)
 
-При быстрых кастах `LightningBird` рабочие потоки Skyrim одновременно меняли очередь наземного следа. Обновление полёта и следов перенесено на главный поток. Результаты проверки см. в [`docs/STATUS.md`](docs/STATUS.md).
+Firebird предоставляет открытый ABI-стабильный API для интеграции без зависимости от внутренностей проекта и без привязки к версии CommonLibSSE:
+
+- **C-ABI v1** ([`include/Firebird/FirebirdAPI.h`](include/Firebird/FirebirdAPI.h)) — экспорт `Firebird_GetApiV1` и SKSE Messaging handshake `FIREBIRD_MSG_REQUEST_API` (`0x46424150`).
+- **Header-only C++ Builder SDK** ([`include/Firebird/FirebirdBuilder.hpp`](include/Firebird/FirebirdBuilder.hpp)) — fluent-конструкторы `ProfileBuilder`, `SpellEditorBuilder`, `GuardianBuilder`, `LaunchBuilder` и `RequestViaMessaging`.
+- **Papyrus API** ([`scripts/source/FirebirdAPI.psc`](scripts/source/FirebirdAPI.psc)) — 21 глобальная native-функция с автоматическим маршалингом всех мутаций на главный поток через `SKSE::TaskInterface`.
+- **Живое обратимое редактирование форм** (`SPEL`, `MGEF`, `PROJ`, `EXPL`) + автозагрузка `Data/SKSE/Plugins/Firebird/patches/*.json`, JSON `schemaVersion: 2` (`presets` + `extends`, `guardians[]`), программный запуск управляемых снарядов и события жизненного цикла (`Tracked`, `TargetChanged`, `Finished`).
+
+Полная документация и готовые примеры на C++, Papyrus и JSON: **[`docs/DEVELOPER_API.md`](docs/DEVELOPER_API.md)**.
+
+## Установка и тест в Skyrim (MO2)
 
 1. Выполните деплой в MO2:
    ```powershell
@@ -60,7 +69,7 @@ Firebird, FrostBird и LightningBird относятся к Разрушению 
 
 ## Профиль для нового снаряда
 
-Создайте игровой снаряд типа Missile (`PROJ`), назначьте ему модель NIF и укажите его в используемом заклинанием магическом эффекте (`MGEF`). В MO2 добавьте отдельный JSON в `SKSE/Plugins/Firebird/` с локальным FormID записи `PROJ`. Firebird применит к запущенному снаряду тот же полёт и наведение, которые используют ястребы.
+Создайте игровой снаряд типа Missile (`PROJ`), назначьте ему модель NIF и укажите его в используемом заклинанием магическом эффекте (`MGEF`). В MO2 добавьте отдельный JSON в `SKSE/Plugins/Firebird/` с локальным FormID записи `PROJ`. Firebird применит к запущенному снаряду тот же полёт и наведение, которые используют ястребы. В `schemaVersion: 2` также доступны именованные шаблоны `presets` + `extends`, декларативные `guardians[]` и обратимые патчи форм `SKSE/Plugins/Firebird/patches/*.json` (см. [`docs/DEVELOPER_API.md`](docs/DEVELOPER_API.md)).
 
 ```json
 {
@@ -80,23 +89,21 @@ Firebird, FrostBird и LightningBird относятся к Разрушению 
 
 Настройки полёта и следов можно взять из [профилей ястребов](config/Firebird/FirebirdSpell.json). Взмахи и крен по-прежнему задаются отдельным блоком `wingAnimation`. Изменения `nodeAnimations` после перезагрузки конфигурации применяются к следующим запускам.
 
-Действующие ястребы используют свою фазу и параметры полёта. Углы для `wingAnimation` подготавливаются при загрузке или обновлении профиля, а коэффициенты сглаживания переиспользуются всеми ястребами в текущем кадре.
-
 ## Быстрый старт (разработка)
 
 Требования: Windows x64, MSVC 2022+, `xmake` 3.0.8+, `Python` 3.10+, локальный checkout `CommonLibSSE-NG` (`D:\Games\Issen\CommonLibSSE-NG` или переменная `CommonLibSSE_NG`).
 
 ```powershell
-# Полный pre-commit gate: инварианты (вкл. ESP/4xNIF/FormID/espscan) + 4 набора unit-тестов + Firebird.dll + compile_commands.json
+# Полный pre-commit gate: инварианты (вкл. C-ABI/Papyrus и ESP/4xNIF/FormID/espscan) + 5 наборов unit-тестов + ValidateProfile + SpellFactoryTests + Firebird.dll + compile_commands.json
 powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 check
 
-# Только быстрые unit-тесты домена (~2 с)
+# Только быстрые unit-тесты домена и SDK (~2 с)
 powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 test
 
 # Только авто-инварианты (< 1 с)
 powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 invariants
 
-# Проверка детерминированных ассетов (3 NIF и ESP)
+# Проверка детерминированных ассетов (4 NIF и ESP)
 python .\tools\BuildHawkNif.py --check
 python .\tools\BuildDrakeNif.py --check
 python .\tools\BuildEsp.py --check
@@ -113,11 +120,13 @@ powershell -ExecutionPolicy Bypass -File .\tools\Dev.ps1 package
 
 ## Структура проекта
 
-- `src/domain/` — чистая доменная логика (C++23 модули `Firebird.FlightMath`, `Firebird.Navigation`, `Firebird.Coverage`, `Firebird.Config`) без зависимостей от `RE::*`, `SKSE::*`, `REL::*`, `PCH.h` и `Windows.h`.
-- `src/` — инфраструктурный слой SKSE (`PCH.h`, `Logger.ixx`, `Settings.ixx`, `SettingsMenu.ixx`, `Targeting.ixx`, `ObstacleAvoidance.ixx`, `Materials.ixx`, `SilhouettePool.ixx`, `ProjectileRuntime.ixx`, `ProjectileAnimation.ixx`, `ProjectileHooks.ixx`, `Plugin.cpp`).
-- `tests/` — нативные C++23 unit-тесты (`FlightMathTests`, `CoverageTests`, `NavigationTests`, `ConfigTests`).
+- `include/Firebird/` — публичный SDK для сторонних SKSE-плагинов: чистый C-ABI заголовок `FirebirdAPI.h` и header-only C++ Builder SDK `FirebirdBuilder.hpp`.
+- `scripts/source/` — публичный Papyrus API `FirebirdAPI.psc`.
+- `src/domain/` — чистая доменная логика (C++23 модули `Firebird.Json`, `Firebird.FlightMath`, `Firebird.Guardian`, `Firebird.Navigation`, `Firebird.Coverage`, `Firebird.Config`, `Firebird.SpellPatch`, `Firebird.SpellMenu`, `Firebird.ProjectileModes`) без зависимостей от `RE::*`, `SKSE::*`, `REL::*`, `PCH.h` и `Windows.h`.
+- `src/` — инфраструктурный слой SKSE (`PCH.h`, `Logger.ixx`, `SpellEditor.ixx`, `Settings.ixx`, `SettingsMenu.ixx`, `Targeting.ixx`, `ObstacleAvoidance.ixx`, `Materials.ixx`, `SilhouettePool.ixx`, `ProjectileRuntime.ixx`, `GuardianRuntime.ixx`, `ProjectileAnimation.ixx`, `ProjectileHooks.ixx`, `PluginApi.ixx`, `PapyrusApi.ixx`, `Plugin.cpp`).
+- `tests/` — нативные C++ unit-тесты (`FlightMathTests`, `CoverageTests`, `NavigationTests`, `ConfigTests`, `ApiHeaderTests`).
 - `config/` — глобальные лимиты `Firebird.ini`, профили ястребов `Firebird/FirebirdSpell.json` и профиль дракона `Firebird/EmberDrake.json`.
 - `content/` — детерминированный ESL-плагин `FirebirdSpell.esp` и SSE-меши ястребов и дракона в `meshes/Firebird/`.
 - `archive/owl/` — архив прототипа ледяной совы (`BuildOwlNif.py`, `FrostOwl.nif`, `FrostOwl*.dds`), не входящий в активный деплой.
-- `tools/` — `Dev.ps1` (единый CLI), генераторы `BuildEsp.py`, `BuildHawkNif.py`, `BuildDrakeNif.py` и `CheckInvariants.py` (авто-инварианты + `.githooks/pre-commit`).
-- `docs/` — [`SPEC.md`](docs/SPEC.md), [`PLAN.md`](docs/PLAN.md), [`STATUS.md`](docs/STATUS.md), [`ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`TESTING.md`](docs/TESTING.md), [`JOURNAL.md`](docs/JOURNAL.md).
+- `tools/` — `Dev.ps1` (единый CLI), генераторы `BuildEsp.py`, `BuildHawkNif.py`, `BuildDrakeNif.py`, `BuildSpell.py` и `CheckInvariants.py` (авто-инварианты + `.githooks/pre-commit`).
+- `docs/` — [`DEVELOPER_API.md`](docs/DEVELOPER_API.md), [`SPELL_API.md`](docs/SPELL_API.md), [`SPEC.md`](docs/SPEC.md), [`PLAN.md`](docs/PLAN.md), [`STATUS.md`](docs/STATUS.md), [`ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`TESTING.md`](docs/TESTING.md), [`JOURNAL.md`](docs/JOURNAL.md).

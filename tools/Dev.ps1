@@ -47,7 +47,8 @@ function Run-UnitTests {
         "Firebird.FlightMathTests",
         "Firebird.CoverageTests",
         "Firebird.NavigationTests",
-        "Firebird.ConfigTests"
+        "Firebird.ConfigTests",
+        "Firebird.ApiTests"
     )
     Invoke-Step "Building unit tests" {
         xmake build @targets
@@ -114,7 +115,8 @@ function Run-Deploy {
 
     $pluginsDir = Join-Path $DeployDir "SKSE\Plugins"
     $jsonDir = Join-Path $pluginsDir "Firebird"
-    $null = New-Item -ItemType Directory -Force -Path $pluginsDir, $jsonDir
+    $scriptsSrcDir = Join-Path $DeployDir "Scripts\Source"
+    $null = New-Item -ItemType Directory -Force -Path $pluginsDir, $jsonDir, $scriptsSrcDir
 
     Copy-Item -LiteralPath $dll -Destination $pluginsDir -Force
     if (Test-Path -LiteralPath $pdb) {
@@ -123,6 +125,10 @@ function Run-Deploy {
     Copy-Item -LiteralPath (Join-Path $ProjectRoot "config\Firebird.ini") -Destination $pluginsDir -Force
     Get-ChildItem -LiteralPath (Join-Path $ProjectRoot "config\Firebird") -Filter "*.json" -File | ForEach-Object {
         Copy-Item -LiteralPath $_.FullName -Destination $jsonDir -Force
+    }
+    $psc = Join-Path $ProjectRoot "scripts\source\FirebirdAPI.psc"
+    if (Test-Path -LiteralPath $psc) {
+        Copy-Item -LiteralPath $psc -Destination $scriptsSrcDir -Force
     }
 
     $esp = Join-Path $ProjectRoot "content\FirebirdSpell.esp"

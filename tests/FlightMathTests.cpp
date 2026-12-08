@@ -346,6 +346,12 @@ namespace
     Check(!clock.Advance(11u, 10.0f) && clock.Advance(11u, 12.0f),
       "discovering an active enhancement after load does not replay past intervals");
 
+    G::Cadence customClock;
+    Check(!customClock.Advance(20u, 0.0f, 1.5f) && !customClock.Advance(20u, 1.45f, 1.5f) &&
+            customClock.Advance(20u, 1.5f, 1.5f) && !customClock.Advance(20u, 2.95f, 1.5f) &&
+            customClock.Advance(20u, 3.0f, 1.5f),
+      "custom guardian spawnInterval controls cadence ticks deterministically");
+
     Check(G::EffectiveBirdLimit(3.9f, 6u, 16u) == 3u && G::EffectiveBirdLimit(0.0f, 6u, 16u) == 1u,
       "the live global selects whole bird slots and has a minimum of one");
     Check(G::EffectiveBirdLimit(100.0f, 6u, 16u) == 16u &&

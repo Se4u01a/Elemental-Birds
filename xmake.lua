@@ -32,10 +32,10 @@ target("Firebird")
         author = "Sequoia",
         description = "Homing animated creature projectiles with fire trail and 3D ghost silhouette trail"
     })
-    add_includedirs("src")
+    add_includedirs("src", "include")
     set_pcxxheader("src/PCH.h")
     add_files("src/*.cpp", "src/*.ixx", "src/domain/*.ixx")
-    add_headerfiles("src/PCH.h")
+    add_headerfiles("src/PCH.h", "include/Firebird/*.h", "include/Firebird/*.hpp")
     add_cxxflags("/utf-8", "/Zc:preprocessor", "/W4", "/WX", {tools = "cl"})
     on_load(function (target)
         target:add("files", path.join(target:autogendir(), "commonlib-plugin.rc"), {always_added = true})
@@ -67,11 +67,41 @@ target("Firebird.NavigationTests")
 target("Firebird.ConfigTests")
     set_kind("binary")
     set_default(false)
-    add_files("src/domain/FlightMath.ixx", "src/domain/Coverage.ixx", "src/domain/Navigation.ixx", "src/domain/ProjectileModes.ixx", "src/domain/Config.ixx", "src/domain/SpellMenu.ixx", "tests/ConfigTests.cpp")
+    add_includedirs("include")
+    add_files(
+        "src/domain/FlightMath.ixx",
+        "src/domain/Coverage.ixx",
+        "src/domain/Guardian.ixx",
+        "src/domain/Json.ixx",
+        "src/domain/Navigation.ixx",
+        "src/domain/ProjectileModes.ixx",
+        "src/domain/Config.ixx",
+        "src/domain/SpellMenu.ixx",
+        "src/domain/SpellPatch.ixx",
+        "tests/ConfigTests.cpp"
+    )
+    add_cxxflags("/utf-8", "/Zc:preprocessor", "/W4", "/WX", {tools = "cl"})
+
+target("Firebird.ApiTests")
+    set_kind("binary")
+    set_default(false)
+    set_languages("c++20")
+    set_policy("build.c++.modules", false)
+    add_includedirs("include")
+    add_files("tests/ApiHeaderTests.cpp")
     add_cxxflags("/utf-8", "/Zc:preprocessor", "/W4", "/WX", {tools = "cl"})
 
 target("Firebird.ValidateProfile")
     set_kind("binary")
     set_default(false)
-    add_files("src/domain/FlightMath.ixx", "src/domain/Coverage.ixx", "src/domain/Navigation.ixx", "src/domain/ProjectileModes.ixx", "src/domain/Config.ixx", "tools/ValidateProfile.cpp")
+    add_files(
+        "src/domain/FlightMath.ixx",
+        "src/domain/Coverage.ixx",
+        "src/domain/Guardian.ixx",
+        "src/domain/Json.ixx",
+        "src/domain/Navigation.ixx",
+        "src/domain/ProjectileModes.ixx",
+        "src/domain/Config.ixx",
+        "tools/ValidateProfile.cpp"
+    )
     add_cxxflags("/utf-8", "/Zc:preprocessor", "/W4", "/WX", {tools = "cl"})

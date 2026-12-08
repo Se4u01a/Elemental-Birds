@@ -22,7 +22,9 @@ export namespace Firebird
     void Update(float delta, const GuardianBindings& bindings, ProjectileRuntime& projectiles)
     {
       if (!std::isfinite(delta) || delta <= 0.0f ||
-          std::ranges::none_of(bindings, [](const GuardianBinding& binding) { return binding.effect != nullptr; })) {
+          std::ranges::none_of(bindings, [](const GuardianBinding& binding) {
+            return binding.effect != nullptr && binding.attack != nullptr;
+          })) {
         return;
       }
 
@@ -49,26 +51,30 @@ export namespace Firebird
 
       // Launch only after both the actor and active effect visitors have returned.
       for (const auto& request : requests) {
-        if (const auto caster = request.caster.get()) {
-          projectiles.LaunchGuardian(*caster, bindings[request.element]);
+        if (request.bindingIndex < bindings.size()) {
+          if (const auto caster = request.caster.get()) {
+            projectiles.LaunchGuardian(*caster, bindings[request.bindingIndex]);
+          }
         }
       }
     }
 
   private:
     static constexpr float kScanInterval = 0.125f;
-    static constexpr auto kElements = GuardianBindings{}.size();
 
     struct EffectClock
     {
       std::uint16_t id{};
-      float elapsed{};
+      float         elapsed{};
     };
 
     class FindEffects final : public RE::MagicTarget::ForEachActiveEffectVisitor
     {
     public:
-      explicit FindEffects(const GuardianBindings& bindings) : bindings_(bindings) {}
+      explicit FindEffects(const GuardianBindings& bindings) :
+        bindings_(bindings),
+        active(bindings.size())
+      {}
 
       RE::BSContainer::ForEachResult Accept(RE::ActiveEffect* effect) override
       {
@@ -88,7 +94,7 @@ export namespace Firebird
         return RE::BSContainer::ForEachResult::kContinue;
       }
 
-      std::array<std::optional<EffectClock>, kElements> active{};
+      std::vector<std::optional<EffectClock>> active{};
 
     private:
       const GuardianBindings& bindings_;
@@ -96,14 +102,14 @@ export namespace Firebird
 
     struct CasterCadences
     {
-      std::array<Guardian::Cadence, kElements> effects{};
-      std::uint64_t lastScan{};
+      std::unordered_map<RE::FormID, Guardian::Cadence> effects{};
+      std::uint64_t                                     lastScan{};
     };
 
     struct SpawnRequest
     {
       RE::ActorHandle caster{};
-      std::size_t element{};
+      std::size_t     bindingIndex{};
     };
 
     void CollectDue(RE::Actor& caster, const GuardianBindings& bindings, std::vector<SpawnRequest>& requests)
@@ -129,13 +135,19 @@ export namespace Firebird
       }
       auto& clocks = cadences_[handle.native_handle()];
       clocks.lastScan = scan_;
-      for (std::size_t i = 0; i < visitor.active.size(); ++i) {
+      for (std::size_t i = 0; i < bindings.size(); ++i) {
+        const auto* eff = bindings[i].effect;
+        if (!eff) {
+          continue;
+        }
+        const RE::FormID effId = eff->GetFormID();
         if (const auto& active = visitor.active[i]) {
-          if (clocks.effects[i].Advance(active->id, active->elapsed)) {
+          auto& cadence = clocks.effects[effId];
+          if (cadence.Advance(active->id, active->elapsed, bindings[i].spawnInterval)) {
             requests.push_back({ handle, i });
           }
         } else {
-          clocks.effects[i] = {};
+          clocks.effects.erase(effId);
         }
       }
     }

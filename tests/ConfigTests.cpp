@@ -1,3 +1,5 @@
+#include "Firebird/FirebirdBuilder.hpp"
+
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -11,10 +13,12 @@ import Firebird.Config;
 import Firebird.FlightMath;
 import Firebird.Navigation;
 import Firebird.SpellMenu;
+import Firebird.SpellPatch;
 
 namespace
 {
   namespace Cfg = Firebird::Config;
+  namespace Patch = Firebird::Patch;
 
   int failures = 0;
 
@@ -492,6 +496,228 @@ namespace
     }
   }
 
+  void TestPresetsAndExtends()
+  {
+    constexpr std::string_view kPresetDoc = R"json({
+  "schemaVersion": 2,
+  "presets": {
+    "baseHoming": {
+      "flight": {
+        "turnRateDegPerSec": 150.0,
+        "searchRadius": 2800.0,
+        "playerFlightMode": "Patrol"
+      },
+      "avoidance": {
+        "enabled": true,
+        "minGroundClearance": 95.0
+      }
+    },
+    "fastFire": {
+      "extends": "baseHoming",
+      "flight": {
+        "accelerateToSpeed": 1550.0
+      },
+      "ghostTrail": {
+        "enabled": true,
+        "phantomCount": 4
+      }
+    }
+  },
+  "projectiles": [
+    {
+      "projectile": "MyMod.esp|0x800",
+      "extends": ["fastFire"],
+      "flight": {
+        "turnRateDegPerSec": 210.0
+      }
+    }
+  ]
+})json";
+
+    const auto bundle = Cfg::ParseProfileBundleJson(kPresetDoc);
+    Check(bundle.has_value() && bundle->projectiles.size() == 1, "parses schemaVersion 2 with nested presets/extends");
+    if (bundle && bundle->projectiles.size() == 1) {
+      const auto& p = bundle->projectiles.front();
+      Check(Near(p.flight.turnRateDegPerSec, 210.0f), "local entry overrides preset flight.turnRateDegPerSec");
+      Check(Near(p.flight.searchRadius, 2800.0f), "nested base preset flight.searchRadius inherited");
+      Check(Near(p.flight.accelerateToSpeed, 1550.0f), "intermediate preset accelerateToSpeed inherited");
+      Check(p.flight.playerFlightMode == Firebird::Flight::PlayerFlightMode::Patrol, "base preset playerFlightMode inherited");
+      Check(p.ghostTrail.enabled && p.ghostTrail.phantomCount == 4u, "intermediate preset ghostTrail inherited");
+      Check(p.avoidance.enabled && Near(p.avoidance.minGroundClearance, 95.0f), "base preset avoidance inherited");
+    }
+
+    // Reject unknown preset
+    Check(!Cfg::ParseProfileBundleJson(R"({"presets":{},"projectiles":[{"projectile":"A.esp|0x800","extends":"missing"}]})").has_value(),
+      "rejects unknown preset name");
+
+    // Reject cyclic preset inheritance
+    Check(!Cfg::ParseProfileBundleJson(
+            R"({"presets":{"a":{"extends":"b"},"b":{"extends":"a"}},"projectiles":[{"projectile":"A.esp|0x800","extends":"a"}]})")
+             .has_value(),
+      "rejects cyclic preset inheritance");
+  }
+
+  void TestGuardianBundleParsing()
+  {
+    constexpr std::string_view kGuardiansDoc = R"json({
+  "schemaVersion": 2,
+  "guardians": [
+    {
+      "enhancementSpell": "MyMod.esp|0x810",
+      "enhancementEffect": "MyMod.esp|0x811",
+      "attackSpell": "MyMod.esp|0x812",
+      "guardianProjectile": "MyMod.esp|0x813",
+      "quotaGlobal": "MyMod.esp|0x814",
+      "spawnInterval": 1.75,
+      "enemyRadius": 1800.0
+    },
+    {
+      "enhancementEffect": "MyMod.esp|0x820",
+      "attackSpell": "MyMod.esp|0x821"
+    }
+  ]
+})json";
+
+    const auto bundle = Cfg::ParseProfileBundleJson(kGuardiansDoc);
+    Check(bundle.has_value() && bundle->guardians.size() == 2, "parses guardian-only bundle with optional fields");
+    if (bundle && bundle->guardians.size() == 2) {
+      const auto& g0 = bundle->guardians[0];
+      Check(g0.enhancementEffect == Cfg::FormSpec{ "MyMod.esp", 0x811u } &&
+              g0.attackSpell == Cfg::FormSpec{ "MyMod.esp", 0x812u } &&
+              g0.enhancementSpell == Cfg::FormSpec{ "MyMod.esp", 0x810u } &&
+              g0.guardianProjectile == Cfg::FormSpec{ "MyMod.esp", 0x813u } &&
+              g0.quotaGlobal == Cfg::FormSpec{ "MyMod.esp", 0x814u } &&
+              Near(g0.spawnInterval, 1.75f) && Near(g0.enemyRadius, 1800.0f),
+        "guardian[0] preserves all explicit FormSpecs and custom cadence/radius");
+
+      const auto& g1 = bundle->guardians[1];
+      Check(!g1.enhancementSpell && !g1.guardianProjectile && !g1.quotaGlobal &&
+              Near(g1.spawnInterval, 3.0f) && Near(g1.enemyRadius, 1200.0f),
+        "guardian[1] fills default interval=3.0s and enemyRadius=1200u");
+    }
+
+    // Invalid guardian ranges rejected
+    Check(!Cfg::ParseProfileBundleJson(
+            R"({"guardians":[{"enhancementEffect":"A.esp|0x800","attackSpell":"A.esp|0x801","spawnInterval":0.01}]})")
+             .has_value(),
+      "rejects guardian spawnInterval < 0.1s");
+    Check(!Cfg::ParseProfileBundleJson(
+            R"({"guardians":[{"enhancementEffect":"A.esp|0x800","attackSpell":"A.esp|0x801","enemyRadius":-10}]})")
+             .has_value(),
+      "rejects negative guardian enemyRadius");
+  }
+
+  void TestSingleProfileAndBuilderRoundTrip()
+  {
+    Firebird::SDK::ProfileBuilder builder;
+    builder
+      .CasterFilter("Player")
+      .TurnRate(195.0f)
+      .Speed(1250.0f)
+      .PlayerFlightMode(FirebirdPlayerFlightMode_Combat)
+      .Avoidance(true, true)
+      .GroundSkim(85.0f, 210.0f)
+      .GhostTrail(true, "SmoothPhantom", 3, false)
+      .GhostColors({ 0.2f, 0.9f, 1.0f, 0.8f }, { 0.0f, 0.2f, 0.8f, 0.0f }, 3.2f, 0.6f, 2.1f);
+
+    const std::string builtJson = builder.BuildJson();
+    const auto parsed = Cfg::ParseSingleProfileJson(builtJson, Cfg::FormSpec{ "MyMod.esp", 0x800u });
+    Check(parsed.has_value(), "ProfileBuilder::BuildJson parses cleanly via ParseSingleProfileJson");
+    if (!parsed) {
+      std::fprintf(stderr, "  builder parse error: %s\n", parsed.error().message.c_str());
+      return;
+    }
+    Check(parsed->casterFilter == Cfg::CasterFilter::Player &&
+            Near(parsed->flight.turnRateDegPerSec, 195.0f) &&
+            Near(parsed->flight.accelerateToSpeed, 1250.0f) &&
+            parsed->flight.playerFlightMode == Firebird::Flight::PlayerFlightMode::Combat &&
+            parsed->ghostTrail.enabled && parsed->ghostTrail.phantomCount == 3u,
+      "ParseSingleProfileJson preserves all ProfileBuilder fields");
+
+    const auto patched = Cfg::PatchSingleProfileJson(*parsed, R"({"flight":{"turnRateDegPerSec":260.0}})");
+    Check(patched.has_value(), "PatchSingleProfileJson merges partial JSON cleanly");
+    if (patched) {
+      Check(Near(patched->flight.turnRateDegPerSec, 260.0f) && Near(patched->flight.accelerateToSpeed, 1250.0f),
+        "PatchSingleProfileJson updates target field while preserving untouched fields");
+      const std::string exported = Cfg::SerializeSingleProfileJson(*patched);
+      const auto reimported = Cfg::ParseSingleProfileJson(exported);
+      Check(reimported.has_value() && Near(reimported->flight.turnRateDegPerSec, 260.0f),
+        "SerializeSingleProfileJson round-trips cleanly");
+    }
+  }
+
+  void TestSpellPatchParsingAndValidation()
+  {
+    constexpr std::string_view kPatchJson = R"json({
+  "schemaVersion": 1,
+  "spells": [
+    {
+      "target": "Skyrim.esm|0x01C789",
+      "costOverride": 35,
+      "chargeTime": 0.25,
+      "ignoreResistance": true,
+      "effects": [
+        { "op": "modify", "index": 0, "magnitude": 85.0, "area": 18, "duration": 2 },
+        { "op": "add", "effect": "Skyrim.esm|0x0153D3", "magnitude": 0.5, "duration": 1 },
+        { "op": "remove", "index": 2 },
+        { "op": "replaceBase", "index": 0, "effect": "FirebirdSpell.esp|0x802", "magnitude": 70.0 }
+      ]
+    }
+  ],
+  "magicEffects": [
+    {
+      "target": "FirebirdSpell.esp|0x802",
+      "baseCost": 1.2,
+      "taperWeight": 0.5,
+      "projectile": "FirebirdSpell.esp|0x800",
+      "explosion": null
+    }
+  ],
+  "projectiles": [
+    {
+      "target": "FirebirdSpell.esp|0x800",
+      "speed": 1500.0,
+      "range": 9000.0,
+      "gravity": 0.0,
+      "collisionRadius": 20.0,
+      "explosion": "FirebirdSpell.esp|0x801"
+    }
+  ],
+  "explosions": [
+    {
+      "target": "FirebirdSpell.esp|0x801",
+      "radius": 260.0,
+      "force": 50.0,
+      "damage": 35.0
+    }
+  ]
+})json";
+
+    const auto parsed = Patch::ParsePatchDocumentJson(kPatchJson);
+    Check(static_cast<bool>(parsed) && parsed.document.has_value(), "parses valid SpellPatch document");
+    if (parsed && parsed.document) {
+      const auto& doc = *parsed.document;
+      Check(static_cast<bool>(Patch::ValidatePatchDocument(doc)), "ValidatePatchDocument accepts valid document");
+      Check(doc.spells.size() == 1 && doc.spells[0].effects.size() == 4, "parses spell edit and all 4 effect ops");
+      Check(doc.spells[0].costOverride == 35 && doc.spells[0].ignoreResistance == true, "parses spell data overrides");
+      Check(doc.magicEffects.size() == 1 && doc.magicEffects[0].explosion.has_value() &&
+              !doc.magicEffects[0].explosion->IsValid(),
+        "null MGEF explosion parses as explicit clear sentinel");
+      Check(doc.projectiles.size() == 1 && Near(*doc.projectiles[0].speed, 1500.0f), "parses projectile data edit");
+      Check(doc.explosions.size() == 1 && Near(*doc.explosions[0].radius, 260.0f), "parses explosion data edit");
+    }
+
+    // Invalid patch documents rejected
+    Check(!Patch::ParsePatchDocumentJson(R"({"spells":[{"target":"bad"}]})"),
+      "rejects invalid FormSpec in spell patch");
+    Check(!Patch::ParsePatchDocumentJson(R"({"spells":[{"target":"Skyrim.esm|0x1","costOverride":-5}]})"),
+      "rejects negative costOverride");
+    Check(!Patch::ParsePatchDocumentJson(R"({"projectiles":[{"target":"Skyrim.esm|0x1","speed":-10}]})"),
+      "rejects negative projectile speed");
+    Check(!Patch::ParsePatchDocumentJson(R"({"spells":[{"target":"Skyrim.esm|0x1","effects":[{"op":"add"}]}]})"),
+      "rejects effect add without effect FormSpec");
+  }
+
   void TestGlobalIniParsing()
   {
     constexpr std::string_view kIni =
@@ -634,6 +860,10 @@ int main()
   TestPlayerFlightModeMigration();
   TestInvalidJsonRejected();
   TestNodeAnimations();
+  TestPresetsAndExtends();
+  TestGuardianBundleParsing();
+  TestSingleProfileAndBuilderRoundTrip();
+  TestSpellPatchParsingAndValidation();
   TestGlobalIniParsing();
   TestProductionFirebirdSpellJson();
   TestProductionEmberDrakeJson();

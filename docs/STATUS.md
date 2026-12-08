@@ -1,7 +1,8 @@
 # Status — Firebird (2026-12-08)
 
 ## Быстрое восстановление контекста (Handover)
-- **Последнее изменение (8.13).** В SBORKA установлены Fire Guardian, Frost Guardian и Lightning Guardian. Усиления на 30 секунд создают стража каждые 3 секунды. Игровой GLOB `FirebirdBirdLimit` задаёт общую квоту стражей и обычных патрульных птиц игрока. Стандартное значение 6.
+- **Последнее изменение (9.1).** Реализован фундамент **Developer API v1** для сторонних SKSE-плагинов и Papyrus: C-ABI заголовок [`include/Firebird/FirebirdAPI.h`](../include/Firebird/FirebirdAPI.h) (экспорт `Firebird_GetApiV1` + SKSE Messaging handshake `FIREBIRD_MSG_REQUEST_API`), header-only C++ Builder SDK [`include/Firebird/FirebirdBuilder.hpp`](../include/Firebird/FirebirdBuilder.hpp), Papyrus-мост [`scripts/source/FirebirdAPI.psc`](../scripts/source/FirebirdAPI.psc) (21 native-функция через `AddTask`), живой обратимый редактор загруженных `SPEL`/`MGEF`/`PROJ`/`EXPL` (`src/SpellEditor.ixx` + `patches/*.json`), JSON `schemaVersion: 2` (`presets`/`extends`/`guardians[]`), динамические стражи, программный запуск `LaunchGuidedSpell` и шина событий жизненного цикла (`Tracked`, `TargetChanged`, `Finished`). Подробное руководство разработчика: [`docs/DEVELOPER_API.md`](DEVELOPER_API.md).
+- **Этап 8.13.** В SBORKA установлены Fire Guardian, Frost Guardian и Lightning Guardian. Усиления на 30 секунд создают стража каждые 3 секунды. Игровой GLOB `FirebirdBirdLimit` задаёт общую квоту стражей и обычных патрульных птиц игрока. Стандартное значение 6.
 - **Этап 8.12.** Вылет SBORKA в 18:20:11 вызван обращением к 513-й группе прозрачной геометрии в массиве на 512. Круг обычных патрульных птиц поднят на открытом воздухе.
 - **Этап 8.11.** В SBORKA у трёх ястребов включён патруль возле игрока вне боя. При начале боя птица берёт ближайшего к игроку врага во всей загруженной области и удерживает захват, пока цель доступна.
 - **Этап 8.9.** Капли наземного следа выпускаются под пройденными точками и используют ячейку полёта. Сборка прошла проверку.
@@ -13,6 +14,15 @@
 - **Причина Этапа 7.10 подтверждена:** дамп от 02:12:24 снят в `QueueFireTrailDrops` на `BSJobs__JobThread`. Исправление собрано и установлено в MO2.
 
 ## Реализовано и покрыто автотестами
+- **Этап 9.1 (Developer API v1 + живой редактор форм).**
+  - Чистые доменные модули `src/domain/Json.ixx` и `src/domain/SpellPatch.ixx`, расширенные `src/domain/Config.ixx` (`schemaVersion: 2`, `presets`/`extends` с глубоким слиянием и защитой от циклов, `guardians[]`, `ParseSingleProfileJson`/`PatchSingleProfileJson`/`SerializeSingleProfileJson`) и `src/domain/Guardian.ixx` (настраиваемый `spawnInterval`).
+  - Публичный C-ABI (`include/Firebird/FirebirdAPI.h`), header-only C++ Builder SDK (`include/Firebird/FirebirdBuilder.hpp`), Papyrus API (`scripts/source/FirebirdAPI.psc`, 21 native-функция) и рантайм-модули `src/SpellEditor.ixx`, `src/PluginApi.ixx`, `src/PapyrusApi.ixx` + экспорт `Firebird_GetApiV1` в `Firebird.dll` (подтверждён проверкой таблицы экспортов PE).
+  - `Firebird.ApiTests` (standalone C++20 без модулей и без CommonLibSSE-NG) проверяет константы/структуры `FirebirdAPI.h`, `ProfileBuilder`, `SpellEditorBuilder`, `GuardianBuilder`, `LaunchBuilder` и `RequestViaMessaging` на mock-таблице `FirebirdApiV1`.
+  - `Firebird.ConfigTests` дополнительно проверяет `presets`/`extends` (вкл. отклонение циклов), `guardians[]`, round-trip `ProfileBuilder::BuildJson() -> ParseSingleProfileJson/PatchSingleProfileJson` и `SpellPatch` (4 операции над эффектами, `null`-очистка, отклонение некорректных FormRef и выходов за границы).
+  - `Firebird.FlightMathTests` проверяет пользовательский `spawnInterval` в `Guardian::Cadence::Advance`.
+  - `tools/CheckInvariants.py` (`check_public_api_abi`) проверяет чистоту C-ABI `FirebirdAPI.h`, независимость `FirebirdBuilder.hpp` от движка и 1:1 синхронность native-функций `scripts/source/FirebirdAPI.psc` с `src/PapyrusApi.ixx`.
+  - Синтаксис и типы `scripts/source/FirebirdAPI.psc` проверены компилятором Papyrus (`papyrusc.py compile ... --check`: `checked 1 of 1: FirebirdAPI`).
+  - Полный `Dev.ps1 check` прошёл с кодом 0 (инварианты, 5 наборов C++ unit-тестов, `Firebird.ValidateProfile`, `SpellFactoryTests.py`, сборка `Firebird.dll` с `/W4 /WX`, `compile_commands.json`).
 - **Этап 8.13.** FlightMathTests проверяет трёхсекундный ритм, повторный каст, пропуск накопленных тактов, общую квоту и учёт зарезервированных запусков. Инварианты проверяют 40 записей ESP и привязки усилений. Сравнение с прежним ESP подтвердило побайтовое совпадение всех 30 старых записей. Полный `Dev.ps1 check` вернул 0. Установленные ESP, DLL и PDB сверены по SHA-256, оба профиля SBORKA прошли валидатор.
 - **Этап 8.12.** FlightMathTests проверяет допуск шестой птицы, замену ожидающей на следующем касте и удержание высоты около 560 единиц с последующим доворотом к цели. ConfigTests проверяет сохранение и границы `MaxPlayerPatrols`. Полный `Dev.ps1 check` завершился кодом 0. DLL и INI SBORKA сверены по SHA-256.
 - **Этап 8.11.** FlightMathTests проверяет мирный патруль после таймеров, доворот к цели в 15000 единицах, возврат к патрулю и возобновление наземного следа. ConfigTests покрывает миграцию прежнего флага и режимы профилей. Полный `Dev.ps1 check` завершился кодом 0. DLL и профиль SBORKA сверены по SHA-256, оба установленных JSON прошли валидатор.
@@ -27,41 +37,31 @@
 - **Этап 7.11:** `ProjectileAnimator` обновляет крылья и именованные визуальные узлы до захвата силуэтов. `TestNodeRotation` и `TestNodeAnimations` покрывают расчёт фазы, независимость экземпляров, чтение и сохранение новых полей, а также ошибочные записи. Старые профили покрыты проверкой боевого JSON. Полный `check` прошёл.
 - **Этап 7.10:** состояние полёта и очереди следов принадлежат главному потоку. Тест снимка проверяет публикацию отдельных режимов полёта, смену профиля и очистку на сбросе сессии. Полный `check` прошёл.
 - **Этапы 1–5 (MVP):** каркас, чистый домен, vtable-хуки `MissileProjectile`, поиск цели, огненная полоса `FireTrail`, 3D-шлейф силуэтов `SilhouettePool`, детерминированный ESL `FirebirdSpell.esp` с AoE-взрывом.
-- **Этап 7.1 (Анимация крыльев):** детерминированный `content/meshes/Firebird/FirebirdHawk.nif`, `WingFlapController`, секция `wingAnimation`. С этапа 7.11 поза крыльев применяется в `BirdRuntime::AnimateProjectiles` до `EmitGhostTrails`.
-- **Этап 7.2 (Облёт препятствий):** 3D Context Steering + `BSNavmesh` A*, 4 набора unit-тестов.
-- **Этап 7.3 (Полировка + SKSE Menu):** 15-лучевой 3D Context Steering, сквозной Havok raycast, таймаут 3 с без цели, ближний бой, защита от земли до финального пикирования, крылья `1.96` Гц, 4-страничное меню настроек в SKSE Menu Framework.
-- **Этапы 7.4–7.5b:** `Frost Owl` (архивирована в `archive/owl/` на этапе `7.7`), `SmoothPhantom` (Dreamsleeve-стиль), Vertical Vault + Dubins Overshoot.
-- **Этап 7.6:** пресеты/частота шлейфа в SMF, умный приоритет целей (`ScoreTargetCandidate`: бой + курс) и Clairvoyance-навигация в данжах (`RE::Pathing` + `BSPathingLocation` + `kPreferred` + `FunnelSmoothCorridor`).
-- **Этап 7.7:** 3 стихийных ястреба (`FirebirdHawk.nif`, `FrostBirdHawk.nif`, `LightningBirdHawk.nif`), 27-записный ESL `FirebirdSpell.esp` (`Firebird`, `FrostBird`, `LightningBird`), непрерывный наземный след (`maxDrops = 0`, `HAZD limit = 80, lifetime = 3.5` с), автовыбор последнего каста в SMF + `DetachPhantomsForBird` + кнопка «Применить шлейф ко всем птицам», архивация совы в `archive/owl/`.
-- **Этап 7.8:** плавная кинематографичная донаводка (`turnRateDegPerSec = 125`, `launchDelay = 0.22`, `meleeTurnMultiplier = 1.60`, `avoidanceTurnBoost = 1.45`, smoothstep `homingRamp` 0.35 с, ease-out `< 20°`) + фаербольный полёт без «магнита земли» сверху и защитный ground skim (динамическая подушка выравнивания, защита в фазе `Launch`, look-ahead луч склона впереди).
-- **Этап 7.9:** двухфазный Ground Skim с защёлкой следования рельефу после подушки (`groundSkimLatched` + плавный downhill hug без рывка), прогрессивный проксимити-доворот с геометрическим анти-промахом и 60 Гц регрессионным тестом перехвата маневрирующей цели, плюс пресеты `Классический GhostTrails (18/с)` и `Только GhostTrails (без меша)` (`ghostTrail.hideBaseMesh`) в SKSE Menu Framework и JSON.
+- **Этап 7.1–7.9:** анимация крыльев, трёхслойный облёт препятствий (Vertical Vault + Dubins Overshoot + 15-лучевой Havok Context Steering + Clairvoyance NavMesh), SKSE Menu Framework, `SmoothPhantom`, три стихийных ястреба, двухфазный Ground Skim и прогрессивное сближение.
 
 ## Подтверждено в реальной / ручной проверке
 - **Стресс-прогон Этапа 7.10 (2026-12-03):** журнал `RunicInfusion.log` зафиксировал не менее 63 кастов `LightningBird` с `Stepped` и включённым наземным следом, в том числе серии с паузой меньше секунды (минимум 0,547 с). `Reflyem.log` подтвердил попадания. Повторного вылета и новых дампов во время серии нет.
 - **Запуск MO2 `SBORKA` (2026-12-03):** после корректировки диагностики SKSE загрузил Crash Logger SSE и Firebird. .NET Script Framework загрузил все 5 плагинов без ошибки сканирования дубликата игровой библиотеки.
 - **Базовый ручной тест MVP в Skyrim SE 1.5.97 (2026-12-02):** плагин загружается, все хуки установлены, заклинание работает.
 - **Ручной прогон Этапа 7.7 (2026-12-02):** три стихийных ястреба, непрерывный след и SMF-синхронизация проверены в игре; замечания по агрессивности донаводки и верхнему магниту земли устранены в Этапе 7.8.
-- **Ручной прогон Этапа 7.8 (2026-12-02):** плавность донаводки и подушка выравнивания подтверждены в игре; выявлены 3 доработки (притягивание к земле *после* подушки выравнивания, прогрессивное усиление доворота вблизи против промахов и возврат классического варианта «только GhostTrails» в SKSE Menu), реализованные в Этапе 7.9.
+- **Ручной прогон Этапа 7.8 (2026-12-02):** плавность донаводки и подушка выравнивания подтверждены в игре; выявлены 3 доработки, реализованные в Этапе 7.9.
 
 ## Ожидает реальной / ручной проверки
+- `TEST-36` (Этап 9.1): проверить в Skyrim SE/AE загрузку `patches/*.json` на `kDataLoaded`, обратимость `ResetSpell`/`ResetAllEdits`, живые вызовы Papyrus `FirebirdAPI` (`SetSpellEffect`, `AddSpellEffect`, `RegisterProfileJson`, `RegisterGuardian`, `LaunchGuidedSpell`) и рукопожатие стороннего SKSE-плагина (`FIREBIRD_MSG_REQUEST_API` / `Firebird_GetApiV1`) с подпиской на события `Tracked` / `TargetChanged` / `Finished`.
 - `TEST-35`. Проверить три стихийных усиления в SBORKA, появление стража, захват врага, общую квоту, восстановление после загрузки и записи в Firebird / Spells.
 - `TEST-34`. Повторить серию кастов в SBORKA и проверить число птиц, высоту круга и устойчивость рендера.
 - `TEST-33`. Проверить мирный патруль, выбор ближайшего врага за радиусом профиля, повторный поиск и возврат после боя в SBORKA.
 - `TEST-31`. Проследить наземные пятна трёх стихий на вираже, на спуске, в соседней наружной ячейке и у пола в помещении.
 - `TEST-30`. Сравнить яркость стихийных птиц в одной сцене и проследить движение силуэтов на вираже.
 - `TEST-29` после обновления DLL и комплекта Ember Drake. Нужно подтвердить захват цели сбоку после каста и после смены локации, а также внешний вид и анимацию дракона в игре.
-- TEST-28 после изменения конфигурации Engine Fixes. Проверка через интерфейс Windows была остановлена по Esc до нового игрового журнала. Отдельно нужны открытие списка с Arc Ring и запись профиля под MO2.
+- TEST-28 после изменения конфигурации Engine Fixes. Проверка через интерфейс Windows была оставлена по Esc до нового игрового журнала. Отдельно нужны открытие списка с Arc Ring и запись профиля под MO2.
 - `TEST-26` (этап 7.14): первый каст Ember Drake. Проверить размер, направление модели, взмахи, хвост, искры, наведение и огненный взрыв.
 - `TEST-25` (этап 7.13): прогресс навыка, снижение стоимости, усиление стихийного урона, двойной каст с Impact и эффекты порога здоровья в Skyrim.
 - `TEST-07` (этап 7.12): взмахи, крен и планирование в новой сборке при нескольких одновременно летящих птицах и после изменения настроек в SKSE Menu Framework.
 - `TEST-24` (этап 7.11): вращение и качание дочерних узлов NIF с включённым 3D-шлейфом, независимая фаза двух снарядов, восстановление обычных взмахов при возврате исходного профиля.
 - Стресс-часть `TEST-23` подтверждена журналами. Визуальная проверка наземного следа перенесена в `TEST-31`.
-- `TEST-19`, `TEST-21`, `TEST-22` (Этап 7.9) в Skyrim SE 1.5.97 (MO2):
-  - `TEST-19`: фаербольный вылет сверху без магнита -> срабатывание подушки выравнивания у земли -> плавное притягивание вниз при последующем спуске с холма/лестницы;
-  - `TEST-22`: плавная дуга издалека + неуклонное усиление доворота вблизи без промаха даже по бегущему/стрейфящему врагу;
-  - TEST-21 проверяет пресеты шлейфа и сохранение выбранного заклинания прежде, чем менять другой профиль.
-- Сквозные сценарии `TEST-16` / `TEST-17` / `TEST-18` / `TEST-20`.
+- `TEST-19`, `TEST-21`, `TEST-22` (Этап 7.9) и сквозные сценарии `TEST-16` / `TEST-17` / `TEST-18` / `TEST-20`.
 
 ## Известные ограничения
-- MSVC 14.44 C++23 modules: `src/PCH.h` не включает `<expected>`, а `Materials.ixx` и `SilhouettePool.ixx` используют value-result структуры вместо `std::expected`, чтобы избежать ICE `C2028`.
+- MSVC 14.44 C++23 modules: `src/PCH.h` не включает `<expected>`, а `Materials.ixx`, `SilhouettePool.ixx`, `Json.ixx` и `SpellPatch.ixx` используют value-result структуры вместо `std::expected`, чтобы избежать ICE `C2028`.
 - Нативный резолвер `RE::Pathing` + `BSPathingLocation` активен на SE/AE (`!REL::Module::IsVR()`); на VR автоматически используется `FindNearestNavNode`.

@@ -51,18 +51,30 @@ export namespace Firebird
   {
     Config::GlobalLimits              limits{};
     std::vector<ProfileSnapshotEntry> profiles{};
-    std::vector<SpellMenu::Entry>      spells{};
+    std::vector<SpellMenu::Entry>     spells{};
     std::uint64_t                     revision{ 0 };
   };
 
   struct GuardianBinding
   {
     RE::EffectSetting* effect{};
-    RE::SpellItem* attack{};
+    RE::SpellItem*     attack{};
+    RE::SpellItem*     enhancement{};
     RE::BGSProjectile* projectile{};
+    RE::TESGlobal*     quotaGlobal{};
+    float              spawnInterval{ Guardian::kSpawnInterval };
+    float              enemyRadius{ Guardian::kEnemyRadius };
+    bool               fromRuntimeApi{ false };
   };
 
-  using GuardianBindings = std::array<GuardianBinding, GuardianForms::kSpells.size()>;
+  using GuardianBindings = std::vector<GuardianBinding>;
+
+  struct RuntimeMutationResult
+  {
+    bool        ok{ false };
+    bool        formNotFound{ false };
+    std::string error{};
+  };
 
   class SettingsStore
   {
@@ -143,16 +155,21 @@ export namespace Firebird
       }
 
       birdLimit_ = dataHandler->LookupForm<RE::TESGlobal>(GuardianForms::kBirdLimit, GuardianForms::kPlugin);
-      guardianBindings_ = {};
-      for (std::size_t i = 0; i < GuardianForms::kSpells.size(); ++i) {
-        guardianBindings_[i].projectile = dataHandler->LookupForm<RE::BGSProjectile>(
-          GuardianForms::kSpells[i].projectile, GuardianForms::kPlugin);
+
+      GuardianBindings loadedGuardians;
+      loadedGuardians.reserve(GuardianForms::kSpells.size());
+      for (const auto& builtin : GuardianForms::kSpells) {
+        GuardianBinding entry{};
+        entry.projectile = dataHandler->LookupForm<RE::BGSProjectile>(builtin.projectile, GuardianForms::kPlugin);
+        loadedGuardians.push_back(entry);
       }
+
       const auto dir = ProfilesDir();
       std::error_code ec;
       if (!std::filesystem::exists(dir, ec) || !std::filesystem::is_directory(dir, ec)) {
         logger::info("Firebird: profile directory '{}' not present", dir.string());
         std::scoped_lock lock{ mutex_ };
+        guardianBindings_ = std::move(loadedGuardians);
         profiles_.clear();
         profileOrder_.clear();
         spells_.clear();
@@ -174,6 +191,7 @@ export namespace Firebird
 
       std::unordered_map<RE::FormID, ResolvedProfile> loadedProfiles;
       std::vector<RE::FormID> loadedOrder;
+      std::vector<std::pair<std::filesystem::path, Config::GuardianProfile>> jsonGuardians;
       std::size_t unresolvedCount = 0;
 
       Config::GlobalLimits currentLimits{};
@@ -192,7 +210,7 @@ export namespace Firebird
           (std::istreambuf_iterator<char>(input)),
           std::istreambuf_iterator<char>());
 
-        auto parsed = Config::ParseProfilesJson(text);
+        auto parsed = Config::ParseProfileBundleJson(text);
         if (!parsed) {
           logger::error(
             "Firebird: failed to parse '{}' ({}:{}): {}",
@@ -203,7 +221,7 @@ export namespace Firebird
           continue;
         }
 
-        for (auto& profile : *parsed) {
+        for (auto& profile : parsed->projectiles) {
           auto* projForm = dataHandler->LookupForm<RE::BGSProjectile>(
             profile.projectile.localFormId,
             profile.projectile.plugin);
@@ -252,25 +270,16 @@ export namespace Firebird
           }
           loadedProfiles.insert_or_assign(key, std::move(resolved));
         }
+
+        for (auto& g : parsed->guardians) {
+          jsonGuardians.emplace_back(file, std::move(g));
+        }
       }
 
-      std::vector<SpellMenu::Entry> spells;
       if (!loadedProfiles.empty()) {
-        for (const auto* spell : dataHandler->GetFormArray<RE::SpellItem>()) {
-          if (!spell || spell->IsDeleted()) {
-            continue;
-          }
-          for (const auto* effect : spell->effects) {
-            const auto* projectile = effect && effect->baseEffect ? effect->baseEffect->data.projectileBase : nullptr;
-            if (projectile && loadedProfiles.contains(projectile->GetFormID())) {
-              const char* name = spell->GetFullName();
-              spells.push_back({ spell->GetFormID(), projectile->GetFormID(), name ? name : "" });
-            }
-          }
-        }
         for (std::size_t i = 0; i < GuardianForms::kSpells.size(); ++i) {
           const auto& binding = GuardianForms::kSpells[i];
-          auto& guardian = guardianBindings_[i];
+          auto& guardian = loadedGuardians[i];
           auto* enhancement = dataHandler->LookupForm<RE::SpellItem>(binding.enhancement, GuardianForms::kPlugin);
           auto* effect = dataHandler->LookupForm<RE::EffectSetting>(binding.effect, GuardianForms::kPlugin);
           auto* attack = dataHandler->LookupForm<RE::SpellItem>(binding.attack, GuardianForms::kPlugin);
@@ -283,17 +292,75 @@ export namespace Firebird
           }
           guardian.effect = effect;
           guardian.attack = attack;
-          const char* name = enhancement->GetFullName();
-          spells.push_back({ enhancement->GetFormID(), projectile->GetFormID(), name ? name : "" });
+          guardian.enhancement = enhancement;
+        }
+
+        for (const auto& [file, gCfg] : jsonGuardians) {
+          auto* effect = dataHandler->LookupForm<RE::EffectSetting>(
+            gCfg.enhancementEffect.localFormId, gCfg.enhancementEffect.plugin);
+          auto* attack = dataHandler->LookupForm<RE::SpellItem>(
+            gCfg.attackSpell.localFormId, gCfg.attackSpell.plugin);
+          if (!effect || effect->IsDeleted() || !attack || attack->IsDeleted()) {
+            ++unresolvedCount;
+            logger::info("Firebird: skipping unresolved guardian from '{}'", file.filename().string());
+            continue;
+          }
+          RE::SpellItem* enhancement = nullptr;
+          if (gCfg.enhancementSpell) {
+            enhancement = dataHandler->LookupForm<RE::SpellItem>(
+              gCfg.enhancementSpell->localFormId, gCfg.enhancementSpell->plugin);
+            if (!enhancement || enhancement->IsDeleted()) {
+              enhancement = nullptr;
+            }
+          }
+          RE::BGSProjectile* dedicatedProj = nullptr;
+          if (gCfg.guardianProjectile) {
+            dedicatedProj = dataHandler->LookupForm<RE::BGSProjectile>(
+              gCfg.guardianProjectile->localFormId, gCfg.guardianProjectile->plugin);
+            if (!dedicatedProj || dedicatedProj->IsDeleted() || !dedicatedProj->IsMissile()) {
+              logger::warn("Firebird: skipping guardian with invalid guardianProjectile in '{}'",
+                file.filename().string());
+              continue;
+            }
+          }
+          RE::TESGlobal* quotaGlobal = nullptr;
+          if (gCfg.quotaGlobal) {
+            quotaGlobal = dataHandler->LookupForm<RE::TESGlobal>(
+              gCfg.quotaGlobal->localFormId, gCfg.quotaGlobal->plugin);
+          }
+          const auto* attackEffect = attack->GetAVEffect();
+          const auto* attackProj = attackEffect ? attackEffect->data.projectileBase : nullptr;
+          if (!attackProj || !loadedProfiles.contains(attackProj->GetFormID())) {
+            ++unresolvedCount;
+            logger::info("Firebird: skipping guardian in '{}' because attack projectile has no active profile",
+              file.filename().string());
+            continue;
+          }
+
+          GuardianBinding resolved{};
+          resolved.effect = effect;
+          resolved.attack = attack;
+          resolved.enhancement = enhancement;
+          resolved.projectile = dedicatedProj;
+          resolved.quotaGlobal = quotaGlobal;
+          resolved.spawnInterval = gCfg.spawnInterval;
+          resolved.enemyRadius = gCfg.enemyRadius;
+          UpsertGuardian(loadedGuardians, resolved);
         }
       }
-      SpellMenu::Finalize(spells);
+
+      auto spells = BuildSpellCatalog(dataHandler, loadedProfiles, loadedGuardians);
       logger::info(
-        "Firebird: scanned {} JSON file(s), activated {} projectile profile(s), indexed {} spell entries, skipped {} unresolved",
-        files.size(), loadedProfiles.size(), spells.size(), unresolvedCount);
+        "Firebird: scanned {} JSON file(s), activated {} projectile profile(s), {} guardian binding(s), indexed {} spell entries, skipped {} unresolved",
+        files.size(),
+        loadedProfiles.size(),
+        CountActiveGuardians(loadedGuardians),
+        spells.size(),
+        unresolvedCount);
 
       {
         std::scoped_lock lock{ mutex_ };
+        guardianBindings_ = std::move(loadedGuardians);
         profiles_ = std::move(loadedProfiles);
         profileOrder_ = std::move(loadedOrder);
         spells_ = std::move(spells);
@@ -305,6 +372,221 @@ export namespace Firebird
     {
       LoadIni();
       LoadJsonProfiles();
+    }
+
+    // Main-thread runtime API: register or replace a projectile profile directly from JSON.
+    RuntimeMutationResult RegisterRuntimeProfileJson(RE::FormID projectileFormId, std::string_view jsonText)
+    {
+      auto* projForm = RE::TESForm::LookupByID<RE::BGSProjectile>(projectileFormId);
+      if (!projForm || projForm->IsDeleted() || !projForm->IsMissile()) {
+        return { false, true, "projectile FormID not found or is not an active missile" };
+      }
+
+      Config::FormSpec fallbackSpec = MakeFormSpecFromForm(projForm);
+      auto parsed = Config::ParseSingleProfileJson(jsonText, fallbackSpec);
+      if (!parsed) {
+        return { false, false, parsed.error().message };
+      }
+      if (parsed->projectile.plugin.empty() || parsed->projectile.localFormId == 0) {
+        parsed->projectile = fallbackSpec;
+      }
+
+      ResolvedProfile resolved(std::move(*parsed));
+      resolved.projectileFormId = projectileFormId;
+      resolved.sourceFile = "<runtime API>";
+
+      auto* dataHandler = RE::TESDataHandler::GetSingleton();
+      if (resolved.config.fireTrail.spell && dataHandler) {
+        resolved.fireTrailSpellFormId = ResolveFireTrailSpell(
+          dataHandler,
+          *resolved.config.fireTrail.spell,
+          projectileFormId,
+          resolved.config.fireTrail.enabled);
+        if (resolved.config.fireTrail.enabled && resolved.fireTrailSpellFormId == 0) {
+          resolved.config.fireTrail.enabled = false;
+        }
+      }
+
+      {
+        std::scoped_lock lock{ mutex_ };
+        if (resolved.config.ghostTrail.poolSlots > limits_.slotsPerProjectile) {
+          resolved.config.ghostTrail.poolSlots = limits_.slotsPerProjectile;
+        }
+        if (!profiles_.contains(projectileFormId)) {
+          profileOrder_.push_back(projectileFormId);
+        }
+        profiles_.insert_or_assign(projectileFormId, std::move(resolved));
+        spells_ = BuildSpellCatalog(dataHandler, profiles_, guardianBindings_);
+        ++revision_;
+      }
+      logger::info("Firebird: registered runtime profile for PROJ {:08X}", projectileFormId);
+      return { true, false, {} };
+    }
+
+    // Main-thread runtime API: merge a partial JSON patch onto an already registered profile.
+    RuntimeMutationResult PatchRuntimeProfileJson(RE::FormID projectileFormId, std::string_view patchJson)
+    {
+      auto* dataHandler = RE::TESDataHandler::GetSingleton();
+      const auto it = profiles_.find(projectileFormId);
+      if (it == profiles_.end()) {
+        return { false, true, "projectile profile is not registered" };
+      }
+
+      auto patched = Config::PatchSingleProfileJson(it->second.config, patchJson);
+      if (!patched) {
+        return { false, false, patched.error().message };
+      }
+      patched->projectile = it->second.config.projectile;
+
+      RE::FormID fireTrailId = it->second.fireTrailSpellFormId;
+      if (patched->fireTrail.spell && dataHandler) {
+        fireTrailId = ResolveFireTrailSpell(
+          dataHandler,
+          *patched->fireTrail.spell,
+          projectileFormId,
+          patched->fireTrail.enabled);
+        if (patched->fireTrail.enabled && fireTrailId == 0) {
+          patched->fireTrail.enabled = false;
+        }
+      } else if (!patched->fireTrail.spell) {
+        fireTrailId = 0;
+        patched->fireTrail.enabled = false;
+      }
+
+      {
+        std::scoped_lock lock{ mutex_ };
+        if (patched->ghostTrail.poolSlots > limits_.slotsPerProjectile) {
+          patched->ghostTrail.poolSlots = limits_.slotsPerProjectile;
+        }
+        it->second.fireTrailSpellFormId = fireTrailId;
+        it->second.SetConfig(std::move(*patched));
+        ++revision_;
+      }
+      return { true, false, {} };
+    }
+
+    // Main-thread runtime API: remove a registered projectile profile.
+    bool UnregisterRuntimeProfile(RE::FormID projectileFormId)
+    {
+      auto* dataHandler = RE::TESDataHandler::GetSingleton();
+      std::scoped_lock lock{ mutex_ };
+      if (profiles_.erase(projectileFormId) == 0) {
+        return false;
+      }
+      std::erase(profileOrder_, projectileFormId);
+      spells_ = BuildSpellCatalog(dataHandler, profiles_, guardianBindings_);
+      ++revision_;
+      logger::info("Firebird: unregistered profile for PROJ {:08X}", projectileFormId);
+      return true;
+    }
+
+    [[nodiscard]] bool HasProfile(RE::FormID projectileFormId) const noexcept
+    {
+      std::scoped_lock lock{ mutex_ };
+      return profiles_.contains(projectileFormId);
+    }
+
+    [[nodiscard]] std::optional<std::string> ExportProfileJson(RE::FormID projectileFormId) const
+    {
+      std::scoped_lock lock{ mutex_ };
+      const auto it = profiles_.find(projectileFormId);
+      if (it == profiles_.end()) {
+        return std::nullopt;
+      }
+      return Config::SerializeSingleProfileJson(it->second.config);
+    }
+
+    // Main-thread runtime API: register or replace a dynamic guardian binding.
+    RuntimeMutationResult RegisterRuntimeGuardian(
+      RE::FormID enhancementEffectId,
+      RE::FormID attackSpellId,
+      RE::FormID enhancementSpellId,
+      RE::FormID guardianProjectileId,
+      RE::FormID quotaGlobalId,
+      float      spawnIntervalSec,
+      float      enemyRadius)
+    {
+      const float interval = spawnIntervalSec <= 0.0f ? Guardian::kSpawnInterval : spawnIntervalSec;
+      const float radius = enemyRadius < 0.0f ? Guardian::kEnemyRadius : enemyRadius;
+      if (!std::isfinite(interval) || interval < Guardian::kMinSpawnInterval || interval > Guardian::kMaxSpawnInterval) {
+        return { false, false, "spawnIntervalSec out of range [0.1, 300.0]" };
+      }
+      if (!std::isfinite(radius) || radius < 0.0f || radius > Guardian::kMaxEnemyRadius) {
+        return { false, false, "enemyRadius out of range [0.0, 30000.0]" };
+      }
+
+      auto* effect = RE::TESForm::LookupByID<RE::EffectSetting>(enhancementEffectId);
+      auto* attack = RE::TESForm::LookupByID<RE::SpellItem>(attackSpellId);
+      if (!effect || effect->IsDeleted() || !attack || attack->IsDeleted()) {
+        return { false, true, "enhancementEffectId or attackSpellId not found" };
+      }
+
+      RE::SpellItem* enhancement = nullptr;
+      if (enhancementSpellId != 0) {
+        enhancement = RE::TESForm::LookupByID<RE::SpellItem>(enhancementSpellId);
+        if (!enhancement || enhancement->IsDeleted()) {
+          return { false, true, "enhancementSpellId not found" };
+        }
+      }
+
+      RE::BGSProjectile* dedicatedProj = nullptr;
+      if (guardianProjectileId != 0) {
+        dedicatedProj = RE::TESForm::LookupByID<RE::BGSProjectile>(guardianProjectileId);
+        if (!dedicatedProj || dedicatedProj->IsDeleted() || !dedicatedProj->IsMissile()) {
+          return { false, true, "guardianProjectileId not found or not a missile" };
+        }
+      }
+
+      RE::TESGlobal* quotaGlobal = nullptr;
+      if (quotaGlobalId != 0) {
+        quotaGlobal = RE::TESForm::LookupByID<RE::TESGlobal>(quotaGlobalId);
+        if (!quotaGlobal || quotaGlobal->IsDeleted()) {
+          return { false, true, "quotaGlobalId not found" };
+        }
+      }
+
+      const auto* attackEffect = attack->GetAVEffect();
+      if (!attackEffect || !attackEffect->data.projectileBase) {
+        return { false, false, "attackSpell lacks a projectile base" };
+      }
+
+      GuardianBinding binding{};
+      binding.effect = effect;
+      binding.attack = attack;
+      binding.enhancement = enhancement;
+      binding.projectile = dedicatedProj;
+      binding.quotaGlobal = quotaGlobal;
+      binding.spawnInterval = interval;
+      binding.enemyRadius = radius;
+      binding.fromRuntimeApi = true;
+
+      auto* dataHandler = RE::TESDataHandler::GetSingleton();
+      {
+        std::scoped_lock lock{ mutex_ };
+        UpsertGuardian(guardianBindings_, binding);
+        spells_ = BuildSpellCatalog(dataHandler, profiles_, guardianBindings_);
+        ++revision_;
+      }
+      logger::info("Firebird: registered runtime guardian for MGEF {:08X} -> SPEL {:08X}",
+        enhancementEffectId, attackSpellId);
+      return { true, false, {} };
+    }
+
+    // Main-thread runtime API: remove a guardian binding by its enhancement MGEF FormID.
+    bool UnregisterRuntimeGuardian(RE::FormID enhancementEffectId)
+    {
+      auto* dataHandler = RE::TESDataHandler::GetSingleton();
+      std::scoped_lock lock{ mutex_ };
+      const auto erased = std::erase_if(guardianBindings_, [&](const GuardianBinding& b) {
+        return b.effect && b.effect->GetFormID() == enhancementEffectId;
+      });
+      if (erased == 0) {
+        return false;
+      }
+      spells_ = BuildSpellCatalog(dataHandler, profiles_, guardianBindings_);
+      ++revision_;
+      logger::info("Firebird: unregistered guardian for MGEF {:08X}", enhancementEffectId);
+      return true;
     }
 
     // Called on the main thread. Publish edits only after the selected profile has been saved.
@@ -322,6 +604,14 @@ export namespace Firebird
       updated.ghostTrail.poolSlots = std::min(updated.ghostTrail.poolSlots, limits_.slotsPerProjectile);
 
       const auto& file = resolved.sourceFile;
+      if (file.empty() || file == "<runtime API>") {
+        std::scoped_lock lock{ mutex_ };
+        resolved.SetConfig(std::move(updated));
+        ++revision_;
+        logger::info("Firebird: applied in-memory edit to runtime PROJ {:08X}", projectileFormId);
+        return true;
+      }
+
       std::ifstream input(file, std::ios::binary);
       if (!input) {
         logger::error("Firebird: cannot open profile '{}' for editing", file.string());
@@ -381,10 +671,16 @@ export namespace Firebird
       return limits_;
     }
 
+    [[nodiscard]] std::uint32_t BirdLimitFor(const RE::TESGlobal* customGlobal) const noexcept
+    {
+      const auto* glob = customGlobal ? customGlobal : birdLimit_;
+      const auto global = glob ? std::optional{ glob->value } : std::nullopt;
+      return Guardian::EffectiveBirdLimit(global, limits_.maxPlayerPatrols, limits_.maxActiveBirds);
+    }
+
     [[nodiscard]] std::uint32_t BirdLimit() const noexcept
     {
-      const auto global = birdLimit_ ? std::optional{ birdLimit_->value } : std::nullopt;
-      return Guardian::EffectiveBirdLimit(global, limits_.maxPlayerPatrols, limits_.maxActiveBirds);
+      return BirdLimitFor(nullptr);
     }
 
     [[nodiscard]] const GuardianBindings& Guardians() const noexcept
@@ -403,7 +699,91 @@ export namespace Firebird
       return profiles_.size();
     }
 
+    void RefreshSpellCatalog()
+    {
+      auto* dataHandler = RE::TESDataHandler::GetSingleton();
+      std::scoped_lock lock{ mutex_ };
+      spells_ = BuildSpellCatalog(dataHandler, profiles_, guardianBindings_);
+      ++revision_;
+    }
+
   private:
+    static Config::FormSpec MakeFormSpecFromForm(const RE::TESForm* form)
+    {
+      if (!form) {
+        return { "Runtime.esp", 1u };
+      }
+      if (const auto* file = form->GetFile(0); file && file->fileName[0] != '\0') {
+        const RE::FormID raw = form->GetFormID();
+        const std::uint32_t local = file->IsLight() ? (raw & 0x00000FFFu) : (raw & 0x00FFFFFFu);
+        return { std::string(file->fileName), local != 0 ? local : 1u };
+      }
+      const std::uint32_t fallbackId = form->GetFormID() & 0x00FFFFFFu;
+      return { "Runtime.esp", fallbackId != 0 ? fallbackId : 1u };
+    }
+
+    static void UpsertGuardian(GuardianBindings& list, const GuardianBinding& binding)
+    {
+      if (!binding.effect) {
+        return;
+      }
+      const RE::FormID key = binding.effect->GetFormID();
+      for (auto& existing : list) {
+        if (existing.effect && existing.effect->GetFormID() == key) {
+          existing = binding;
+          return;
+        }
+      }
+      list.push_back(binding);
+    }
+
+    static std::size_t CountActiveGuardians(const GuardianBindings& list) noexcept
+    {
+      std::size_t count = 0;
+      for (const auto& b : list) {
+        if (b.effect && b.attack) {
+          ++count;
+        }
+      }
+      return count;
+    }
+
+    static std::vector<SpellMenu::Entry> BuildSpellCatalog(
+      RE::TESDataHandler*                                    dataHandler,
+      const std::unordered_map<RE::FormID, ResolvedProfile>& profiles,
+      const GuardianBindings&                                guardians)
+    {
+      std::vector<SpellMenu::Entry> spells;
+      if (!dataHandler || profiles.empty()) {
+        return spells;
+      }
+      for (const auto* spell : dataHandler->GetFormArray<RE::SpellItem>()) {
+        if (!spell || spell->IsDeleted()) {
+          continue;
+        }
+        for (const auto* effect : spell->effects) {
+          const auto* projectile = effect && effect->baseEffect ? effect->baseEffect->data.projectileBase : nullptr;
+          if (projectile && profiles.contains(projectile->GetFormID())) {
+            const char* name = spell->GetFullName();
+            spells.push_back({ spell->GetFormID(), projectile->GetFormID(), name ? name : "" });
+          }
+        }
+      }
+      for (const auto& guardian : guardians) {
+        if (!guardian.enhancement || guardian.enhancement->IsDeleted() || !guardian.attack || guardian.attack->IsDeleted()) {
+          continue;
+        }
+        const auto* attackEffect = guardian.attack->GetAVEffect();
+        const auto* projectile = attackEffect ? attackEffect->data.projectileBase : nullptr;
+        if (projectile && profiles.contains(projectile->GetFormID())) {
+          const char* name = guardian.enhancement->GetFullName();
+          spells.push_back({ guardian.enhancement->GetFormID(), projectile->GetFormID(), name ? name : "" });
+        }
+      }
+      SpellMenu::Finalize(spells);
+      return spells;
+    }
+
     static bool ReplaceProfileFile(const std::filesystem::path& file, std::string_view text)
     {
       auto temp = file;

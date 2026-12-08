@@ -1,6 +1,9 @@
 module;
 
 #include "PCH.h"
+#include "Firebird/FirebirdAPI.h"
+#include <atomic>
+#include <mutex>
 
 export module Firebird.ProjectileRuntime;
 import Firebird.Config;
@@ -18,6 +21,26 @@ import Firebird.Targeting;
 
 export namespace Firebird
 {
+  enum class GuidedLaunchStatus : std::uint8_t
+  {
+    Ok = 0,
+    NotReady,
+    InvalidArgument,
+    ProfileNotFound,
+    CapacityReached,
+    LaunchFailed
+  };
+
+  struct GuidedLaunchOptions
+  {
+    RE::Actor*                                   forcedTarget{};
+    std::optional<RE::NiPoint3>                  origin{};
+    std::optional<RE::Projectile::ProjectileRot> angles{};
+    std::optional<float>                         overrideTurnRateDegPerSec{};
+    std::optional<float>                         overrideSpeed{};
+    std::optional<Flight::PlayerFlightMode>      overrideFlightMode{};
+  };
+
   // Game-thread owner of all profile-bound missile instances, deferred FireTrail drops,
   // and deferred projectile kills (e.g. 3s no-target timeout).
   // Never retains raw RE::Projectile*, RE::Actor*, or ResolvedProfile* pointers across frames.
@@ -38,6 +61,7 @@ export namespace Firebird
     {
       for (auto& [_, bird] : birds_) {
         RestoreProjectileRange(bird);
+        EmitBirdEvent(bird, nullptr, FirebirdEventType_Finished, FirebirdFinishReason_SessionReset);
         if (bird.guardianEffect != 0) {
           FinishProjectile(bird.projectileHandle);
         }
@@ -47,10 +71,43 @@ export namespace Firebird
       }
       birds_.clear();
       pendingGuardians_.clear();
+      pendingGuided_.clear();
       pendingDrops_.clear();
       pendingKills_.clear();
       frameProjectiles_.clear();
       reportedPatrolCapacity_ = false;
+    }
+
+    std::uint64_t SubscribeEvents(FirebirdEventCallback callback, void* userData)
+    {
+      if (!callback) {
+        return 0;
+      }
+      std::scoped_lock lock{ eventMutex_ };
+      const std::uint64_t token = ++nextEventToken_;
+      subscribers_.push_back({ token, callback, userData });
+      hasSubscribers_.store(true, std::memory_order_release);
+      return token;
+    }
+
+    bool UnsubscribeEvents(std::uint64_t token)
+    {
+      if (token == 0) {
+        return false;
+      }
+      std::scoped_lock lock{ eventMutex_ };
+      const auto erased = std::erase_if(subscribers_, [token](const EventSubscription& sub) {
+        return sub.token == token;
+      });
+      hasSubscribers_.store(!subscribers_.empty(), std::memory_order_release);
+      return erased > 0;
+    }
+
+    void ClearEventSubscribers()
+    {
+      std::scoped_lock lock{ eventMutex_ };
+      subscribers_.clear();
+      hasSubscribers_.store(false, std::memory_order_release);
     }
 
     void UpdateFrame(float delta, double gameTime, Silhouettes::SilhouettePoolManager& silhouettes,
@@ -58,6 +115,7 @@ export namespace Firebird
     {
       PruneInvalid();
       PrunePendingGuardians();
+      PrunePendingGuided();
       EnforceBirdLimit();
       UpdateFlight(delta);
       ProjectileHooks::PublishModes(CollectProjectileModes(projectileModes_));
@@ -71,23 +129,102 @@ export namespace Firebird
       }
     }
 
+    GuidedLaunchStatus LaunchGuided(
+      RE::Actor&                 caster,
+      RE::SpellItem&             spell,
+      const GuidedLaunchOptions& options,
+      std::uint32_t&             outProjHandle)
+    {
+      outProjHandle = 0;
+      if (!operational_) {
+        return GuidedLaunchStatus::NotReady;
+      }
+      const auto* cell = caster.GetParentCell();
+      if (!cell || !cell->IsAttached() || caster.IsDisabled() || caster.IsDeleted() || caster.IsDead()) {
+        return GuidedLaunchStatus::InvalidArgument;
+      }
+      const auto* effect = spell.GetAVEffect();
+      const auto* base = effect ? effect->data.projectileBase : nullptr;
+      if (!base || base->IsDeleted() || !base->IsMissile()) {
+        return GuidedLaunchStatus::InvalidArgument;
+      }
+      if (!settings_.FindProfile(base->GetFormID())) {
+        return GuidedLaunchStatus::ProfileNotFound;
+      }
+      if (birds_.size() + pendingGuardians_.size() + pendingGuided_.size() >= settings_.Limits().maxActiveBirds) {
+        return GuidedLaunchStatus::CapacityReached;
+      }
+
+      RE::NiPoint3 origin{};
+      if (options.origin) {
+        origin = *options.origin;
+      } else {
+        origin = caster.GetPosition();
+        const float height = caster.GetHeight();
+        origin.z += std::isfinite(height) ? std::clamp(height * 0.75f, 60.0f, 140.0f) : 100.0f;
+      }
+      if (!std::isfinite(origin.x) || !std::isfinite(origin.y) || !std::isfinite(origin.z)) {
+        return GuidedLaunchStatus::InvalidArgument;
+      }
+
+      RE::Projectile::ProjectileRot angles{};
+      if (options.angles) {
+        angles = *options.angles;
+      } else if (options.forcedTarget) {
+        const auto aim = Targeting::ComputeAimPoint(options.forcedTarget);
+        const Flight::Vec3 dir{ aim.x - origin.x, aim.y - origin.y, aim.z - origin.z };
+        if (const auto unit = dir.Normalized()) {
+          const auto euler = Flight::AnglesFromDirection(*unit);
+          angles = { euler.pitch, euler.yaw };
+        } else {
+          angles = { IsOutdoors(caster) ? -0.15f : 0.0f, caster.GetAngle().z };
+        }
+      } else {
+        angles = { IsOutdoors(caster) ? -0.15f : 0.0f, caster.GetAngle().z };
+      }
+      if (!std::isfinite(angles.x) || !std::isfinite(angles.z)) {
+        return GuidedLaunchStatus::InvalidArgument;
+      }
+
+      RE::Projectile::LaunchData launch{ &caster, origin, angles, &spell };
+      RE::ProjectileHandle launched{};
+      RE::Projectile::Launch(&launched, launch);
+      if (!launched) {
+        return GuidedLaunchStatus::LaunchFailed;
+      }
+
+      PendingGuidedLaunch pending{};
+      pending.projectile = launched;
+      pending.caster = caster.GetHandle();
+      if (options.forcedTarget) {
+        pending.forcedTarget = options.forcedTarget->GetHandle();
+      }
+      pending.overrideTurnRateDegPerSec = options.overrideTurnRateDegPerSec;
+      pending.overrideSpeed = options.overrideSpeed;
+      pending.overrideFlightMode = options.overrideFlightMode;
+      pendingGuided_.push_back(pending);
+
+      outProjHandle = launched.native_handle();
+      return GuidedLaunchStatus::Ok;
+    }
+
     void LaunchGuardian(RE::Actor& caster, const GuardianBinding& binding)
     {
-      if (!operational_ || !binding.effect || !binding.attack || !binding.projectile ||
+      if (!operational_ || !binding.effect || !binding.attack ||
           !GuardianEffectIsActive(&caster, binding.effect->GetFormID())) {
         return;
       }
 
       const auto* effect = binding.attack->GetAVEffect();
-      const auto* base = effect ? effect->data.projectileBase : nullptr;
+      auto* base = effect ? effect->data.projectileBase : nullptr;
       const auto* profile = base ? settings_.FindProfile(base->GetFormID()) : nullptr;
       if (!profile || !Targeting::CasterMatchesFilter(&caster, profile->config.casterFilter)) {
         return;
       }
 
       const auto slots = MeasureBirdSlots();
-      if (!slots.HasRoom(settings_.BirdLimit(), birds_.size(), settings_.Limits().maxActiveBirds,
-            pendingGuardians_.size())) {
+      const auto limit = settings_.BirdLimitFor(binding.quotaGlobal);
+      if (!slots.HasRoom(limit, birds_.size(), settings_.Limits().maxActiveBirds, pendingGuardians_.size())) {
         return;
       }
 
@@ -100,11 +237,17 @@ export namespace Firebird
       }
       const RE::Projectile::ProjectileRot angle{ IsOutdoors(caster) ? -0.15f : 0.0f, yaw };
       RE::Projectile::LaunchData launch{ &caster, origin, angle, binding.attack };
-      launch.projectileBase = binding.projectile;
+      launch.projectileBase = binding.projectile ? binding.projectile : base;
       RE::ProjectileHandle launched;
       RE::Projectile::Launch(&launched, launch);
       if (launched) {
-        pendingGuardians_.push_back({ launched, caster.GetHandle(), binding.effect->GetFormID(), base->GetFormID() });
+        pendingGuardians_.push_back({
+          launched,
+          caster.GetHandle(),
+          binding.effect->GetFormID(),
+          base->GetFormID(),
+          binding.enemyRadius
+        });
       }
     }
 
@@ -159,9 +302,9 @@ export namespace Firebird
 
   private:
     void StepProjectile(
-      RE::Projectile*                projectile,
-      RE::ObjectRefHandle            handle,
-      float                          delta,
+      RE::Projectile*                 projectile,
+      RE::ObjectRefHandle             handle,
+      float                           delta,
       std::optional<RE::ActorHandle>& playerCombatTarget)
     {
       const auto key = handle.native_handle();
@@ -175,11 +318,17 @@ export namespace Firebird
 
       auto& bird = it->second;
       const auto* profile = settings_.FindProfile(bird.projectileBaseId);
-      if (!profile || IsProjectileFinished(runtime)) {
+      const bool projFinished = IsProjectileFinished(runtime);
+      if (!profile || projFinished) {
         bird.extendedRange.Restore(runtime.range);
         if (!profile && bird.guardianEffect != 0) {
           pendingKills_.push_back(bird.projectileHandle);
         }
+        EmitBirdEvent(
+          bird,
+          projectile,
+          FirebirdEventType_Finished,
+          projFinished ? FirebirdFinishReason_ImpactOrDestroyed : FirebirdFinishReason_Stopped);
         birds_.erase(it);
         return;
       }
@@ -191,19 +340,22 @@ export namespace Firebird
       }
 
       const auto& flightCfg = profile->config.flight;
+      const auto effectiveFlightMode = bird.overrideFlightMode.value_or(flightCfg.playerFlightMode);
       const auto shooterRef = bird.shooterHandle.get();
       auto* caster = shooterRef ? shooterRef->As<RE::Actor>() : nullptr;
       if (guardian && (!GuardianEffectIsActive(caster, bird.guardianEffect) ||
                        !Targeting::SharesLoadedArea(*projectile, *caster))) {
         bird.extendedRange.Restore(runtime.range);
+        EmitBirdEvent(bird, projectile, FirebirdEventType_Finished, FirebirdFinishReason_GuardianEnded);
         pendingKills_.push_back(bird.projectileHandle);
         birds_.erase(it);
         return;
       }
 
-      const bool wantsBirdSlot = guardian || IsPlayerPatrol(caster, flightCfg.playerFlightMode);
+      const bool wantsBirdSlot = guardian || IsPlayerPatrol(caster, effectiveFlightMode);
       if (wantsBirdSlot && !bird.hasBirdSlot && !MakeRoomForPlayerPatrol(true)) {
         bird.extendedRange.Restore(runtime.range);
+        EmitBirdEvent(bird, projectile, FirebirdEventType_Finished, FirebirdFinishReason_RetiredByQuota);
         pendingKills_.push_back(bird.projectileHandle);
         birds_.erase(it);
         return;
@@ -212,7 +364,7 @@ export namespace Firebird
 
       const auto playerFlight = guardian
         ? Flight::PlayerFlightBehavior{ .keepFlying = true }
-        : GetPlayerFlightBehavior(*projectile, caster, flightCfg.playerFlightMode);
+        : GetPlayerFlightBehavior(*projectile, caster, effectiveFlightMode);
       if (playerFlight.keepFlying) {
         bird.extendedRange.Maintain(runtime.range, runtime.distanceMoved);
       } else {
@@ -252,6 +404,8 @@ export namespace Firebird
           bird.controller.EngageHomingEarly();
         }
       }
+
+      NotifyTargetChangeIfNeeded(bird, projectile);
 
       const bool hasLockedTarget = aimPoint.has_value();
       const std::optional<float> trueTargetDist =
@@ -298,6 +452,13 @@ export namespace Firebird
       }
 
       Flight::FlightParams stepFlightCfg = flightCfg;
+      stepFlightCfg.playerFlightMode = effectiveFlightMode;
+      if (bird.overrideTurnRateDegPerSec) {
+        stepFlightCfg.turnRateDegPerSec = *bird.overrideTurnRateDegPerSec;
+      }
+      if (bird.overrideSpeed) {
+        stepFlightCfg.accelerateToSpeed = *bird.overrideSpeed;
+      }
       if (guardian && patrolling) {
         stepFlightCfg.accelerateToSpeed = Guardian::kWaitingSpeed;
       }
@@ -326,6 +487,7 @@ export namespace Firebird
             step.finishReason == Flight::FinishReason::Expired) {
           pendingKills_.push_back(bird.projectileHandle);
         }
+        EmitBirdEvent(bird, projectile, FirebirdEventType_Finished, MapFinishReason(step.finishReason));
 #ifdef FIREBIRD_DIAGNOSTICS
         logger::debug(
           "Firebird: bird handle={:08X} finished (reason={}, elapsed={:.2f}s, noTarget={:.2f}s)",
@@ -468,6 +630,7 @@ export namespace Firebird
         const float speed = vel.Length();
         const Flight::Vec3 birdDir =
           vel.Normalized().value_or(Flight::DirectionFromAngles(bird.lastYaw, bird.lastPitch));
+        const float turnRate = bird.overrideTurnRateDegPerSec.value_or(profile->config.flight.turnRateDegPerSec);
 
         // During Launch, run ground-skim protection only (never enemy homing) so downward casts level out above terrain.
         if (phase == Flight::FlightPhase::Launch) {
@@ -502,7 +665,7 @@ export namespace Firebird
           const bool highPatrol = bird.patrolPoint && shooter && IsOutdoors(*shooter);
           const auto nav = bird.patrolPoint
             ? ObstacleAvoidance::UpdateBirdNavigation(
-                proj, shooter, nullptr, birdPos, birdDir, speed, profile->config.flight.turnRateDegPerSec,
+                proj, shooter, nullptr, birdPos, birdDir, speed, turnRate,
                 *bird.patrolPoint, *bird.patrolPoint, avoidCfg, bird.navState, delta,
                 false, highPatrol ? nullptr : &bird.groundSkimLatched)
             : ObstacleAvoidance::UpdateGroundClearanceOnly(
@@ -533,7 +696,7 @@ export namespace Firebird
           birdPos,
           birdDir,
           speed,
-          profile->config.flight.turnRateDegPerSec,
+          turnRate,
           targetFeetPos,
           rawAim,
           avoidCfg,
@@ -667,17 +830,16 @@ export namespace Firebird
 
     void PruneInvalid()
     {
-      std::erase_if(birds_, [](const auto& item) {
-        const auto ref = item.second.projectileHandle.get();
-        if (!ref) {
-          return true;
+      for (auto it = birds_.begin(); it != birds_.end(); ) {
+        const auto ref = it->second.projectileHandle.get();
+        auto* proj = ref ? ref->AsProjectile() : nullptr;
+        if (!proj || IsProjectileFinished(proj->GetProjectileRuntimeData())) {
+          EmitBirdEvent(it->second, proj, FirebirdEventType_Finished, FirebirdFinishReason_ImpactOrDestroyed);
+          it = birds_.erase(it);
+        } else {
+          ++it;
         }
-        auto* proj = ref->AsProjectile();
-        if (!proj) {
-          return true;
-        }
-        return IsProjectileFinished(proj->GetProjectileRuntimeData());
-      });
+      }
     }
 
     [[nodiscard]] std::size_t ActiveCount() const noexcept
@@ -696,6 +858,13 @@ export namespace Firebird
     static constexpr float       kFireTrailLaunchClearance = 32.0f;
     static constexpr std::size_t kMaxPendingDrops = 64;
 
+    struct EventSubscription
+    {
+      std::uint64_t         token{};
+      FirebirdEventCallback callback{};
+      void*                 userData{};
+    };
+
     struct PendingFireDrop
     {
       RE::ObjectRefHandle projectileHandle{};
@@ -711,36 +880,128 @@ export namespace Firebird
       RE::ActorHandle      caster{};
       RE::FormID           effect{};
       RE::FormID           profile{};
+      float                enemyRadius{ Guardian::kEnemyRadius };
+    };
+
+    struct PendingGuidedLaunch
+    {
+      RE::ProjectileHandle                    projectile{};
+      RE::ActorHandle                         caster{};
+      RE::ActorHandle                         forcedTarget{};
+      std::optional<float>                    overrideTurnRateDegPerSec{};
+      std::optional<float>                    overrideSpeed{};
+      std::optional<Flight::PlayerFlightMode> overrideFlightMode{};
     };
 
     struct ActiveBird
     {
-      RE::ObjectRefHandle         projectileHandle{};
-      RE::ObjectRefHandle         shooterHandle{};
-      RE::ActorHandle             targetHandle{};
-      RE::FormID                  projectileFormId{};
-      RE::FormID                  projectileBaseId{};
-      RE::FormID                  navTargetFormId{};
-      RE::FormID                  guardianEffect{};
-      Flight::FlightController    controller{};
-      Flight::ExtendedFlightRange extendedRange{};
-      ProjectileAnimator          animator{};
-      Flight::FireTrailTracker    fireTrail{};
-      Coverage::GhostCadence      ghostCadence{};
-      Navigation::AvoidanceState  navState{};
-      std::optional<Flight::Vec3> steeringDir{};
-      std::optional<Flight::Vec3> patrolPoint{};
-      float                       targetRescanCooldown{};
-      float                       lastPitch{};
-      float                       lastYaw{};
-      float                       lastYawRate{};
-      bool                        avoidingObstacle{ false };
-      bool                        urgentGroundPullUp{ false };
-      bool                        groundSkimLatched{ false };
-      bool                        skyCast{ false };
-      bool                        huntingForPlayer{ false };
-      bool                        hasBirdSlot{ false };
+      RE::ObjectRefHandle                     projectileHandle{};
+      RE::ObjectRefHandle                     shooterHandle{};
+      RE::ActorHandle                         targetHandle{};
+      RE::FormID                              projectileFormId{};
+      RE::FormID                              projectileBaseId{};
+      RE::FormID                              navTargetFormId{};
+      RE::FormID                              guardianEffect{};
+      RE::FormID                              lastNotifiedTargetId{};
+      float                                   guardianEnemyRadius{ Guardian::kEnemyRadius };
+      std::optional<float>                    overrideTurnRateDegPerSec{};
+      std::optional<float>                    overrideSpeed{};
+      std::optional<Flight::PlayerFlightMode> overrideFlightMode{};
+      Flight::FlightController                controller{};
+      Flight::ExtendedFlightRange             extendedRange{};
+      ProjectileAnimator                      animator{};
+      Flight::FireTrailTracker                fireTrail{};
+      Coverage::GhostCadence                  ghostCadence{};
+      Navigation::AvoidanceState              navState{};
+      std::optional<Flight::Vec3>             steeringDir{};
+      std::optional<Flight::Vec3>             patrolPoint{};
+      float                                   targetRescanCooldown{};
+      float                                   lastPitch{};
+      float                                   lastYaw{};
+      float                                   lastYawRate{};
+      bool                                    avoidingObstacle{ false };
+      bool                                    urgentGroundPullUp{ false };
+      bool                                    groundSkimLatched{ false };
+      bool                                    skyCast{ false };
+      bool                                    huntingForPlayer{ false };
+      bool                                    hasBirdSlot{ false };
     };
+
+    static FirebirdFinishReason MapFinishReason(Flight::FinishReason reason) noexcept
+    {
+      switch (reason) {
+        case Flight::FinishReason::Expired:
+          return FirebirdFinishReason_Expired;
+        case Flight::FinishReason::NoTargetTimeout:
+          return FirebirdFinishReason_NoTargetTimeout;
+        case Flight::FinishReason::Stopped:
+          return FirebirdFinishReason_Stopped;
+        default:
+          return FirebirdFinishReason_None;
+      }
+    }
+
+    void EmitBirdEvent(
+      const ActiveBird&    bird,
+      const RE::Projectile* projectile,
+      FirebirdEventType    type,
+      FirebirdFinishReason finishReason) const
+    {
+      if (!hasSubscribers_.load(std::memory_order_acquire)) {
+        return;
+      }
+
+      std::vector<EventSubscription> subs;
+      {
+        std::scoped_lock lock{ eventMutex_ };
+        subs = subscribers_;
+      }
+      if (subs.empty()) {
+        return;
+      }
+
+      FirebirdProjectileEvent evt{};
+      evt.structSize = sizeof(FirebirdProjectileEvent);
+      evt.type = static_cast<std::uint32_t>(type);
+      evt.finishReason = static_cast<std::uint32_t>(finishReason);
+      evt.projectileRefHandle = bird.projectileHandle.native_handle();
+      evt.projectileFormId = bird.projectileFormId;
+      evt.projectileBaseId = bird.projectileBaseId;
+      if (const auto shooter = bird.shooterHandle.get()) {
+        evt.casterFormId = shooter->GetFormID();
+      }
+      if (const auto target = bird.targetHandle.get()) {
+        evt.targetFormId = target->GetFormID();
+      }
+      if (projectile) {
+        const auto pos = projectile->GetPosition();
+        evt.posX = pos.x;
+        evt.posY = pos.y;
+        evt.posZ = pos.z;
+      }
+      evt.elapsedSec = bird.controller.Elapsed();
+
+      for (const auto& sub : subs) {
+        if (sub.callback) {
+          sub.callback(&evt, sub.userData);
+        }
+      }
+    }
+
+    void NotifyTargetChangeIfNeeded(ActiveBird& bird, const RE::Projectile* projectile)
+    {
+      if (!hasSubscribers_.load(std::memory_order_acquire)) {
+        return;
+      }
+      RE::FormID currentTargetId = 0;
+      if (const auto target = bird.targetHandle.get()) {
+        currentTargetId = target->GetFormID();
+      }
+      if (currentTargetId != bird.lastNotifiedTargetId) {
+        bird.lastNotifiedTargetId = currentTargetId;
+        EmitBirdEvent(bird, projectile, FirebirdEventType_TargetChanged, FirebirdFinishReason_None);
+      }
+    }
 
     static bool IsProjectileFinished(const RE::Projectile::PROJECTILE_RUNTIME_DATA& runtime) noexcept
     {
@@ -804,6 +1065,14 @@ export namespace Firebird
       });
     }
 
+    void PrunePendingGuided()
+    {
+      std::erase_if(pendingGuided_, [](const PendingGuidedLaunch& pending) {
+        const auto projectile = pending.projectile.get();
+        return !projectile || IsProjectileFinished(projectile->GetProjectileRuntimeData());
+      });
+    }
+
     [[nodiscard]] Flight::BirdSlots MeasureBirdSlots() const
     {
       Flight::BirdSlots slots;
@@ -818,7 +1087,16 @@ export namespace Firebird
     void RetireBird(std::uint32_t key)
     {
       const auto bird = birds_.find(key);
+      if (bird == birds_.end()) {
+        return;
+      }
       RestoreProjectileRange(bird->second);
+      const auto ref = bird->second.projectileHandle.get();
+      EmitBirdEvent(
+        bird->second,
+        ref ? ref->AsProjectile() : nullptr,
+        FirebirdEventType_Finished,
+        FirebirdFinishReason_RetiredByQuota);
       pendingKills_.push_back(bird->second.projectileHandle);
       birds_.erase(bird);
     }
@@ -867,8 +1145,8 @@ export namespace Firebird
     }
 
     static Flight::PlayerFlightBehavior GetPlayerFlightBehavior(
-      const RE::Projectile& projectile,
-      const RE::Actor*      caster,
+      const RE::Projectile&    projectile,
+      const RE::Actor*         caster,
       Flight::PlayerFlightMode mode)
     {
       if (mode == Flight::PlayerFlightMode::Timed || !caster || !caster->IsPlayerRef() ||
@@ -972,17 +1250,24 @@ export namespace Firebird
     }
 
     void TryTrack(
-      RE::Projectile*                projectile,
-      RE::ObjectRefHandle            handle,
+      RE::Projectile*                 projectile,
+      RE::ObjectRefHandle             handle,
       std::optional<RE::ActorHandle>& playerCombatTarget)
     {
       const auto* base = projectile->GetProjectileBase();
       if (!base) {
         return;
       }
-      const bool guardian = std::ranges::any_of(settings_.Guardians(), [base](const GuardianBinding& binding) {
-        return binding.projectile == base;
+
+      auto pending = std::ranges::find(pendingGuardians_, handle.native_handle(), [](const PendingGuardian& item) {
+        return item.projectile.native_handle();
       });
+      const bool hasGuardianReservation = pending != pendingGuardians_.end();
+      const bool dedicatedGuardianProj = std::ranges::any_of(settings_.Guardians(), [base](const GuardianBinding& binding) {
+        return binding.projectile != nullptr && binding.projectile == base;
+      });
+      const bool guardian = hasGuardianReservation || dedicatedGuardianProj;
+
       const auto* profile = guardian ? nullptr : settings_.FindProfile(base->GetFormID());
       if (!profile && !guardian) {
         return;
@@ -992,34 +1277,57 @@ export namespace Firebird
         return;
       }
 
-      auto pending = pendingGuardians_.end();
       auto profileId = base->GetFormID();
       if (guardian) {
-        pending = std::ranges::find(pendingGuardians_, handle.native_handle(), [](const PendingGuardian& item) {
-          return item.projectile.native_handle();
-        });
-        // A guardian restored by the engine has no reservation in this session.
-        if (pending == pendingGuardians_.end()) {
+        // A dedicated guardian projectile restored by the engine has no reservation in this session.
+        if (!hasGuardianReservation) {
           pendingKills_.push_back(handle);
           return;
         }
         profileId = pending->profile;
         profile = settings_.FindProfile(profileId);
       }
-      const auto shooter = guardian ? RE::ObjectRefHandle{ pending->caster } : runtime.shooter;
+
+      auto guidedIt = std::ranges::find(pendingGuided_, handle.native_handle(), [](const PendingGuidedLaunch& item) {
+        return item.projectile.native_handle();
+      });
+      const bool hasGuidedLaunch = !guardian && guidedIt != pendingGuided_.end();
+
+      const auto shooter = guardian
+        ? RE::ObjectRefHandle{ pending->caster }
+        : (hasGuidedLaunch ? RE::ObjectRefHandle{ guidedIt->caster } : runtime.shooter);
       const auto shooterRef = shooter.get();
       auto* caster = shooterRef ? shooterRef->As<RE::Actor>() : nullptr;
-      if (!profile || !Targeting::CasterMatchesFilter(caster, profile->config.casterFilter)) {
+      if (!profile || (!hasGuidedLaunch && !Targeting::CasterMatchesFilter(caster, profile->config.casterFilter))) {
         if (guardian) {
           pendingKills_.push_back(handle);
           pendingGuardians_.erase(pending);
         }
+        if (hasGuidedLaunch) {
+          pendingGuided_.erase(guidedIt);
+        }
         return;
       }
 
-      const bool wantsPatrolSlot = !guardian && IsPlayerPatrol(caster, profile->config.flight.playerFlightMode);
+      Flight::FlightParams initParams = profile->config.flight;
+      if (hasGuidedLaunch) {
+        if (guidedIt->overrideTurnRateDegPerSec) {
+          initParams.turnRateDegPerSec = *guidedIt->overrideTurnRateDegPerSec;
+        }
+        if (guidedIt->overrideSpeed) {
+          initParams.accelerateToSpeed = *guidedIt->overrideSpeed;
+        }
+        if (guidedIt->overrideFlightMode) {
+          initParams.playerFlightMode = *guidedIt->overrideFlightMode;
+        }
+      }
+
+      const bool wantsPatrolSlot = !guardian && IsPlayerPatrol(caster, initParams.playerFlightMode);
       if (!guardian && !wantsPatrolSlot &&
           birds_.size() + pendingGuardians_.size() >= settings_.Limits().maxActiveBirds) {
+        if (hasGuidedLaunch) {
+          pendingGuided_.erase(guidedIt);
+        }
         return;
       }
 
@@ -1029,6 +1337,12 @@ export namespace Firebird
       bird.projectileFormId = projectile->GetFormID();
       bird.projectileBaseId = profileId;
       bird.guardianEffect = guardian ? pending->effect : 0;
+      bird.guardianEnemyRadius = guardian ? pending->enemyRadius : Guardian::kEnemyRadius;
+      if (hasGuidedLaunch) {
+        bird.overrideTurnRateDegPerSec = guidedIt->overrideTurnRateDegPerSec;
+        bird.overrideSpeed = guidedIt->overrideSpeed;
+        bird.overrideFlightMode = guidedIt->overrideFlightMode;
+      }
 
       const auto pos = projectile->GetPosition();
       const Flight::Vec3 spawnPos{ pos.x, pos.y, pos.z };
@@ -1042,10 +1356,11 @@ export namespace Firebird
         initialVel.Normalized().value_or(Flight::DirectionFromAngles(projectile->data.angle.z, projectile->data.angle.x));
       bird.skyCast = Navigation::IsSkywardCast(launchFwd);
 
-      Flight::FlightParams initParams = profile->config.flight;
       bird.huntingForPlayer = !guardian &&
         GetPlayerFlightBehavior(*projectile, caster, initParams.playerFlightMode).huntHostiles;
-      if (guardian) {
+      if (hasGuidedLaunch && guidedIt->forcedTarget) {
+        bird.targetHandle = guidedIt->forcedTarget;
+      } else if (guardian) {
         initParams.launchDelay = 0.0f;
         initParams.launchPitchOffsetDeg = 0.0f;
       } else if (bird.huntingForPlayer) {
@@ -1058,16 +1373,25 @@ export namespace Firebird
       if (bird.targetHandle) {
         initParams.launchDelay = 0.0f;
         initParams.launchPitchOffsetDeg = 0.0f;
+        if (const auto target = bird.targetHandle.get()) {
+          bird.lastNotifiedTargetId = target->GetFormID();
+        }
       }
 
       const auto initialMotion = guardian && initialVel.Length() > Guardian::kWaitingSpeed
         ? launchFwd * Guardian::kWaitingSpeed : initialVel;
       const auto init = bird.controller.Initialize(initialMotion, initParams);
       if (init.Finished()) {
+        if (hasGuidedLaunch) {
+          pendingGuided_.erase(guidedIt);
+        }
         return;
       }
       if (wantsPatrolSlot && !MakeRoomForPlayerPatrol()) {
         pendingKills_.push_back(handle);
+        if (hasGuidedLaunch) {
+          pendingGuided_.erase(guidedIt);
+        }
         return;
       }
       bird.hasBirdSlot = guardian || wantsPatrolSlot;
@@ -1082,10 +1406,14 @@ export namespace Firebird
       ApplyMotion(projectile, init.velocity, init.direction, init.angles);
 
       [[maybe_unused]] const bool isSkyCast = bird.skyCast;
-      birds_.emplace(handle.native_handle(), std::move(bird));
+      const auto [insertedIt, _] = birds_.emplace(handle.native_handle(), std::move(bird));
       if (guardian) {
         pendingGuardians_.erase(pending);
       }
+      if (hasGuidedLaunch) {
+        pendingGuided_.erase(guidedIt);
+      }
+      EmitBirdEvent(insertedIt->second, projectile, FirebirdEventType_Tracked, FirebirdFinishReason_None);
 #ifdef FIREBIRD_DIAGNOSTICS
       logger::debug(
         "Firebird: tracking projectile {:08X} (base {:08X}, active={}/{}, immediateHoming={}, skyCast={})",
@@ -1099,10 +1427,10 @@ export namespace Firebird
     }
 
     std::optional<Flight::Vec3> ResolveOrAcquireAimPoint(
-      RE::Projectile*                projectile,
-      RE::Actor*                     caster,
-      ActiveBird&                    bird,
-      const ResolvedProfile&         profile,
+      RE::Projectile*                 projectile,
+      RE::Actor*                      caster,
+      ActiveBird&                     bird,
+      const ResolvedProfile&          profile,
       std::optional<RE::ActorHandle>& playerCombatTarget)
     {
       const auto origin = projectile->GetPosition();
@@ -1129,7 +1457,7 @@ export namespace Firebird
 
       bird.targetRescanCooldown = kTargetRescanIntervalSeconds;
       if (bird.guardianEffect != 0) {
-        bird.targetHandle = Targeting::FindNearestHostile(*caster, Guardian::kEnemyRadius);
+        bird.targetHandle = Targeting::FindNearestHostile(*caster, bird.guardianEnemyRadius);
       } else if (bird.huntingForPlayer) {
         bird.targetHandle = GetPlayerCombatTarget(*caster, playerCombatTarget);
       } else {
@@ -1155,10 +1483,15 @@ export namespace Firebird
     const SettingsStore&                          settings_;
     std::unordered_map<std::uint32_t, ActiveBird> birds_;
     std::vector<PendingGuardian>                  pendingGuardians_;
+    std::vector<PendingGuidedLaunch>              pendingGuided_;
     std::vector<PendingFireDrop>                  pendingDrops_;
     std::vector<RE::ObjectRefHandle>              pendingKills_;
     std::vector<RE::ProjectileHandle>             frameProjectiles_;
     std::array<Flight::ProjectileMode, Flight::kMaxActiveBirds> projectileModes_{};
+    mutable std::mutex                            eventMutex_;
+    std::vector<EventSubscription>                subscribers_;
+    std::uint64_t                                 nextEventToken_{ 0 };
+    std::atomic<bool>                             hasSubscribers_{ false };
     bool                                          operational_{ false };
     bool                                          reportedPatrolCapacity_{ false };
   };
