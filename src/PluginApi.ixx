@@ -14,10 +14,8 @@ import Firebird.Settings;
 import Firebird.SpellEditor;
 import Firebird.SpellPatch;
 
-export namespace Firebird::PluginApi
+namespace Firebird::PluginApi::detail
 {
-  namespace detail
-  {
     struct Host
     {
       SettingsStore*        settings{};
@@ -28,9 +26,9 @@ export namespace Firebird::PluginApi
       std::atomic<bool>     ready{ false };
     };
 
-    inline Host g_host{};
+    Host g_host{};
 
-    inline void WriteError(char* buf, std::size_t bufSize, std::string_view message) noexcept
+    void WriteError(char* buf, std::size_t bufSize, std::string_view message) noexcept
     {
       if (!buf || bufSize == 0) {
         return;
@@ -42,7 +40,7 @@ export namespace Firebird::PluginApi
       buf[n] = '\0';
     }
 
-    inline FirebirdResult CheckMainThreadAndReady(char* errBuf = nullptr, std::size_t errBufSize = 0) noexcept
+    FirebirdResult CheckMainThreadAndReady(char* errBuf = nullptr, std::size_t errBufSize = 0) noexcept
     {
       if (!g_host.ready.load(std::memory_order_acquire) || !g_host.settings || !g_host.spellEditor || !g_host.projectiles) {
         WriteError(errBuf, errBufSize, "Firebird is not ready yet (wait for kDataLoaded)");
@@ -56,7 +54,7 @@ export namespace Firebird::PluginApi
       return FirebirdResult_Ok;
     }
 
-    inline FirebirdResult MapEditorStatus(const SpellEditor::Result& res, char* errBuf = nullptr, std::size_t errBufSize = 0) noexcept
+    FirebirdResult MapEditorStatus(const SpellEditor::Result& res, char* errBuf = nullptr, std::size_t errBufSize = 0) noexcept
     {
       if (res.Ok()) {
         return FirebirdResult_Ok;
@@ -74,7 +72,7 @@ export namespace Firebird::PluginApi
       }
     }
 
-    inline FirebirdResult RegisterProfileJson(
+    FirebirdResult RegisterProfileJson(
       std::uint32_t projFormId, const char* profileJsonUtf8, char* errBuf, std::size_t errBufSize)
     {
       if (const auto r = CheckMainThreadAndReady(errBuf, errBufSize); r != FirebirdResult_Ok) {
@@ -92,7 +90,7 @@ export namespace Firebird::PluginApi
       return FirebirdResult_Ok;
     }
 
-    inline FirebirdResult PatchProfileJson(
+    FirebirdResult PatchProfileJson(
       std::uint32_t projFormId, const char* patchJsonUtf8, char* errBuf, std::size_t errBufSize)
     {
       if (const auto r = CheckMainThreadAndReady(errBuf, errBufSize); r != FirebirdResult_Ok) {
@@ -110,7 +108,7 @@ export namespace Firebird::PluginApi
       return FirebirdResult_Ok;
     }
 
-    inline FirebirdResult UnregisterProfile(std::uint32_t projFormId)
+    FirebirdResult UnregisterProfile(std::uint32_t projFormId)
     {
       if (const auto r = CheckMainThreadAndReady(); r != FirebirdResult_Ok) {
         return r;
@@ -121,7 +119,7 @@ export namespace Firebird::PluginApi
       return g_host.settings->UnregisterRuntimeProfile(projFormId) ? FirebirdResult_Ok : FirebirdResult_NotFound;
     }
 
-    inline std::int32_t HasProfile(std::uint32_t projFormId)
+    std::int32_t HasProfile(std::uint32_t projFormId)
     {
       if (!g_host.ready.load(std::memory_order_acquire) || !g_host.settings || projFormId == 0) {
         return 0;
@@ -129,7 +127,7 @@ export namespace Firebird::PluginApi
       return g_host.settings->HasProfile(projFormId) ? 1 : 0;
     }
 
-    inline FirebirdResult ExportProfileJson(
+    FirebirdResult ExportProfileJson(
       std::uint32_t projFormId, char* outBuf, std::size_t outBufSize, std::size_t* outWritten)
     {
       if (!g_host.ready.load(std::memory_order_acquire) || !g_host.settings) {
@@ -154,7 +152,7 @@ export namespace Firebird::PluginApi
       return FirebirdResult_Ok;
     }
 
-    inline FirebirdResult RegisterGuardian(const FirebirdGuardianDesc* desc)
+    FirebirdResult RegisterGuardian(const FirebirdGuardianDesc* desc)
     {
       if (const auto r = CheckMainThreadAndReady(); r != FirebirdResult_Ok) {
         return r;
@@ -177,7 +175,7 @@ export namespace Firebird::PluginApi
       return FirebirdResult_Ok;
     }
 
-    inline FirebirdResult UnregisterGuardian(std::uint32_t enhancementEffectId)
+    FirebirdResult UnregisterGuardian(std::uint32_t enhancementEffectId)
     {
       if (const auto r = CheckMainThreadAndReady(); r != FirebirdResult_Ok) {
         return r;
@@ -190,7 +188,7 @@ export namespace Firebird::PluginApi
         : FirebirdResult_NotFound;
     }
 
-    inline FirebirdResult ApplyPatchJson(const char* patchJsonUtf8, char* errBuf, std::size_t errBufSize)
+    FirebirdResult ApplyPatchJson(const char* patchJsonUtf8, char* errBuf, std::size_t errBufSize)
     {
       if (const auto r = CheckMainThreadAndReady(errBuf, errBufSize); r != FirebirdResult_Ok) {
         return r;
@@ -206,7 +204,7 @@ export namespace Firebird::PluginApi
       return MapEditorStatus(res, errBuf, errBufSize);
     }
 
-    inline FirebirdResult EditSpell(const FirebirdSpellEdit* edit)
+    FirebirdResult EditSpell(const FirebirdSpellEdit* edit)
     {
       if (const auto r = CheckMainThreadAndReady(); r != FirebirdResult_Ok) {
         return r;
@@ -226,7 +224,7 @@ export namespace Firebird::PluginApi
       return MapEditorStatus(g_host.spellEditor->ApplySpellEdit(patch));
     }
 
-    inline FirebirdResult SetSpellEffect(
+    FirebirdResult SetSpellEffect(
       std::uint32_t spellFormId, std::uint32_t effectIndex, const FirebirdEffectValues* values)
     {
       if (const auto r = CheckMainThreadAndReady(); r != FirebirdResult_Ok) {
@@ -246,7 +244,7 @@ export namespace Firebird::PluginApi
       return MapEditorStatus(g_host.spellEditor->SetSpellEffect(spellFormId, effectIndex, mag, area, dur, cost));
     }
 
-    inline FirebirdResult AddSpellEffect(
+    FirebirdResult AddSpellEffect(
       std::uint32_t               spellFormId,
       std::uint32_t               mgefFormId,
       const FirebirdEffectValues* values,
@@ -269,7 +267,7 @@ export namespace Firebird::PluginApi
       return MapEditorStatus(res);
     }
 
-    inline FirebirdResult RemoveSpellEffect(std::uint32_t spellFormId, std::uint32_t effectIndex)
+    FirebirdResult RemoveSpellEffect(std::uint32_t spellFormId, std::uint32_t effectIndex)
     {
       if (const auto r = CheckMainThreadAndReady(); r != FirebirdResult_Ok) {
         return r;
@@ -284,7 +282,7 @@ export namespace Firebird::PluginApi
       return MapEditorStatus(res);
     }
 
-    inline FirebirdResult EditMagicEffect(const FirebirdMgefEdit* edit)
+    FirebirdResult EditMagicEffect(const FirebirdMgefEdit* edit)
     {
       if (const auto r = CheckMainThreadAndReady(); r != FirebirdResult_Ok) {
         return r;
@@ -308,7 +306,7 @@ export namespace Firebird::PluginApi
       return MapEditorStatus(res);
     }
 
-    inline FirebirdResult EditProjectileData(const FirebirdProjDataEdit* edit)
+    FirebirdResult EditProjectileData(const FirebirdProjDataEdit* edit)
     {
       if (const auto r = CheckMainThreadAndReady(); r != FirebirdResult_Ok) {
         return r;
@@ -328,7 +326,7 @@ export namespace Firebird::PluginApi
       return MapEditorStatus(g_host.spellEditor->ApplyProjectileDataEdit(patch));
     }
 
-    inline FirebirdResult EditExplosionData(const FirebirdExplDataEdit* edit)
+    FirebirdResult EditExplosionData(const FirebirdExplDataEdit* edit)
     {
       if (const auto r = CheckMainThreadAndReady(); r != FirebirdResult_Ok) {
         return r;
@@ -345,7 +343,7 @@ export namespace Firebird::PluginApi
       return MapEditorStatus(g_host.spellEditor->ApplyExplosionDataEdit(patch));
     }
 
-    inline FirebirdResult ResetSpell(std::uint32_t spellFormId)
+    FirebirdResult ResetSpell(std::uint32_t spellFormId)
     {
       if (const auto r = CheckMainThreadAndReady(); r != FirebirdResult_Ok) {
         return r;
@@ -360,7 +358,7 @@ export namespace Firebird::PluginApi
       return FirebirdResult_Ok;
     }
 
-    inline FirebirdResult ResetAllEdits()
+    FirebirdResult ResetAllEdits()
     {
       if (const auto r = CheckMainThreadAndReady(); r != FirebirdResult_Ok) {
         return r;
@@ -370,7 +368,7 @@ export namespace Firebird::PluginApi
       return FirebirdResult_Ok;
     }
 
-    inline FirebirdResult LaunchGuidedSpell(const FirebirdLaunchRequest* req, std::uint32_t* outProjRefHandle)
+    FirebirdResult LaunchGuidedSpell(const FirebirdLaunchRequest* req, std::uint32_t* outProjRefHandle)
     {
       if (const auto r = CheckMainThreadAndReady(); r != FirebirdResult_Ok) {
         return r;
@@ -447,7 +445,7 @@ export namespace Firebird::PluginApi
       }
     }
 
-    inline std::uint64_t SubscribeEvents(FirebirdEventCallback callback, void* userData)
+    std::uint64_t SubscribeEvents(FirebirdEventCallback callback, void* userData)
     {
       if (!g_host.projectiles || !callback) {
         return 0;
@@ -455,7 +453,7 @@ export namespace Firebird::PluginApi
       return g_host.projectiles->SubscribeEvents(callback, userData);
     }
 
-    inline FirebirdResult UnsubscribeEvents(std::uint64_t token)
+    FirebirdResult UnsubscribeEvents(std::uint64_t token)
     {
       if (!g_host.projectiles) {
         return FirebirdResult_NotReady;
@@ -463,7 +461,7 @@ export namespace Firebird::PluginApi
       return g_host.projectiles->UnsubscribeEvents(token) ? FirebirdResult_Ok : FirebirdResult_NotFound;
     }
 
-    inline std::uint32_t GetActiveBirdCount()
+    std::uint32_t GetActiveBirdCount()
     {
       if (!g_host.ready.load(std::memory_order_acquire) || !g_host.projectiles) {
         return 0;
@@ -471,7 +469,7 @@ export namespace Firebird::PluginApi
       return static_cast<std::uint32_t>(g_host.projectiles->ActiveCount());
     }
 
-    inline std::uint32_t GetBirdLimit()
+    std::uint32_t GetBirdLimit()
     {
       if (!g_host.ready.load(std::memory_order_acquire) || !g_host.settings) {
         return 0;
@@ -479,7 +477,7 @@ export namespace Firebird::PluginApi
       return g_host.settings->BirdLimit();
     }
 
-    inline FirebirdResult ReloadAll()
+    FirebirdResult ReloadAll()
     {
       if (const auto r = CheckMainThreadAndReady(); r != FirebirdResult_Ok) {
         return r;
@@ -492,7 +490,7 @@ export namespace Firebird::PluginApi
       return FirebirdResult_Ok;
     }
 
-    inline const FirebirdApiV1 g_table{
+    const FirebirdApiV1 g_table{
       .structSize = sizeof(FirebirdApiV1),
       .apiVersion = FIREBIRD_API_VERSION,
       .pluginVersion = "0.2.0",
@@ -520,9 +518,11 @@ export namespace Firebird::PluginApi
       .GetBirdLimit = &GetBirdLimit,
       .ReloadAll = &ReloadAll
     };
-  }  // namespace detail
+}  // namespace Firebird::PluginApi::detail
 
-  inline void Bind(
+export namespace Firebird::PluginApi
+{
+  void Bind(
     SettingsStore&        settings,
     SpellEditor&          spellEditor,
     ProjectileRuntime&    projectiles,
@@ -535,13 +535,13 @@ export namespace Firebird::PluginApi
     detail::g_host.mainThreadId.store(::GetCurrentThreadId(), std::memory_order_release);
   }
 
-  inline void MarkReady() noexcept
+  void MarkReady() noexcept
   {
     detail::g_host.mainThreadId.store(::GetCurrentThreadId(), std::memory_order_release);
     detail::g_host.ready.store(true, std::memory_order_release);
   }
 
-  inline void Unbind() noexcept
+  void Unbind() noexcept
   {
     detail::g_host.ready.store(false, std::memory_order_release);
     if (detail::g_host.projectiles) {
@@ -553,12 +553,12 @@ export namespace Firebird::PluginApi
     detail::g_host.reloadAll = {};
   }
 
-  [[nodiscard]] inline const FirebirdApiV1* GetTable() noexcept
+  [[nodiscard]] const FirebirdApiV1* GetTable() noexcept
   {
     return &detail::g_table;
   }
 
-  inline void HandleExternalMessage(SKSE::MessagingInterface::Message* msg) noexcept
+  void HandleExternalMessage(SKSE::MessagingInterface::Message* msg) noexcept
   {
     if (!msg || msg->type != FIREBIRD_MSG_REQUEST_API || !msg->data || msg->dataLen < sizeof(FirebirdApiRequest)) {
       return;
