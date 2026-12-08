@@ -67,7 +67,7 @@ target("Firebird.NavigationTests")
 target("Firebird.ConfigTests")
     set_kind("binary")
     set_default(false)
-    add_includedirs("include")
+    add_includedirs("include", "src")
     add_files(
         "src/domain/FlightMath.ixx",
         "src/domain/Coverage.ixx",

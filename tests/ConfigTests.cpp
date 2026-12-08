@@ -1,4 +1,5 @@
 #include "Firebird/FirebirdBuilder.hpp"
+#include "ProfileFile.h"
 
 #include <cmath>
 #include <cstdio>
@@ -63,8 +64,9 @@ namespace
   {
     constexpr std::string_view original = R"({"projectiles":[
       {"projectile":"Test.esp|0x800","flight":{"turnRateDegPerSec":55}},
-      {"projectile":"Test.esp|0x801","nodeAnimations":[{"node":"Rotor","samplesDeg":[0,15,0,-15]}]},
-      {"projectile":"Test.esp|0x800","flight":{"turnRateDegPerSec":80},"wingAnimation":{"enabled":false}}
+      {"projectile":"Test.esp|0x801","ghostTrail":{"enabled":true},"nodeAnimations":[{"node":"Rotor","samplesDeg":[0,15,0,-15]}]},
+      {"projectile":"Test.esp|0x800","flight":{"turnRateDegPerSec":80},"wingAnimation":{"enabled":false},
+        "ghostTrail":{"enabled":true,"hideBaseMesh":true},"fireTrail":{"enabled":true,"spell":"Test.esp|0x810"}}
     ]})";
     const auto parsed = Cfg::ParseProfilesJson(original);
     if (!parsed || parsed->size() != 3) {
@@ -73,6 +75,11 @@ namespace
     }
     auto active = parsed->back();
     active.flight.turnRateDegPerSec = 120.0f;
+    active.flight.ignoreCollisionUntilImpact = true;
+    active.flight.collisionEnableDistance = 205.0f;
+    active.ghostTrail.enabled = false;
+    active.ghostTrail.hideBaseMesh = false;
+    active.fireTrail.enabled = false;
     const auto stored = Cfg::UpdateProfileJson(original, active);
     const auto updated = stored ? Cfg::ParseProfilesJson(*stored) : parsed;
     Check(stored && updated && updated->size() == 3 && updated->back().flight.turnRateDegPerSec == 120.0f,
@@ -80,8 +87,13 @@ namespace
     if (updated && updated->size() == 3) {
       const auto& tracks = (*updated)[1].nodeAnimations;
       Check(updated->front().flight.turnRateDegPerSec == 55.0f &&
+              (*updated)[1].ghostTrail.enabled &&
               tracks.size() == 1 && tracks.front().samplesDeg == (*parsed)[1].nodeAnimations.front().samplesDeg,
         "save preserves other profiles and earlier definitions in the same file");
+      const auto& saved = updated->back();
+      Check(saved.flight.ignoreCollisionUntilImpact && Near(saved.flight.collisionEnableDistance, 205.0f) &&
+              !saved.ghostTrail.enabled && !saved.ghostTrail.hideBaseMesh && !saved.fireTrail.enabled,
+        "saved menu edits retain collision and trail settings when the profile is reloaded");
       Check(updated->back().wingAnimation.configured && !updated->back().wingAnimation.params.enabled &&
               !(*updated)[1].wingAnimation.configured,
         "wing controls remain available for the configured rig and absent for a node clip");
@@ -89,6 +101,45 @@ namespace
     active.projectile.localFormId = 0x803;
     Check(!Cfg::UpdateProfileJson(original, active) && !Cfg::UpdateProfileJson("{", active),
       "save refuses to overwrite an invalid file or append a profile after its definition disappears");
+  }
+
+  void TestProfileFileReplacement()
+  {
+    const auto directory = std::filesystem::temp_directory_path() /
+      (L"Firebird.ConfigTests." + std::to_wstring(::GetCurrentProcessId()));
+    std::error_code error;
+    if (!std::filesystem::create_directory(directory, error)) {
+      Check(false, "creates an isolated directory for profile save tests");
+      return;
+    }
+
+    const auto file = directory / "Spells.json";
+    constexpr std::string_view original = R"({"projectiles":[]})";
+    constexpr std::string_view edited = R"({"projectiles":[{"projectile":"Test.esp|0x800"}]})";
+    {
+      std::ofstream out(file, std::ios::binary);
+      out << original;
+      out.close();
+      Check(out.good(), "seeds an existing profile file");
+    }
+    const auto readProfile = [&] {
+      std::ifstream input(file, std::ios::binary);
+      return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    };
+
+    const auto locked = ::CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+      FILE_ATTRIBUTE_NORMAL, nullptr);
+    Check(locked != INVALID_HANDLE_VALUE, "opens the test profile without delete sharing");
+    if (locked != INVALID_HANDLE_VALUE) {
+      Check(static_cast<bool>(Firebird::ProfileFile::Replace(file, edited)), "reports a failed replacement");
+      ::CloseHandle(locked);
+      Check(readProfile() == original, "failed replacement leaves the original profile readable and unchanged");
+    }
+
+    Check(!Firebird::ProfileFile::Replace(file, edited) && readProfile() == edited,
+      "atomically replaces a profile after the file can be replaced");
+    Check(std::filesystem::remove(file, error) && !error, "cleans up the test profile file");
+    Check(std::filesystem::remove(directory, error) && !error, "leaves no staging files after save or failure");
   }
 
   void TestFormSpecParsing()
@@ -1068,6 +1119,7 @@ int main()
 {
   TestSpellMenu();
   TestUpdateSingleProfile();
+  TestProfileFileReplacement();
   TestFormSpecParsing();
   TestValidSpecJson();
   TestJsonAndIniRoundTripSerialization();

@@ -2,6 +2,7 @@ module;
 
 #include "PCH.h"
 #include "GuardianForms.h"
+#include "ProfileFile.h"
 #include <mutex>
 
 export module Firebird.Settings;
@@ -688,7 +689,8 @@ export namespace Firebird
         logger::error("Firebird: cannot save '{}': {}", file.string(), serialized.error().message);
         return false;
       }
-      if (!ReplaceProfileFile(file, *serialized)) {
+      if (const auto error = ProfileFile::Replace(file, *serialized)) {
+        logger::error("Firebird: cannot replace '{}' with saved profile: {}", file.string(), error.message());
         return false;
       }
 
@@ -846,27 +848,6 @@ export namespace Firebird
       }
       SpellMenu::Finalize(spells);
       return spells;
-    }
-
-    static bool ReplaceProfileFile(const std::filesystem::path& file, std::string_view text)
-    {
-      auto temp = file;
-      temp += ".firebird.tmp";
-      std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-      out.write(text.data(), static_cast<std::streamsize>(text.size()));
-      out.close();
-
-      std::error_code ec;
-      if (out) {
-        std::filesystem::rename(temp, file, ec);
-        if (!ec) {
-          return true;
-        }
-      }
-      logger::error("Firebird: cannot replace '{}' with saved profile: {}", file.string(),
-        ec ? ec.message() : "temporary write failed");
-      std::filesystem::remove(temp, ec);
-      return false;
     }
 
     static RE::FormID ResolveFireTrailSpell(
